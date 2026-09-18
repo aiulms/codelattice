@@ -417,6 +417,13 @@ pub fn build_python_graph(
         }
     }
 
+    // CALLS 边去重：source 是 file 节点（Python 提取器不产 caller symbol），同一文件
+    // 多次调用同一 symbol 会产出重复 (file, CALLS, target) 三元组，触发 duplicate_edges 门。
+    // 图边是集合语义，按 (kind, source, target) 去重，保留首条（含 line）。
+    let mut seen_edges: std::collections::HashSet<(PythonEdgeKind, Option<String>, String)> =
+        std::collections::HashSet::new();
+    edges.retain(|e| seen_edges.insert((e.kind, e.source.clone(), e.target.clone())));
+
     PythonGraphOutput {
         schema_version: "v0.2".to_string(),
         nodes,
