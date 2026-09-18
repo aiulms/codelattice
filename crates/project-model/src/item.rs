@@ -1069,10 +1069,27 @@ mod tree_sitter_impl {
 
             // macro invocation（非 macro_rules! 定义）
             "macro_invocation" => {
+                // 提取宏名（第一个 identifier 子节点），让 AI 消费面能按宏名去重/聚合，
+                // 而非拿到大量完全相同的"宏调用不展开"噪音。
+                let macro_name = {
+                    let mut cursor = node.walk();
+                    let mut name = None;
+                    for child in node.children(&mut cursor) {
+                        if child.kind() == "identifier" {
+                            name = child.utf8_text(source_bytes).ok().map(|s| s.to_string());
+                            break;
+                        }
+                    }
+                    name
+                };
+                let message = match macro_name {
+                    Some(name) => format!("宏调用不展开: {name}"),
+                    None => "宏调用不展开".to_string(),
+                };
                 diagnostics.push(SymbolDiagnostic {
                     code: codes::UNSUPPORTED_MACRO_EXPANSION.to_string(),
                     severity: "info".to_string(),
-                    message: "宏调用不展开".to_string(),
+                    message,
                     source_path: input.source_path.clone(),
                     symbol_id: None,
                     suggested_action: None,
