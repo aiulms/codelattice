@@ -13,6 +13,7 @@ __pycache__/
 .omo/
 .planning/
 .workbuddy/
+.playwright-mcp/
 
 # Vite timestamp temp files
 *.timestamp-*.mjs
