@@ -80,8 +80,25 @@ fn area_json(area: &InspectionArea) -> Value {
 }
 
 /// 组装 workspaceInspection.v1 信封。
+/// `exclude`：逗号分隔的路径前缀（如 `fixtures,tests`），命中前缀的体检行不纳入
+/// projects / sourceOnlyAreas / unsupportedAreas。过滤只在 CLI 层做，不改 model
+/// 层扫描语义（model 层 SKIP_DIRS 仍负责 node_modules/target 等通用忽略项）。
 pub fn build_inspection(root: &Path) -> Result<Value, String> {
+    build_inspection_excluding(root, "")
+}
+
+pub fn build_inspection_excluding(root: &Path, exclude: &str) -> Result<Value, String> {
     let insp = gitnexus_workspace_model::inspect_workspace_inventory(root)?;
+    let prefixes: Vec<&str> = exclude
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let excluded = |area: &&gitnexus_workspace_model::InspectionArea| {
+        prefixes
+            .iter()
+            .any(|p| area.relative_path == *p || area.relative_path.starts_with(&format!("{p}/")))
+    };
     Ok(json!({
         "schemaVersion": "codelattice.workspaceInspection.v1",
         "root": root.display().to_string(),
@@ -91,9 +108,9 @@ pub fn build_inspection(root: &Path) -> Result<Value, String> {
             "projectContentRead": false,
             "scriptsExecuted": false,
         },
-        "projects": insp.projects.iter().map(area_json).collect::<Vec<_>>(),
-        "sourceOnlyAreas": insp.source_only_areas.iter().map(area_json).collect::<Vec<_>>(),
-        "unsupportedAreas": insp.unsupported_areas.iter().map(area_json).collect::<Vec<_>>(),
+        "projects": insp.projects.iter().filter(|a| !excluded(a)).map(area_json).collect::<Vec<_>>(),
+        "sourceOnlyAreas": insp.source_only_areas.iter().filter(|a| !excluded(a)).map(area_json).collect::<Vec<_>>(),
+        "unsupportedAreas": insp.unsupported_areas.iter().filter(|a| !excluded(a)).map(area_json).collect::<Vec<_>>(),
         "cautions": [
             "Directory/manifest-level static scan only; no source content was read.",
             "Extension-histogram confidence is heuristic; language identity is not proof of analyzability.",
@@ -108,6 +125,10 @@ pub fn build_inspection(root: &Path) -> Result<Value, String> {
 
 /// inspect 子命令入口：MVP 仅 json。
 pub fn run_inspect_command(root: &str, format: &str) {
+    run_inspect_command_excluding(root, format, "");
+}
+
+pub fn run_inspect_command_excluding(root: &str, format: &str, exclude: &str) {
     if format != "json" {
         eprintln!("错误：当前仅支持 --format json");
         std::process::exit(1);
@@ -119,7 +140,7 @@ pub fn run_inspect_command(root: &str, format: &str) {
             std::process::exit(1);
         }
     };
-    match build_inspection(root_path) {
+    match build_inspection_excluding(root_path, exclude) {
         Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap()),
         Err(e) => {
             eprintln!("{e}");

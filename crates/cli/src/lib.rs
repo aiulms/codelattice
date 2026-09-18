@@ -177,6 +177,9 @@ enum Commands {
         /// 输出格式（MVP 仅支持 json）
         #[arg(long, default_value = "json")]
         format: String,
+        /// 逗号分隔的路径前缀（如 fixtures,tests），命中前缀的体检行不纳入结果
+        #[arg(long, default_value = "")]
+        exclude: String,
     },
     /// 工作区图：多项目 workspace 的项目/依赖结构（workspaceGraph.v1，
     /// 与 MCP codelattice_workspace_graph 同一实现）
@@ -190,6 +193,9 @@ enum Commands {
         /// 保留绝对路径（默认 redact 为相对路径）
         #[arg(long, default_value_t = false)]
         no_redact: bool,
+        /// 逗号分隔的路径前缀（如 fixtures,tests），命中前缀的项目节点不纳入
+        #[arg(long, default_value = "")]
+        exclude: String,
     },
     /// 多语言合并分析：对多项目根目录一次操作，产出一张覆盖全部可分析语言的
     /// 合并 webui.snapshot.v1 快照（节点 id 加项目命名空间，file 路径改仓库相对）
@@ -4598,6 +4604,7 @@ pub fn run() {
             root,
             compact,
             no_redact,
+            exclude,
         } => {
             let root_path = match check_root(&root) {
                 Ok(p) => p,
@@ -4612,6 +4619,56 @@ pub fn run() {
                         eprintln!("错误：Workspace JSON 序列化失败: {e}");
                         std::process::exit(1);
                     });
+                    // --exclude 过滤：命中前缀的项目/source_area 节点与涉及它们的边一并剔除，
+                    // 再按剩余节点集合清理 dangling 边（workspace graph 自身已做此清理）。
+                    let prefixes: Vec<&str> = exclude
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if !prefixes.is_empty() {
+                        if let Some(obj) = value.as_object_mut() {
+                            let keep_node_ids: std::collections::HashSet<String> = obj
+                                .get("nodes")
+                                .and_then(Value::as_array)
+                                .map(|nodes| {
+                                    nodes
+                                        .iter()
+                                        .filter(|n| {
+                                            let rel = n
+                                                .get("relativePath")
+                                                .or_else(|| n.get("relative_path"))
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("");
+                                            !prefixes.iter().any(|p| {
+                                                rel == *p || rel.starts_with(&format!("{p}/"))
+                                            })
+                                        })
+                                        .filter_map(|n| {
+                                            n.get("id").and_then(Value::as_str).map(str::to_string)
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if let Some(nodes) = obj.get_mut("nodes").and_then(Value::as_array_mut)
+                            {
+                                nodes.retain(|n| {
+                                    n.get("id")
+                                        .and_then(Value::as_str)
+                                        .map(|id| keep_node_ids.contains(id))
+                                        .unwrap_or(false)
+                                });
+                            }
+                            if let Some(edges) = obj.get_mut("edges").and_then(Value::as_array_mut)
+                            {
+                                edges.retain(|e| {
+                                    let s = e.get("source").and_then(Value::as_str).unwrap_or("");
+                                    let t = e.get("target").and_then(Value::as_str).unwrap_or("");
+                                    keep_node_ids.contains(s) && keep_node_ids.contains(t)
+                                });
+                            }
+                        }
+                    }
                     if compact {
                         if let Some(obj) = value.as_object_mut() {
                             obj.remove("nodes");
@@ -6167,8 +6224,12 @@ pub fn run() {
         }
 
         // ===== MCP stdio server =====
-        Commands::Inspect { root, format } => {
-            workspace_inspect::run_inspect_command(&root, &format);
+        Commands::Inspect {
+            root,
+            format,
+            exclude,
+        } => {
+            workspace_inspect::run_inspect_command_excluding(&root, &format, &exclude);
         }
         // ===== analyze-workspace：多语言合并快照（P2）=====
         Commands::AnalyzeWorkspace { root, format } => {
