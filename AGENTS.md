@@ -94,7 +94,7 @@ For multi-step work：
 当前观察（2026-10-06）：
 
 - `crates/project-model/src/calls.rs` 已拆分至 850 行（2026-10-06 第四刀 resolution 子系统提取，1730→850）。
-- 第四刀 `calls_resolve.rs`（897 行）：resolve_call_site dispatcher + resolve_free_function / resolve_qualified_path / resolve_self_path / resolve_super_path / resolve_associated_function / resolve_type_module 整体迁出，行为等价；5 个 `fn` 放宽为 `pub(crate)`，其余保持；`calls_text_fallback.rs` 仅更新引用路径。
+- 第四刀 `calls_resolve.rs`（913 行，含 Slice A1 同文件优先规则约 16 行）：resolve_call_site dispatcher + resolve_free_function / resolve_qualified_path / resolve_self_path / resolve_super_path / resolve_associated_function / resolve_type_module 整体迁出，行为等价；5 个 `fn` 放宽为 `pub(crate)`，其余保持；`calls_text_fallback.rs` 仅更新引用路径。
 - 第三刀 `calls_text_fallback.rs`（444 行）：extract_calls_text_fallback / parse_text_call / find_outermost_call / classify_text_callee / resolve_call_site_text 整体迁出，行为等价；共享函数 `resolve_free_function` / `resolve_associated_function` 提升为 `pub(crate)` 留在 calls.rs，未复制逻辑。
 - 第二刀 `calls_index.rs`（427 行）：CalleeIndex / ImportBindingTable / CallerIndex 三个查询索引 + builder + impl（2026-07-26）。
 - 第一刀 `stdlib_tables.rs`（485 行）：prelude type / trait method / type method 映射表 + 辅助函数（2026-05-04）。
@@ -114,7 +114,7 @@ For multi-step work：
 
 状态：**ACTIVE freeze（2026-10-06 起）；不是 stop-line，但是高风险区，新增必须走小步。**
 
-- `crates/cli/src/mcp_server.rs` 约 2.3 万行，占 workspace 自测 43% call sites；
+- `crates/cli/src/mcp_server.rs` 约 3.3 万行，占 workspace 自测 43% call sites；
   任何改动都会经由 `project-model` 依赖扇出到 14 个生产 crate（detect-changes 常报 critical
   即此结构性扇出，非语义风险）。
 - 新增 MCP 工具优先复用 facade modes / 现有 handler，不直接追加顶层 handler；

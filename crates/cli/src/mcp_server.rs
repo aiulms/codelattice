@@ -7199,8 +7199,6 @@ struct DocRef {
 #[derive(Debug, Clone)]
 struct ScannedDoc {
     path: String,
-    title: String,
-    line_count: usize,
     sections: Vec<DocSection>,
     references: Vec<DocRef>,
     link_count: usize,
@@ -7230,9 +7228,7 @@ impl DocScanner {
         if let Ok(entries) = walk_dir_for_md(root, root) {
             for entry in entries {
                 if let Ok(content) = std::fs::read_to_string(&entry) {
-                    let line_count = content.lines().count();
                     let relative = pathdiff_or_relative(&entry, root);
-                    let title = extract_doc_title(&content);
                     let (
                         sections,
                         refs,
@@ -7245,8 +7241,6 @@ impl DocScanner {
 
                     docs.push(ScannedDoc {
                         path: relative,
-                        title,
-                        line_count,
                         sections,
                         references: refs,
                         link_count,
@@ -7480,17 +7474,6 @@ fn pathdiff_or_relative(full: &std::path::Path, base: &std::path::Path) -> Strin
     } else {
         full.to_string_lossy().to_string()
     }
-}
-
-/// Extract the first H1 heading as document title.
-fn extract_doc_title(content: &str) -> String {
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("# ") {
-            return rest.to_string();
-        }
-    }
-    String::new()
 }
 
 /// Parse markdown content into sections and references.
@@ -18542,59 +18525,6 @@ fn handle_control_plane_call(tool_name: &str, params: &Value) -> Option<Result<V
     }
 }
 
-fn make_busy_response(id: &Value, tool_name: &str) -> Value {
-    let running_jobs = crate::mcp_job::get_running_jobs_info();
-    let running_job_id = running_jobs.first().map(|j| j.job_id.clone());
-    let retry_after = 5u64;
-    let body = json!({
-        "schemaVersion": "codelattice.mcpBusy.v2",
-        "error": "mcp_server_busy",
-        "backpressureKind": "analysis_in_progress",
-        "tool": tool_name,
-        "runningJobId": running_job_id,
-        "retryAfterSeconds": retry_after,
-        "message": "An analysis job is running in the background. Control-plane calls (cache status, job_status, job_detail) are still available.",
-        "allowedControlCalls": [
-            "codelattice_cache(mode=status)",
-            "codelattice_project(mode=job_status, jobId=...)",
-            "codelattice_project(mode=job_detail, jobId=...)",
-            "codelattice_symbol(mode=job_status, jobId=...)",
-            "codelattice_workspace(mode=job_status, jobId=...)"
-        ],
-        "canCallCacheStatus": true,
-        "canCallJobStatus": true,
-        "canCallJobCancel": true,
-        "recommendedNextCalls": if running_job_id.is_some() {
-            vec![
-                json!({"tool": "codelattice_project", "mode": "job_status", "arguments": {"jobId": running_job_id}}),
-                json!({"tool": "codelattice_cache", "mode": "status", "arguments": {"compact": true}})
-            ]
-        } else {
-            vec![]
-        },
-        "retry": format!("Wait {} seconds and retry, or use control-plane calls to check progress.", retry_after),
-        "aiGuidance": [
-            "Analysis now runs in background threads. The MCP event loop is not blocked.",
-            "Use job_status/job_detail to poll progress — these always work even during analysis.",
-            "Use codelattice_cache(mode=status) to check cache state — always available.",
-            "Do not keep retrying analysis calls in a tight loop; poll job_status instead."
-        ],
-        "generatedFrom": {
-            "staticAnalysis": false,
-            "targetCodeExecuted": false,
-            "scriptsExecuted": false
-        }
-    });
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": {
-            "content": [{ "type": "text", "text": serde_json::to_string(&body).unwrap_or_default() }],
-            "isError": true
-        }
-    })
-}
-
 fn handle_request(request: &Value, cache: &mut McpCache) -> Option<Value> {
     let method = request["method"].as_str().unwrap_or("");
     let id = request.get("id").cloned().unwrap_or(Value::Null);
@@ -22848,10 +22778,6 @@ fn common_stoplines() -> Vec<Value> {
         json!("Run tests and build outside CodeLattice when appropriate."),
         json!("Do not rely on a single tool for deletion or release decisions."),
     ]
-}
-
-fn compact_arg() -> Value {
-    json!({"compact": true, "limit": 50})
 }
 
 fn workflow_onboarding(lang: &str) -> Value {
