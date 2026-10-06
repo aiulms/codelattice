@@ -100,7 +100,7 @@ For multi-step work：
 - 第一刀 `stdlib_tables.rs`（485 行）：prelude type / trait method / type method 映射表 + 辅助函数（2026-05-04）。
 - 等价性证据（2026-10-06 第四刀）：call_expected_compare 11 + graph_emit 10 + graph_contract 58 全过，c1 smoke（rebuild 后二进制）nodes=7、edges=6、CALLS=1、dangling=0，与改前基线一致。
 - 等价性证据（2026-08-17 self-analysis 对照）：拆分前后 CALLS 边数一致（3222），仅 4 条边 confidence 0.90→0.85（同模块解析变跨模块，源于文件物理移动本身）。
-- CALLS resolution rate 基线 65.7%（2338/3557，2026-05-08）；当前 self-analysis callEdgeCount 3222。
+- CALLS resolution rate 基线 62.0%（19940/32167，2026-10-06 workspace-crates self-analysis 口径：resolved = reason 非 call-target-unresolved；STDLIB 扩表（859c62ee）带来 +393 resolved（+1.2pp），全部来自 receiver-type-method-resolved 1742→2136；剔除 mcp_server.rs 后核心 rate 为 63.0%）。旧 65.7%（2026-05-08）为小代码库时代口径，仅作历史参考。
 - 继续新增 CALLS 策略前，需再次评估是否进一步拆分。
 
 质量要求：
