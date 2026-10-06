@@ -138,6 +138,25 @@ target/release/codelattice analyze \
 - 找到 `.sh`/`.bash`/`.zsh`/`.ksh`/`.bats` 或 shell shebang 脚本，且没有更强语言清单：Shell 脚本项目
 - 同时检测到多个语言：需要显式传入 `--language`
 
+### 工作区盘点默认降噪
+
+本仓 `fixtures/` 下有 100+ 契约 fixture，直接跑 `inspect` / `workspace` 会看到 140 个项目，
+日常盘点噪音极大。日常默认加 `--exclude 'fixtures,target,node_modules,dist'`，
+只在深度审计时去掉：
+
+```bash
+# 日常默认：只看真实项目（本仓实测 140 → 18 个项目）
+target/release/codelattice inspect --root . --format json \
+  --exclude 'fixtures,target,node_modules,dist'
+target/release/codelattice workspace --root . --compact \
+  --exclude 'fixtures,target,node_modules,dist'
+```
+
+说明：CLI 默认 `--exclude ""` 是有意保持的（契约稳定性：全量输出可做回归对照）；
+上面这组值是本仓日常默认，不要求其他项目照搬。`detect-changes` 侧不需要加，
+它默认即隐藏 fixture/test 低信号影响（`--include-fixtures` / `--strict-workspace`
+只用于深度审计）。
+
 ### 提交前变化审查
 
 `detect-changes` 是 CodeLattice 自己的提交前变化审查入口，用来替代日常依赖外部 GitNexus-Tool 的 `detect-changes` 流程。它会基于 git diff 自动识别变更文件、变更符号、unknown hunks，并复用本地 `changed_symbols` / `production_assist` 能力生成风险摘要和 review checklist。同时自动检测 workspace 结构，提供文件归属映射、跨项目影响分析和不支持语言边界检测。

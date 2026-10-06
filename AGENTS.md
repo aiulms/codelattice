@@ -1,4 +1,4 @@
-<!-- version: 1.3.3 -->
+<!-- version: 1.3.4 -->
 <!-- Last updated: 2026-07-26 -->
 
 Last reviewed: 2026-10-06
@@ -110,6 +110,17 @@ For multi-step work：
 3. 新增逻辑必须带 fixture/harness 或 CLI smoke；不能只靠真实项目统计证明。
 4. 不允许通过大范围重排来掩盖语义变更；拆分应保持行为等价并先跑全量测试。
 
+### MCP server 单文件冻结
+
+状态：**ACTIVE freeze（2026-10-06 起）；不是 stop-line，但是高风险区，新增必须走小步。**
+
+- `crates/cli/src/mcp_server.rs` 约 2.3 万行，占 workspace 自测 43% call sites；
+  任何改动都会经由 `project-model` 依赖扇出到 14 个生产 crate（detect-changes 常报 critical
+  即此结构性扇出，非语义风险）。
+- 新增 MCP 工具优先复用 facade modes / 现有 handler，不直接追加顶层 handler；
+  确需新增时单 commit 只加一个工具，并附带 regression test + dogfood 断言。
+- 本文件不做大刀拆分（枢纽密集，拆分风险收益比已递减）；重构以小 helper 抽取为限。
+
 ## Verification
 
 ```bash
@@ -136,6 +147,7 @@ scripts/codelattice-precommit-check.sh
 
 | Date | Version | Change |
 |------|---------|-------|
+| 2026-10-06 | 1.3.4 | Added mcp_server.rs single-file freeze; workspace inspect default --exclude convention (docs). |
 | 2026-10-06 | 1.3.3 | Recorded calls.rs fourth extraction (calls_resolve.rs, 1730→850 lines); quality-watch counts refreshed. |
 | 2026-08-17 | 1.3.2 | Recorded calls.rs third extraction (calls_text_fallback.rs, 2119→1694 lines); refreshed roadmap for graph-quality debt cleanup. |
 | 2026-07-26 | 1.3.1 | Recorded calls.rs second extraction (calls_index.rs, 2364→1984 lines); updated CALLS quality-watch to reflect deferred text-fallback slice. |
