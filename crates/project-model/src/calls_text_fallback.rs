@@ -1,7 +1,7 @@
 //! Text-level call fallback — 无 AST 时的行级调用提取与解析。
 //!
 //! calls.rs 第三刀拆分（2026-08-17）：text fallback 从 calls.rs 整体迁出，
-//! 行为等价。与 AST 路径共享 calls.rs 的 resolve_free_function /
+//! 行为等价。与 AST 路径共享 calls_resolve.rs 的 resolve_free_function /
 //! resolve_associated_function（pub(crate)），与 stdlib_tables 共享
 //! receiver-type / trait-method 查表，不复制逻辑。
 //!
@@ -11,9 +11,9 @@
 
 use std::collections::HashSet;
 
-use crate::calls::resolve_associated_function;
-use crate::calls::resolve_free_function;
 use crate::calls_index::*;
+use crate::calls_resolve::resolve_associated_function;
+use crate::calls_resolve::resolve_free_function;
 use crate::model::*;
 use crate::stdlib_tables::*;
 

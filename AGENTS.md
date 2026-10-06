@@ -1,7 +1,7 @@
-<!-- version: 1.3.1 -->
+<!-- version: 1.3.3 -->
 <!-- Last updated: 2026-07-26 -->
 
-Last reviewed: 2026-07-26
+Last reviewed: 2026-10-06
 
 **Project:** CodeLattice · **Environment:** dev · **Daily governance:** CodeLattice-native
 
@@ -91,12 +91,14 @@ For multi-step work：
 
 状态：**ACTIVE quality watch；不是 stop-line，但继续扩大 CALLS 方向前必须显式处理。**
 
-当前观察（2026-08-17）：
+当前观察（2026-10-06）：
 
-- `crates/project-model/src/calls.rs` 已拆分至 1694 行（2026-08-17 第三刀 text fallback 提取）。
-- 第三刀 `calls_text_fallback.rs`（443 行）：extract_calls_text_fallback / parse_text_call / find_outermost_call / classify_text_callee / resolve_call_site_text 整体迁出，行为等价；共享函数 `resolve_free_function` / `resolve_associated_function` 提升为 `pub(crate)` 留在 calls.rs，未复制逻辑。
+- `crates/project-model/src/calls.rs` 已拆分至 850 行（2026-10-06 第四刀 resolution 子系统提取，1730→850）。
+- 第四刀 `calls_resolve.rs`（897 行）：resolve_call_site dispatcher + resolve_free_function / resolve_qualified_path / resolve_self_path / resolve_super_path / resolve_associated_function / resolve_type_module 整体迁出，行为等价；5 个 `fn` 放宽为 `pub(crate)`，其余保持；`calls_text_fallback.rs` 仅更新引用路径。
+- 第三刀 `calls_text_fallback.rs`（444 行）：extract_calls_text_fallback / parse_text_call / find_outermost_call / classify_text_callee / resolve_call_site_text 整体迁出，行为等价；共享函数 `resolve_free_function` / `resolve_associated_function` 提升为 `pub(crate)` 留在 calls.rs，未复制逻辑。
 - 第二刀 `calls_index.rs`（427 行）：CalleeIndex / ImportBindingTable / CallerIndex 三个查询索引 + builder + impl（2026-07-26）。
 - 第一刀 `stdlib_tables.rs`（485 行）：prelude type / trait method / type method 映射表 + 辅助函数（2026-05-04）。
+- 等价性证据（2026-10-06 第四刀）：call_expected_compare 11 + graph_emit 10 + graph_contract 58 全过，c1 smoke（rebuild 后二进制）nodes=7、edges=6、CALLS=1、dangling=0，与改前基线一致。
 - 等价性证据（2026-08-17 self-analysis 对照）：拆分前后 CALLS 边数一致（3222），仅 4 条边 confidence 0.90→0.85（同模块解析变跨模块，源于文件物理移动本身）。
 - CALLS resolution rate 基线 65.7%（2338/3557，2026-05-08）；当前 self-analysis callEdgeCount 3222。
 - 继续新增 CALLS 策略前，需再次评估是否进一步拆分。
@@ -134,6 +136,7 @@ scripts/codelattice-precommit-check.sh
 
 | Date | Version | Change |
 |------|---------|-------|
+| 2026-10-06 | 1.3.3 | Recorded calls.rs fourth extraction (calls_resolve.rs, 1730→850 lines); quality-watch counts refreshed. |
 | 2026-08-17 | 1.3.2 | Recorded calls.rs third extraction (calls_text_fallback.rs, 2119→1694 lines); refreshed roadmap for graph-quality debt cleanup. |
 | 2026-07-26 | 1.3.1 | Recorded calls.rs second extraction (calls_index.rs, 2364→1984 lines); updated CALLS quality-watch to reflect deferred text-fallback slice. |
 | 2026-05-20 | 1.3.0 | Switched daily CodeLattice governance to native `codelattice detect-changes` / `scripts/codelattice-precommit-check.sh`; legacy GitNexus Tool is fallback/comparison only. |
