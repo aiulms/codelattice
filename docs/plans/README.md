@@ -1,6 +1,6 @@
 # CodeLattice Plans Index
 
-最后更新：2026-06-05（CodeLattice 0.17.0-beta.1 Release Refresh）
+最后更新：2026-10-06（CALLS 第四刀拆分 + Ambiguous 消歧 A1 + 治理收敛）
 
 ## 用途
 
@@ -18,6 +18,20 @@
 - [GitNexus-RC GOVERNANCE](https://gitcode.com/aiulms/gitnexus-rc) (`docs/language-support/GOVERNANCE.md`)
 
 ## 当前状态总结
+
+**2026-10-06 CALLS 治理收敛（已完成，已推送）：**
+- ✅ calls.rs 第四刀：resolution 子系统迁入 `calls_resolve.rs`（1730→850 行），行为等价。
+  [`execution-card`](2026-10-06-calls-fourth-extraction-execution-card.md) /
+  [`closure`](2026-10-06-calls-fourth-extraction-closure-review.md)。
+- ✅ Ambiguous 消歧 Slice A1：same-module 多候选时同文件唯一 function 优先
+  （0.85，新 reason），自测 +97 翻转，严格口径 52.8%→53.1%，全量 876 通过。
+  [`preflight`](2026-10-06-ambiguous-slice-a1-preflight.md) /
+  [`execution-card`](2026-10-06-ambiguous-slice-a1-execution-card.md) /
+  [`closure`](2026-10-06-ambiguous-slice-a1-closure-review.md)。
+- 📝 CALLS stop-line 方向决策（推荐维持）：[`preflight`](2026-10-06-calls-stop-line-decision-preflight.md)。
+- 📝 Ambiguous 下一刀调研（结论暂缓：method-call multiples 占 97.8% 为类型推断墙，
+  import-multiples 自测零实例）：[`preflight`](2026-10-06-ambiguous-next-slice-research-preflight.md)。
+- 当前基线：62.0%（19948/32177，严格 53.1%）；mcp_server.rs 冻结中（约 3.3 万行，不拆）。
 
 **CodeLattice 0.17.0-beta.1 Release Refresh（2026-06-05，已完成）：**
 - 📝 [2026-06-05-release-0.17.0-beta.1-preflight.md](2026-06-05-release-0.17.0-beta.1-preflight.md) — 刷新 beta 发行版到 `0.17.0-beta.1`，覆盖 MCP AI usability、workflow ask、compact payload、job wait 和 TS delta 相关发布元数据。
