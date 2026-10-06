@@ -1,7 +1,7 @@
 # Rust CALLS Confidence/Reason Matrix
 
-> **日期：** 2026-05-10
-> **版本：** 1.0.0
+> **日期：** 2026-05-10（2026-10-06 修订：新增第 20 行 same-file preferred）
+> **版本：** 1.1.0
 > **类型：** Policy Reference
 > **状态：** 已固化
 >
@@ -56,13 +56,14 @@
 | 17 | Module path | 0.80 | call-module-path-resolved | call-module-path |
 | 18 | Unresolved | 0.00 | call-target-unresolved | c9-method-ambiguous |
 | 19 | Ambiguous | 0.00 | call-target-ambiguous | sf2-duplicate-name |
+| 20 | Same-module same-file preferred | 0.85 | call-same-file-preferred-resolved | c19-same-module-same-file |
 
 ### 3.2 按 Confidence 排序
 
 | Confidence | Call Forms |
 |-----------|-----------|
 | 0.90 | Same-module exact |
-| 0.85 | Import-resolved |
+| 0.85 | Import-resolved, Same-module same-file preferred |
 | 0.80-0.85 | External crate path (std) |
 | 0.80 | crate:: path, self:: path, super:: path, Same-crate resolved, Known enum constructor, Wildcard disambiguation, Module path |
 | 0.75 | Associated fn (unique) |

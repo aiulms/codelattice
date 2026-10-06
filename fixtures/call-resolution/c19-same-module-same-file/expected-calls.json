@@ -1,0 +1,46 @@
+[
+  {
+    "id": "src/lib.rs::call::6::helper",
+    "callerSymbolId": "c19-same-module-same-file::crate::run",
+    "callerName": "run",
+    "sourcePath": "src/lib.rs",
+    "modulePath": "crate",
+    "span": {
+      "lineStart": 6,
+      "lineEnd": 6,
+      "byteStart": 61,
+      "byteEnd": 69
+    },
+    "rawText": "helper()",
+    "calleePath": "helper",
+    "calleeName": "helper",
+    "callKind": "free-function",
+    "resolvedSymbolId": "c19-same-module-same-file::crate::helper",
+    "resolvedSymbolKind": "function",
+    "confidence": 0.85,
+    "reason": "call-same-file-preferred-resolved",
+    "diagnostics": []
+  },
+  {
+    "id": "src/main.rs::call::6::helper",
+    "callerSymbolId": "c19-same-module-same-file::crate::main",
+    "callerName": "main",
+    "sourcePath": "src/main.rs",
+    "modulePath": "crate",
+    "span": {
+      "lineStart": 6,
+      "lineEnd": 6,
+      "byteStart": 54,
+      "byteEnd": 62
+    },
+    "rawText": "helper()",
+    "calleePath": "helper",
+    "calleeName": "helper",
+    "callKind": "free-function",
+    "resolvedSymbolId": "c19-same-module-same-file::crate::helper",
+    "resolvedSymbolKind": "function",
+    "confidence": 0.85,
+    "reason": "call-same-file-preferred-resolved",
+    "diagnostics": []
+  }
+]

@@ -47,6 +47,8 @@ const CALL_FIXTURES: &[&str] = &[
     "c17-stdlib-trait-method",
     // self 方法解析（B：self.helper() 按 enclosing impl_target 过滤）
     "c18-self-method",
+    // 同模块多候选时同文件优先（Slice A1：lib+bin 双 target 根同名 helper，调用各归同文件）
+    "c19-same-module-same-file",
 ];
 
 fn workspace_root() -> PathBuf {

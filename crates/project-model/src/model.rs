@@ -649,6 +649,12 @@ pub enum CallResolutionReason {
     /// 通过 crate-wide unique function name 搜索解析
     /// confidence 0.80：低于 same-module(0.90) / import(0.85)，高于 same-file heuristic(0.70)
     CallSameCrateResolved,
+    /// 同模块多候选时同文件优先：same-module lookup 命中多个同名符号，
+    /// 但其中恰好一个是与调用点同文件的 function 时解析到它
+    /// confidence 0.85：同模块作用域已确认、同文件为最强局部信号；
+    /// 低于 same-module exact(0.90)，高于 same-crate(0.80)；
+    /// kind 限定 function（防 tuple-struct 构造函数误判），0/≥2 个同文件候选时仍判 ambiguous
+    CallSameFilePreferredResolved,
 }
 
 impl CallResolutionReason {
@@ -702,6 +708,11 @@ impl CallResolutionReason {
             // 跨文件 same-crate free function 解析
             // confidence 0.80：低于 same-module(0.90) / import(0.85)，高于 same-file heuristic(0.70)
             CallResolutionReason::CallSameCrateResolved => "call-same-crate-resolved",
+            // 同模块多候选时同文件优先（Slice A1）：恰好一个同文件 function 候选
+            // confidence 0.85：低于 same-module exact(0.90)，高于 same-crate(0.80)
+            CallResolutionReason::CallSameFilePreferredResolved => {
+                "call-same-file-preferred-resolved"
+            }
         }
     }
 }

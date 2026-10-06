@@ -239,6 +239,22 @@ pub(crate) fn resolve_free_function(
             return;
         }
         multiple if !multiple.is_empty() => {
+            // Slice A1：同模块多候选时同文件优先 —— 恰好一个同文件 function 候选则解析。
+            // kind 限定 function（防 tuple-struct 构造函数误判）；0/≥2 个同文件候选仍走原 ambiguous。
+            // confidence 0.85：低于 same-module exact(0.90)，高于 same-crate(0.80)。
+            let same_file: Vec<_> = multiple
+                .iter()
+                .filter(|m| m.symbol_kind == "function" && m.source_path == call.source_path)
+                .collect();
+            if let [single] = same_file.as_slice() {
+                call.resolved_symbol_id = Some(single.id.clone());
+                call.resolved_symbol_kind = Some(single.symbol_kind.clone());
+                call.confidence = 0.85;
+                call.reason = CallResolutionReason::CallSameFilePreferredResolved
+                    .as_str()
+                    .to_string();
+                return;
+            }
             call.reason = CallResolutionReason::CallTargetAmbiguous
                 .as_str()
                 .to_string();

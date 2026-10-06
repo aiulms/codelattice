@@ -1,0 +1,12 @@
+[package]
+name = "c19-same-module-same-file"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "c19_same_module_same_file"
+path = "src/lib.rs"
+
+[[bin]]
+name = "c19-bin"
+path = "src/main.rs"
