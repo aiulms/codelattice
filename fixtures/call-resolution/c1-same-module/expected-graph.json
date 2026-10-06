@@ -11,7 +11,7 @@
         "label": "diagnostic",
         "properties": {
           "code": "unsupported-macro-expansion",
-          "message": "\u5b8f\u8c03\u7528\u4e0d\u5c55\u5f00",
+          "message": "宏调用不展开: println",
           "path": "src/lib.rs",
           "severity": "info",
           "suggestedAction": null,
@@ -148,7 +148,7 @@
         "label": "diagnostic",
         "properties": {
           "code": "unsupported-macro-expansion",
-          "message": "\u5b8f\u8c03\u7528\u4e0d\u5c55\u5f00",
+          "message": "宏调用不展开: println",
           "path": "src/lib.rs",
           "severity": "info",
           "suggestedAction": null,

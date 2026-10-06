@@ -11,7 +11,7 @@
         "label": "diagnostic",
         "properties": {
           "code": "unsupported-macro-expansion",
-          "message": "宏调用不展开",
+          "message": "宏调用不展开: format",
           "path": "src/lib.rs",
           "severity": "info",
           "suggestedAction": null,
@@ -251,7 +251,7 @@
         "label": "diagnostic",
         "properties": {
           "code": "unsupported-macro-expansion",
-          "message": "宏调用不展开",
+          "message": "宏调用不展开: format",
           "path": "src/lib.rs",
           "severity": "info",
           "suggestedAction": null,

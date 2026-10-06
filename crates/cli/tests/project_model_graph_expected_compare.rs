@@ -149,12 +149,22 @@ impl std::fmt::Display for GraphMismatch {
 
 // === 比较工具 ===
 
+// 按字符截断，避免多字节字符（如中文）处按字节切片 panic。
+fn char_truncate(s: &str, max_chars: usize) -> String {
+    if s.chars().count() > max_chars {
+        let truncated: String = s.chars().take(max_chars).collect();
+        format!("{}...", truncated)
+    } else {
+        s.to_string()
+    }
+}
+
 fn val_summary(v: &serde_json::Value) -> String {
     if v.is_null() {
         "null".to_string()
     } else if let Some(s) = v.as_str() {
-        if s.len() > 80 {
-            format!("{:?}...", &s[..40])
+        if s.chars().count() > 80 {
+            format!("{:?}...", char_truncate(s, 40))
         } else {
             format!("{:?}", s)
         }
@@ -164,8 +174,8 @@ fn val_summary(v: &serde_json::Value) -> String {
         v.to_string()
     } else {
         let s = v.to_string();
-        if s.len() > 100 {
-            format!("{}...", &s[..50])
+        if s.chars().count() > 100 {
+            char_truncate(&s, 50)
         } else {
             s
         }
