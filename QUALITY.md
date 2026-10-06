@@ -237,48 +237,64 @@ cargo test
 cargo test --features tree-sitter-cangjie
 ```
 
-## Current Production Stats (gitnexus-rust-core self-smoke)
+## Current Production Stats (workspace self-analysis, 2026-10-06)
+
+口径（可复现）：graph 行 = `codelattice analyze --root . --language rust --format json`
+的 `summary` + `graph` 实测（两次运行完全一致）；calls 行 =
+`codelattice project-model inspect --root . --include calls --format json`，
+resolved 定义为 reason 非 `call-target-unresolved`。范围为 workspace crates +
+apps（fixtures 不计入）。
 
 | Metric | Value |
 |--------|-------|
-| Packages | 3 (gitnexus-project-model, gitnexus-rust-core-cli, gitnexus-cangjie) |
-| Source files | 50 |
-| Symbols | 838 (incl. 173 enum variants) |
-| Imports | variable |
-| Total calls | 3,609 |
-| Resolved calls | 2,370 (65.7%) |
-| Graph nodes | 1,524 (1 repo + 1 workspace + 3 packages + 3 targets + 50 source-files + 838 symbols + 628 diagnostics) |
-| Graph edges | 2,438 |
-| CALLS edges | 1,054 |
+| Packages | 14 workspace members (analyze summary packageCount 30，含 targets 计数口径差异，以 graph package 节点 14 为准) |
+| Source files | 188 |
+| Symbols | 3465 (incl. 543 enum variants) |
+| Total calls | 32,167 (115 files, crates 下；mcp_server.rs 独占 13,930) |
+| Resolved calls | 19,940 (62.0%；其中 2,946 为 ambiguous，严格口径 16,994 / 52.8%) |
+| Graph nodes | 7,549 (1 repo + 1 workspace + 14 packages + 16 targets + 188 source-files + 3465 symbols + 3864 diagnostics) |
+| Graph edges | 13,297 |
+| CALLS edges | 7,839 |
 | Duplicate nodes | 0 |
 | Duplicate edges | 0 |
 | Dangling sources | 0 |
 | Dangling targets | 0 |
-| Deterministic | yes |
+| Deterministic | yes (两次 analyze summary 完全一致) |
+
+历史对照：2026-05-08 小代码库时代为 2,370/3,609（65.7%）。分母膨胀主因是
+mcp_server.rs 增长到约 2.3 万行；剔除该文件后核心 rate 为 63.0%
+（11,496/18,237）。STDLIB 扩表（859c62ee）带来 +393 resolved（+1.2pp），全部来自
+receiver-type-method-resolved。
 
 ### Resolved Call Distribution
 
+分母为 resolved 19,940（含 ambiguous；括号内为严格口径分母 16,994 下的占比）。
+
 | Reason | Count | % of resolved |
 |--------|-------|---------------|
-| stdlib-trait-method-resolved | 922 | 38.9% |
-| same-module-resolved | 476 | 20.1% |
-| known-enum-constructor | 317 | 13.4% |
-| receiver-type-method-resolved | 272 | 11.5% |
-| external-crate-path-resolved | 207 | 8.7% |
-| same-file-unique-name | 71 | 3.0% |
-| method-name-resolved | 35 | 1.5% |
-| same-crate-resolved | 23 | 1.0% |
-| module-path-resolved | 18 | 0.8% |
-| import-resolved | 12 | 0.5% |
-| crate-path-resolved | 9 | 0.4% |
-| associated-fn-resolved | 7 | 0.3% |
-| super-path-resolved | 1 | 0.0% |
+| stdlib-trait-method-resolved | 6,005 | 30.1% |
+| target-ambiguous | 2,946 | 14.8%（多候选未消歧，计入 resolved 侧，解读时需注意） |
+| same-module-resolved | 2,484 | 12.5% (14.6%) |
+| receiver-type-method-resolved | 2,136 | 10.7% (12.6%) |
+| method-name-resolved | 2,066 | 10.4% (12.2%) |
+| external-crate-path-resolved | 1,712 | 8.6% (10.1%) |
+| known-enum-constructor | 1,571 | 7.9% (9.2%) |
+| same-crate-resolved | 343 | 1.7% (2.0%) |
+| same-file-unique-name | 197 | 1.0% (1.2%) |
+| associated-fn-resolved | 154 | 0.8% (0.9%) |
+| external-crate-classified | 136 | 0.7% (0.8%) |
+| crate-path-resolved | 67 | 0.3% (0.4%) |
+| import-resolved | 52 | 0.3% (0.3%) |
+| self-method-resolved | 30 | 0.2% (0.2%) |
+| module-path-resolved | 26 | 0.1% (0.2%) |
+| super-path-resolved | 15 | 0.1% (0.1%) |
 
 ## Known Gaps (by design)
 
 | Gap | Reason |
 |-----|--------|
-| 1,239 unresolved calls (34.3%) | 1,204 method-calls need type inference (stop-line); 15 free-function (closures/cfg-gated/cross-module variant); 8 associated-function (external crate type); 7 qualified-path (cross-crate workspace); 5 external-crate |
+| 12,227 unresolved calls (38.0%) | 11,909 method-calls（占 unresolved 的 97.4%；外部 crate 方法 + 需 type inference，stop-line）；138 free-function；125 qualified-path；52 associated-function；3 unknown |
+| 2,946 ambiguous (9.2% of total) | 多同名候选无法唯一确定，计入 resolved 侧但置信度另算；解读 rate 时建议同时看严格口径 52.8% |
 | Method dispatch limited | No type inference / trait solving (stop-line) |
 | Wildcard import not expanded | Stop-line: no macro expansion |
 | ACCESSES edges — same crate only | External type nodes only created for CALLS targets |
