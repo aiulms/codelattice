@@ -1,0 +1,60 @@
+=== CodeLattice Local Tool Promotion ===
+Repo:        /Users/jiangxuanyang/Desktop/codelattice
+Install dir: /Users/jiangxuanyang/Desktop/CodeLattice-Tool
+
+--- Build skipped ---
+
+--- Verifying release runtime profile ---
+  profile OK: release bin/codelattice (toolCount=50)
+
+--- Installing stable runtime ---
+
+--- Verifying installed runtime profile ---
+  profile OK: installed bin/codelattice (toolCount=50)
+
+--- Stable runtime ready ---
+Wrapper: /Users/jiangxuanyang/Desktop/CodeLattice-Tool/codelattice-mcp.sh
+Binary:  /Users/jiangxuanyang/Desktop/CodeLattice-Tool/bin/codelattice
+
+Codex config:
+[mcp_servers.codelattice]
+type = "stdio"
+command = "bash"
+args = ["/Users/jiangxuanyang/Desktop/CodeLattice-Tool/codelattice-mcp.sh"]
+
+opencode config command:
+  "/Users/jiangxuanyang/Desktop/CodeLattice-Tool/codelattice-mcp.sh"
+
+--- Runtime doctor ---
+codelattice-tool-wrapper
+  toolDir: /Users/jiangxuanyang/Desktop/CodeLattice-Tool
+  bin:     /Users/jiangxuanyang/Desktop/CodeLattice-Tool/bin/codelattice
+  sourceCommit: 72f36399
+  installedAt:  2026-11-06T04:22:45Z
+  serverVersion: 0.17.0-beta.2
+  cangjieSupport: True
+  arktsSupport: True
+  typescriptSupport: True
+  javascriptSupport: True
+  cSupport: True
+  cppSupport: True
+  pythonSupport: True
+  shellSupport: True
+  objcSupport: True
+  toolCount: 50
+codelattice-tool self-test
+  toolDir: /Users/jiangxuanyang/Desktop/CodeLattice-Tool
+  bin:     /Users/jiangxuanyang/Desktop/CodeLattice-Tool/bin/codelattice
+  serverVersion: 0.17.0-beta.2
+  toolCount: 50
+  cangjieSupport: True
+  arktsSupport: True
+  typescriptSupport: True
+  javascriptSupport: True
+  cSupport: True
+  cppSupport: True
+  pythonSupport: True
+  shellSupport: True
+  objcSupport: True
+  tools/list: OK (50 tools)
+Self-test passed.

@@ -17,6 +17,7 @@ mod c_bridge;
 mod cangjie_bridge;
 mod cpp_bridge;
 mod engine_bridge;
+mod graph_projection;
 mod language_detect;
 mod mcp_decision_guidance;
 mod mcp_diagnose_terms;
@@ -180,6 +181,34 @@ enum Commands {
         /// 逗号分隔的路径前缀（如 fixtures,tests），命中前缀的体检行不纳入结果
         #[arg(long, default_value = "")]
         exclude: String,
+        /// 逗号分隔的路径前缀；非空时只遍历这些区域
+        #[arg(long, default_value = "")]
+        include: String,
+    },
+    /// 符号查询：复用 analyze 完整图 + 共享投影，支持确定性排序、分页与过滤
+    Symbols {
+        #[arg(long)]
+        root: String,
+        #[arg(long, default_value = "auto")]
+        language: String,
+        /// 名称/限定名查询；为空时返回全部符号
+        #[arg(long, default_value = "")]
+        query: String,
+        /// 逗号分隔的 kind（function,method,class,...）
+        #[arg(long, default_value = "")]
+        kind: String,
+        /// 可见性过滤：public/internal/protected/private/unknown
+        #[arg(long, default_value = "")]
+        visibility: String,
+        /// 文件路径前缀或子串
+        #[arg(long, default_value = "")]
+        file: String,
+        /// 0-based 页码
+        #[arg(long, default_value_t = 0)]
+        page: usize,
+        /// 每页条数；0 表示不分页
+        #[arg(long, default_value_t = 100)]
+        page_size: usize,
     },
     /// 工作区图：多项目 workspace 的项目/依赖结构（workspaceGraph.v1，
     /// 与 MCP codelattice_workspace_graph 同一实现）
@@ -257,6 +286,7 @@ fn resolve_language(lang_arg: &str, root: &Path) -> Result<String, String> {
             DetectedLanguage::JavaScript => Ok("javascript".to_string()),
             DetectedLanguage::C => Ok("c".to_string()),
             DetectedLanguage::Cpp => Ok("cpp".to_string()),
+            DetectedLanguage::Objc => Ok("objc".to_string()),
             DetectedLanguage::Python => Ok("python".to_string()),
             DetectedLanguage::Shell => Ok("shell".to_string()),
             DetectedLanguage::Ambiguous => Err(
@@ -276,13 +306,14 @@ fn resolve_language(lang_arg: &str, root: &Path) -> Result<String, String> {
         "cpp",
         "python",
         "shell",
+        "objc",
     ]
     .contains(&lang_arg)
     {
         Ok(lang_arg.to_string())
     } else {
         Err(format!(
-            "不支持的语言: {lang_arg}，请使用 rust / cangjie / arkts / typescript / c / cpp / python / shell / auto"
+            "不支持的语言: {lang_arg}，请使用 rust / cangjie / arkts / typescript / c / cpp / python / shell / objc / auto"
         ))
     }
 }
@@ -372,114 +403,363 @@ fn profile_detail_hint(profile: &str, paging: &serde_json::Value) -> String {
     }
 }
 
-/// 从完整分析结果中提取模块概览
+/// 从完整分析结果中提取模块概览（file-level grouping）。
+///
+/// 归一化与文件归属统一收口到 `graph_projection`；仓颉等无
+/// `properties.sourcePath` 的语言通过 `DEFINES` edge 找回所属文件。
 fn extract_modules_from_result(result: &serde_json::Value) -> Vec<serde_json::Value> {
-    let mut module_map: std::collections::BTreeMap<String, serde_json::Value> =
-        std::collections::BTreeMap::new();
+    crate::graph_projection::extract_modules_from_result(result)
+}
 
-    let nodes = result
-        .get("graph")
-        .and_then(|g| g.get("nodes"))
-        .and_then(|n| n.as_array())
-        .cloned()
-        .unwrap_or_default();
+/// 从完整分析结果提取符号列表。
+fn extract_symbols_from_result(result: &serde_json::Value) -> Vec<serde_json::Value> {
+    crate::graph_projection::extract_symbols_from_result(result)
+}
 
-    for node in &nodes {
-        if node["label"].as_str() != Some("symbol") {
-            continue;
+/// inspect 的可见文件清单 vs analyze 的实际分析文件清单。
+/// 差异是解释项，不强行把两个数字改成一致。
+/// analyze 的根范围证据：classification 只描述根形态；analysisScope 说明
+/// 本次分析实际是 project-scoped 还是 language-wide-over-requested-root。
+fn analyze_scope_contract(root: &str) -> Value {
+    analyze_scope_contract_with_boundary(root).0
+}
+
+/// 同时返回根范围契约 JSON 与类型化源码边界，避免调用方各自重新派生。
+fn analyze_scope_contract_with_boundary(
+    root: &str,
+) -> (Value, gitnexus_workspace_model::ProjectSourceBoundary) {
+    let canonical = Path::new(root)
+        .canonicalize()
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_else(|_| root.to_string());
+    let (inventory, scan) = match gitnexus_workspace_model::scan_workspace_inventory_detailed(
+        Path::new(&canonical),
+        true,
+        &gitnexus_workspace_model::ScanOptions::default(),
+    ) {
+        Ok(result) => result,
+        Err(error) => {
+            return (
+                json!({
+                    "scope": "unknown",
+                    "analysisScope": "unknown",
+                    "projectionScope": "unknown",
+                    "queryScope": "unknown",
+                    "projectIdentity": Value::Null,
+                    "sourceBoundary": Value::Null,
+                    "scopeSelection": Value::Null,
+                    "rootScope": {
+                        "reason": format!("root classification failed: {error}"),
+                        "requestedRoot": canonical,
+                        "effectiveRoot": Value::Null,
+                        "candidates": [],
+                    },
+                }),
+                gitnexus_workspace_model::ProjectSourceBoundary {
+                    scope: "unknown".to_string(),
+                    project: None,
+                    excluded_prefixes: Vec::new(),
+                    basis: "root-classification-failed".to_string(),
+                },
+            );
         }
-        let source_path = node["properties"]["sourcePath"]
-            .as_str()
-            .or_else(|| node["file"].as_str())
-            .unwrap_or("");
-        let visibility = node["properties"]["visibility"]
-            .as_str()
-            .unwrap_or("unknown");
+    };
+    let classified =
+        gitnexus_workspace_model::classify_root_scope(Path::new(&canonical), &inventory);
+    let boundary = gitnexus_workspace_model::derive_project_source_boundary(
+        Path::new(&canonical),
+        &inventory,
+        &classified,
+    );
+    // analyze 命令不会因嵌套 manifest 改分析目录；若分类建议的 effective root
+    // 与实际分析根不同，必须标成 language-wide，不能伪装成 project-scoped。
+    // 单项目根含嵌套独立 package 时，完整图仍会包含它们，因此 graph scope 是
+    // requested-root-all-sources；但查询投影会按 boundary 过滤（projectionScope）。
+    let analysis_scope =
+        if classified.scope == "workspace" || classified.effective_root != canonical {
+            "language-wide-over-requested-root"
+        } else if boundary.has_exclusions() {
+            "requested-root-all-sources"
+        } else {
+            "project"
+        };
+    // 查询投影只覆盖派生出的项目身份；无唯一项目身份时不得冒充 project。
+    let projection_scope = if boundary.project.is_some()
+        && matches!(
+            boundary.scope.as_str(),
+            "single-project" | "workspace-root-package"
+        ) {
+        "project"
+    } else {
+        analysis_scope
+    };
+    let scope_selection = crate::graph_projection::project_scope_selection_json(&boundary);
+    let contract = json!({
+        "scope": classified.scope,
+        "analysisScope": analysis_scope,
+        "projectionScope": projection_scope,
+        "queryScope": boundary.scope,
+        "projectIdentity": boundary.project,
+        "sourceBoundary": {
+            "kind": "project-source-boundary",
+            "basis": boundary.basis,
+            "excludedSourcePrefixes": boundary.excluded_prefixes,
+        },
+        "scopeSelection": scope_selection,
+        "rootScope": {
+            "requestedRoot": classified.requested_root,
+            "effectiveRoot": classified.effective_root,
+            "reason": classified.reason,
+            "workspaceManifest": classified.workspace_manifest,
+            "nestedProjectCount": classified.nested_project_count,
+            "nestedProjects": classified.nested_projects,
+            "candidates": classified.candidates,
+            "scanComplete": scan.complete,
+            "scanReasons": scan.reasons,
+        },
+    });
+    (contract, boundary)
+}
 
-        let module_key = source_path.to_string();
-        let entry = module_map.entry(module_key.clone()).or_insert_with(|| {
-            serde_json::json!({
-                "module": source_path,
-                "fileCount": 1,
-                "symbolCount": 0,
-                "publicSymbolCount": 0,
-                "riskHints": [],
-                "readFirst": false
-            })
-        });
-
-        if let Some(obj) = entry.as_object_mut() {
-            *obj.get_mut("symbolCount").unwrap() =
-                serde_json::json!(obj["symbolCount"].as_u64().unwrap_or(0) + 1);
-            if visibility == "pub" || visibility == "public" {
-                *obj.get_mut("publicSymbolCount").unwrap() =
-                    serde_json::json!(obj["publicSymbolCount"].as_u64().unwrap_or(0) + 1);
+fn build_file_scope(result: &serde_json::Value) -> Value {
+    let root = result.get("root").and_then(Value::as_str).unwrap_or("");
+    let language = result.get("language").and_then(Value::as_str).unwrap_or("");
+    let analysis_report = language_analysis_report(result);
+    // 语言分析报告存在时只认成功分析的文件；失败文件不能从源文件节点
+    // 反推成 analyzedFiles。
+    let analyzed: Vec<String> = analysis_report
+        .and_then(|report| report.get("analyzedFiles"))
+        .and_then(Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|file| file.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_else(|| crate::graph_projection::extract_analyzed_files(result));
+    let failed_files = analysis_report
+        .and_then(|report| report.get("failedFiles"))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+    // 可读但从未进入符号解析的源文件：必须显式列出，不能伪装成 analyzed。
+    let skipped_files = analysis_report
+        .and_then(|report| report.get("skippedFiles"))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+    let discovered_files = analysis_report
+        .and_then(|report| report.get("discoveredFiles"))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+    let staged_files = json!({
+        "discoveredFiles": discovered_files,
+        "readFiles": analysis_report.and_then(|report| report.get("readFiles")).cloned().unwrap_or(Value::Null),
+        "parsedFiles": analysis_report.and_then(|report| report.get("parsedFiles")).cloned().unwrap_or(Value::Null),
+        "extractedFiles": analysis_report.and_then(|report| report.get("extractedFiles")).cloned().unwrap_or(Value::Null),
+    });
+    let analysis_complete = analysis_report
+        .and_then(|report| report.get("complete"))
+        .and_then(Value::as_bool);
+    let analysis_status = match analysis_complete {
+        Some(true) => "complete",
+        Some(false) => "partial",
+        None => "unknown",
+    };
+    let analysis_reasons = analysis_report
+        .and_then(|report| report.get("reasons"))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+    let mut visible: Vec<String> = Vec::new();
+    let mut scan_complete = false;
+    let mut scan_reasons: Vec<String> = Vec::new();
+    if !root.is_empty() {
+        match gitnexus_workspace_model::inspect_workspace_inventory_detailed(
+            Path::new(root),
+            &gitnexus_workspace_model::ScanOptions::default(),
+        ) {
+            Ok((inspection, completeness)) => {
+                visible = inspection
+                    .source_files_by_language
+                    .get(language)
+                    .cloned()
+                    .unwrap_or_default();
+                scan_complete = completeness.complete;
+                scan_reasons = completeness.reasons;
+            }
+            Err(error) => {
+                return json!({
+                    "grouping": "relative-path",
+                    "analyzedFiles": analyzed,
+                    "failedFiles": failed_files,
+                    "analysisComplete": analysis_complete,
+                    "analysisReasons": analysis_reasons,
+                    "visibleSourceFiles": Value::Null,
+                    "onlyInScan": Value::Null,
+                    "onlyInAnalysis": Value::Null,
+                    "scanComplete": false,
+                    "scanReasons": [error],
+                    "explanation": "Inspect file list unavailable; analysis completeness and failed files still come from the language analyzer."
+                });
             }
         }
     }
-
-    module_map.into_values().collect()
+    let analyzed_set: std::collections::BTreeSet<&str> =
+        analyzed.iter().map(String::as_str).collect();
+    let visible_set: std::collections::BTreeSet<&str> =
+        visible.iter().map(String::as_str).collect();
+    json!({
+        "grouping": "relative-path",
+        "analyzedFiles": analyzed,
+        "failedFiles": failed_files,
+        "skippedFiles": skipped_files,
+        "stagedFiles": staged_files,
+        "analysisComplete": analysis_complete,
+        "analysisStatus": analysis_status,
+        "analysisReasons": analysis_reasons,
+        "visibleSourceFiles": visible,
+        "onlyInScan": visible
+            .iter()
+            .filter(|file| !analyzed_set.contains(file.as_str()))
+            .cloned()
+            .collect::<Vec<_>>(),
+        "onlyInAnalysis": analyzed
+            .iter()
+            .filter(|file| !visible_set.contains(file.as_str()))
+            .cloned()
+            .collect::<Vec<_>>(),
+        "scanComplete": scan_complete,
+        "scanReasons": scan_reasons,
+        "explanation": "analyzedFiles = read+parse+extract succeeded; failedFiles lists failures and is never folded into analyzedFiles. onlyInScan = visible to inspect but not analyzed; onlyInAnalysis = analyzed but not visible under inspect ignore rules (inventory respects .gitignore, language analysis may still read ignored files). Differences are reported, not forced to match."
+    })
 }
 
-/// 从完整分析结果提取符号列表
-fn extract_symbols_from_result(result: &serde_json::Value) -> Vec<serde_json::Value> {
-    let nodes = result
-        .get("graph")
-        .and_then(|g| g.get("nodes"))
-        .and_then(|n| n.as_array())
-        .cloned()
+/// 执行完整性 = 扫描完整性 ∧ 语言分析报告完整性。
+///
+/// 语言分析报告缺失时只能退回扫描完整性，并显式标记来源，不能把
+/// “未报告失败”硬编码成分析成功。
+fn language_analysis_report(result: &Value) -> Option<&Value> {
+    result
+        .get("analysis")
+        .or_else(|| result.get("graph").and_then(|graph| graph.get("analysis")))
+}
+
+fn merged_completeness(
+    result: &Value,
+    scan_complete: bool,
+    scan_partial: bool,
+    scan_truncated: bool,
+    scan_reasons: Vec<String>,
+) -> Value {
+    let report = language_analysis_report(result);
+    let analysis_complete = report
+        .and_then(|report| report.get("complete"))
+        .and_then(Value::as_bool);
+    // 扫描完整只证明目录遍历完成，不能替语言分析作证。没有 analyzer
+    // 报告时状态必须是 unknown，complete 只能由明确的 true 推出。
+    let analysis_status = match analysis_complete {
+        Some(true) => "complete",
+        Some(false) => "partial",
+        None => "unknown",
+    };
+    let analysis_reasons: Vec<String> = report
+        .and_then(|report| report.get("reasons"))
+        .and_then(Value::as_array)
+        .map(|reasons| {
+            reasons
+                .iter()
+                .filter_map(|reason| reason.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
+    let mut reasons = scan_reasons;
+    for reason in analysis_reasons {
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    }
+    if analysis_complete.is_none() {
+        reasons.push("language-analysis:not-reported".to_string());
+    }
+    let complete = scan_complete && analysis_complete == Some(true);
+    json!({
+        "complete": complete,
+        "partial": !complete || scan_partial,
+        "truncated": scan_truncated,
+        "reasons": reasons,
+        "analysisReported": analysis_complete.is_some(),
+        "analysisStatus": analysis_status,
+        "analysisComplete": analysis_complete,
+        "analysisCompleteSource": if analysis_complete.is_some() { "language-analyzer+scan" } else { "not-reported" },
+        "analyzedFiles": report.and_then(|report| report.get("analyzedFiles")).cloned().unwrap_or(Value::Null),
+        "failedFiles": report.and_then(|report| report.get("failedFiles")).cloned().unwrap_or(Value::Null),
+        "skippedFiles": report.and_then(|report| report.get("skippedFiles")).cloned().unwrap_or(Value::Null),
+        "snapshotKind": report.and_then(|report| report.get("snapshotKind")).cloned().unwrap_or(Value::Null),
+        "historicalFiles": report.and_then(|report| report.get("historicalFiles")).cloned().unwrap_or(Value::Null),
+    })
+}
 
-    nodes
-        .iter()
-        .filter(|n| {
-            let label = n["label"].as_str().unwrap_or("");
-            let kind = n["properties"]["symbolKind"]
-                .as_str()
-                .or_else(|| n["properties"]["kind"].as_str())
-                .unwrap_or("");
-            label == "symbol"
-                || kind == "function"
-                || kind == "struct"
-                || kind == "enum"
-                || kind == "trait"
-                || kind == "method"
-                || kind == "associated-function"
-                || kind == "class"
-                || kind == "const"
-                || kind == "static"
-        })
-        .map(|n| {
-            let id = n["id"].as_str().unwrap_or("");
-            let name = n["properties"]["name"]
-                .as_str()
-                .or_else(|| n["name"].as_str())
-                .unwrap_or("");
-            let kind = n["properties"]["symbolKind"]
-                .as_str()
-                .or_else(|| n["properties"]["kind"].as_str())
-                .unwrap_or("symbol");
-            let file = n["properties"]["sourcePath"]
-                .as_str()
-                .or_else(|| n["file"].as_str())
-                .unwrap_or("");
-            let line = n["properties"]["lineStart"]
-                .as_u64()
-                .or_else(|| n["startLine"].as_u64());
-            let module_path = n["properties"]["modulePath"].as_str().unwrap_or("");
-            let visibility = n["properties"]["visibility"].as_str().unwrap_or("unknown");
-
-            serde_json::json!({
-                "id": id,
-                "name": name,
-                "kind": kind,
-                "file": file,
-                "line": line,
-                "modulePath": module_path,
-                "visibility": visibility
+fn completeness_from_file_scope(result: &Value, file_scope: &Value) -> Value {
+    merged_completeness(
+        result,
+        file_scope
+            .get("scanComplete")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        false,
+        false,
+        file_scope
+            .get("scanReasons")
+            .and_then(Value::as_array)
+            .map(|reasons| {
+                reasons
+                    .iter()
+                    .filter_map(|reason| reason.as_str().map(str::to_string))
+                    .collect()
             })
-        })
-        .collect()
+            .unwrap_or_default(),
+    )
+}
+
+/// 语言能力结论：分析结果里的 `graph.capability` 只有 unsupported 时才覆盖
+/// 默认 supported；实现错误不能靠“改成 unsupported”掩盖。
+fn unsupported_language_capability(result: &Value) -> Option<Value> {
+    result
+        .get("graph")
+        .and_then(|graph| graph.get("capability"))
+        .filter(|capability| capability["status"].as_str() == Some("unsupported"))
+        .cloned()
+}
+
+/// `--public-only` 在没有可靠可见性语义的语言上必须是 unsupported，
+/// 不能返回空集冒充“没有公开声明”。
+fn public_only_unsupported_capability(result: &Value, public_only: bool) -> Option<Value> {
+    if !public_only {
+        return None;
+    }
+    match result["language"].as_str() {
+        Some("objc") => Some(serde_json::json!({
+            "status": "unsupported",
+            "language": "objc",
+            "reason": "objc-visibility-not-modeled",
+        })),
+        _ => None,
+    }
+}
+
+fn unsupported_conclusion_scope() -> &'static str {
+    "language capability is unsupported for this query; an empty result does not establish absence of declarations"
+}
+
+fn conclusion_scope(completeness: &Value) -> &'static str {
+    let complete = completeness["complete"].as_bool().unwrap_or(false);
+    match completeness["analysisStatus"].as_str() {
+        Some("complete") if complete => {
+            "within this complete supported analysis graph, subject to the reported filters"
+        }
+        Some("unknown") | None => {
+            "analysis completeness was not reported; absence was not established for the whole project"
+        }
+        _ => "analysis was partial; absence was not established for the whole project",
+    }
 }
 
 /// 根据 --profile 过滤分析结果
@@ -489,38 +769,107 @@ fn filter_analyze_profile(
     options: AnalyzeProfileOptions,
 ) -> serde_json::Value {
     match profile {
-        "full" => result.clone(),
-        "symbols" => {
-            let mut symbols = extract_symbols_from_result(result);
-            if options.public_only {
-                symbols.retain(|s| {
-                    let visibility = s["visibility"].as_str().unwrap_or("");
-                    visibility == "pub" || visibility == "public"
-                });
+        "full" => {
+            // 显式 repository-scope 分析可以保留：完整图覆盖 requested root 下
+            // 所有已发现源码（可能包含嵌套独立项目）。但必须如实声明范围，
+            // 并说明项目级查询另有源码边界，不能把 full 当作“单项目完整结论”。
+            let mut value = result.clone();
+            let root = result["root"].as_str().unwrap_or("");
+            let (scope_contract, boundary) = analyze_scope_contract_with_boundary(root);
+            if let Some(object) = value.as_object_mut() {
+                object.insert(
+                    "scopeContract".to_string(),
+                    json!({
+                        "scope": scope_contract["scope"],
+                        "analysisScope": scope_contract["analysisScope"],
+                        "queryScope": scope_contract["queryScope"],
+                        "projectIdentity": scope_contract["projectIdentity"],
+                        "sourceBoundary": scope_contract["sourceBoundary"],
+                        "scopeSelectionForProjectQueries": scope_contract["scopeSelection"],
+                        "excludedSourcePrefixes": boundary.excluded_prefixes,
+                        "note": "Full graph covers all discovered sources under the requested root, including nested independent projects. Project-scoped queries (analyze --profile symbols/modules, codelattice symbols, MCP symbol modes) apply the derived project source boundary."
+                    }),
+                );
             }
-            symbols.sort_by(|a, b| {
-                let a_key = (
-                    a["file"].as_str().unwrap_or(""),
-                    a["line"].as_u64().unwrap_or(0),
-                    a["name"].as_str().unwrap_or(""),
-                );
-                let b_key = (
-                    b["file"].as_str().unwrap_or(""),
-                    b["line"].as_u64().unwrap_or(0),
-                    b["name"].as_str().unwrap_or(""),
-                );
-                a_key.cmp(&b_key)
-            });
+            value
+        }
+        "symbols" => {
+            let requested_root = result["root"].as_str().unwrap_or("");
+            // 单项目入口（未必发生 workspace 路由）同样必须派生项目身份与源码
+            // 边界：嵌套独立 package 的符号不得进入本次项目查询投影。
+            let (scope_contract, boundary) = analyze_scope_contract_with_boundary(requested_root);
+            let mut symbols = extract_symbols_from_result(result);
+            let projected_symbol_count = symbols.len() as u64;
+            let boundary_excluded =
+                crate::graph_projection::filter_by_source_boundary(&mut symbols, &boundary);
+            let unknown_visibility_count =
+                crate::graph_projection::count_unknown_visibility(&symbols);
+            let symbols_without_file = symbols
+                .iter()
+                .filter(|s| s["file"].as_str().unwrap_or("").is_empty())
+                .count();
+            let before_filter_count = symbols.len();
+            if options.public_only {
+                symbols.retain(|s| s["visibility"].as_str() == Some("public"));
+            }
+            let after_filter_count = symbols.len();
             let (symbols_page, paging) = page_slice(&symbols, options);
             let summary = result
                 .get("summary")
                 .cloned()
                 .unwrap_or(serde_json::json!({}));
+            let match_status = if after_filter_count == 0 {
+                "no_matches"
+            } else if symbols_page.is_empty() {
+                "empty_page"
+            } else {
+                "matches"
+            };
             let detail_hint = profile_detail_hint("symbols", &paging);
+            // requested/effective 都落 canonical：symbols 命令与 workspace 分类
+            // 用 canonical 路径，analyze 不能再回显未解析的符号链接/相对路径。
+            let effective_root = Path::new(requested_root)
+                .canonicalize()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| requested_root.to_string());
+            let file_scope = build_file_scope(result);
+            let completeness = completeness_from_file_scope(result, &file_scope);
+            let analysis_complete = completeness["complete"].as_bool().unwrap_or(false);
+            let unsupported_capability =
+                public_only_unsupported_capability(result, options.public_only)
+                    .or_else(|| unsupported_language_capability(result));
+            let match_status = if unsupported_capability.is_some() {
+                "unsupported"
+            } else if symbols_page.is_empty() && !analysis_complete {
+                "no_matches_incomplete_analysis"
+            } else {
+                match_status
+            };
+            let conclusion = if unsupported_capability.is_some() {
+                unsupported_conclusion_scope()
+            } else {
+                conclusion_scope(&completeness)
+            };
+            let capability = unsupported_capability.clone().unwrap_or(serde_json::json!({
+                "status": "supported",
+                "language": result["language"],
+                "reason": Value::Null
+            }));
             serde_json::json!({
                 "schemaVersion": "codelattice.analyzeSymbols.v1",
                 "root": result["root"],
                 "language": result["language"],
+                "requestedRoot": effective_root,
+                "effectiveRoot": effective_root,
+                "requestedLanguage": result["language"],
+                "effectiveLanguage": result["language"],
+                "scope": scope_contract["scope"],
+                "analysisScope": scope_contract["analysisScope"],
+                "projectionScope": scope_contract["projectionScope"],
+                "queryScope": scope_contract["queryScope"],
+                "rootScope": scope_contract["rootScope"],
+                "projectIdentity": scope_contract["projectIdentity"],
+                "scopeSelection": scope_contract["scopeSelection"],
                 "generatedFrom": {
                     "staticAnalysis": true,
                     "runtimeVerified": false,
@@ -528,6 +877,7 @@ fn filter_analyze_profile(
                 },
                 "stats": {
                     "symbolCount": summary.get("symbolCount").cloned().unwrap_or(serde_json::json!(0)),
+                    "projectedSymbolCount": projected_symbol_count,
                     "sourceFileCount": summary.get("sourceFileCount").cloned().unwrap_or(serde_json::json!(0)),
                     "nodeCount": summary.get("nodeCount").cloned().unwrap_or(serde_json::json!(0)),
                     "edgeCount": summary.get("edgeCount").cloned().unwrap_or(serde_json::json!(0))
@@ -535,35 +885,92 @@ fn filter_analyze_profile(
                 "filters": {
                     "publicOnly": options.public_only
                 },
+                "capability": capability,
+                "completeness": completeness,
+                "conclusionScope": conclusion,
+                "match": {
+                    "status": match_status,
+                    "returned": symbols_page.len()
+                },
+                "counts": {
+                    "beforeFilters": before_filter_count,
+                    "afterFilters": after_filter_count,
+                    "unknownVisibility": unknown_visibility_count,
+                    "boundaryExcluded": boundary_excluded
+                },
+                "coverage": {
+                    "grouping": "file",
+                    "symbolsInGraph": summary.get("symbolCount").cloned().unwrap_or(serde_json::json!(0)),
+                    "symbolsProjected": projected_symbol_count,
+                    "symbolsWithoutFile": symbols_without_file
+                },
+                "fileScope": file_scope,
                 "paging": paging,
                 "symbols": symbols_page,
                 "detailHint": detail_hint
             })
         }
         "modules" => {
+            let requested_root = result["root"].as_str().unwrap_or("");
+            let (scope_contract, boundary) = analyze_scope_contract_with_boundary(requested_root);
             let mut modules = extract_modules_from_result(result);
-            modules.sort_by(|a, b| {
-                b["symbolCount"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .cmp(&a["symbolCount"].as_u64().unwrap_or(0))
-                    .then_with(|| {
-                        a["module"]
-                            .as_str()
-                            .unwrap_or("")
-                            .cmp(b["module"].as_str().unwrap_or(""))
-                    })
-            });
+            let boundary_excluded =
+                crate::graph_projection::filter_by_source_boundary(&mut modules, &boundary);
             let (modules_page, paging) = page_slice(&modules, options);
             let summary = result
                 .get("summary")
                 .cloned()
                 .unwrap_or(serde_json::json!({}));
+            let match_status = if modules.is_empty() {
+                "no_matches"
+            } else if modules_page.is_empty() {
+                "empty_page"
+            } else {
+                "matches"
+            };
             let detail_hint = profile_detail_hint("modules", &paging);
+            let effective_root = Path::new(requested_root)
+                .canonicalize()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| requested_root.to_string());
+            let file_scope = build_file_scope(result);
+            let completeness = completeness_from_file_scope(result, &file_scope);
+            let analysis_complete = completeness["complete"].as_bool().unwrap_or(false);
+            let unsupported_capability =
+                public_only_unsupported_capability(result, options.public_only)
+                    .or_else(|| unsupported_language_capability(result));
+            let match_status = if unsupported_capability.is_some() {
+                "unsupported"
+            } else if modules_page.is_empty() && !analysis_complete {
+                "no_matches_incomplete_analysis"
+            } else {
+                match_status
+            };
+            let conclusion = if unsupported_capability.is_some() {
+                unsupported_conclusion_scope()
+            } else {
+                conclusion_scope(&completeness)
+            };
+            let capability = unsupported_capability.clone().unwrap_or(serde_json::json!({
+                "status": "supported",
+                "language": result["language"],
+                "reason": Value::Null
+            }));
             serde_json::json!({
                 "schemaVersion": "codelattice.analyzeModules.v1",
                 "root": result["root"],
                 "language": result["language"],
+                "requestedRoot": effective_root,
+                "effectiveRoot": effective_root,
+                "requestedLanguage": result["language"],
+                "effectiveLanguage": result["language"],
+                "scope": scope_contract["scope"],
+                "analysisScope": scope_contract["analysisScope"],
+                "projectionScope": scope_contract["projectionScope"],
+                "queryScope": scope_contract["queryScope"],
+                "rootScope": scope_contract["rootScope"],
+                "projectIdentity": scope_contract["projectIdentity"],
+                "scopeSelection": scope_contract["scopeSelection"],
                 "generatedFrom": {
                     "staticAnalysis": true,
                     "runtimeVerified": false,
@@ -574,6 +981,15 @@ fn filter_analyze_profile(
                     "symbolCount": summary.get("symbolCount").cloned().unwrap_or(serde_json::json!(0)),
                     "sourceFileCount": summary.get("sourceFileCount").cloned().unwrap_or(serde_json::json!(0))
                 },
+                "moduleGrouping": "file",
+                "capability": capability,
+                "completeness": completeness,
+                "conclusionScope": conclusion,
+                "match": {
+                    "status": match_status,
+                    "returned": modules_page.len()
+                },
+                "fileScope": file_scope,
                 "paging": paging,
                 "modules": modules_page,
                 "detailHint": detail_hint
@@ -628,10 +1044,7 @@ fn filter_analyze_profile(
             // top public symbols（最多 30）
             let top_public: Vec<_> = symbols
                 .iter()
-                .filter(|s| {
-                    let v = s["visibility"].as_str().unwrap_or("");
-                    v == "pub" || v == "public"
-                })
+                .filter(|s| s["visibility"].as_str() == Some("public"))
                 .take(30)
                 .cloned()
                 .collect();
@@ -749,6 +1162,328 @@ fn print_analyze_result(
     println!("{json}");
 }
 
+/// 符号查询执行失败：能力支持状态未判定，不能被包装成 unsupported 或空结果。
+fn symbol_query_execution_failure_payload(
+    root: &str,
+    language: &str,
+    stage: &str,
+    detail: &str,
+) -> Value {
+    json!({
+        "schemaVersion": "codelattice.symbolQuery.v1",
+        "status": "execution_failed",
+        "requestedRoot": root,
+        "effectiveRoot": Value::Null,
+        "requestedLanguage": language,
+        "effectiveLanguage": Value::Null,
+        "scope": "unknown",
+        "capability": {
+            "status": "not_determined",
+            "language": language,
+            "reason": "analysis execution failed before capability could be confirmed",
+        },
+        "completeness": {
+            "complete": false,
+            "partial": false,
+            "truncated": false,
+            "reasons": [format!("{stage}: {detail}")],
+        },
+        "match": {"status": "not_run", "reason": detail},
+        "symbols": [],
+        "conclusionScope": "no symbol conclusion was drawn because analysis did not complete",
+    })
+}
+
+fn symbol_query_execution_failure(root: &str, language: &str, stage: &str, detail: &str) -> ! {
+    eprintln!("错误：符号查询分析失败（{stage}）: {detail}");
+    let output = symbol_query_execution_failure_payload(root, language, stage, detail);
+    println!("{}", serde_json::to_string_pretty(&output).unwrap());
+    std::process::exit(1);
+}
+
+fn run_symbol_query(
+    root: &str,
+    language: &str,
+    query: &str,
+    kind_filter: &str,
+    visibility_filter: &str,
+    file_filter: &str,
+    page: usize,
+    page_size: usize,
+) {
+    use sha2::{Digest, Sha256};
+
+    let root_path = match check_root(root) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    };
+    let (inventory, scan) = match gitnexus_workspace_model::scan_workspace_inventory_detailed(
+        root_path,
+        true,
+        &gitnexus_workspace_model::ScanOptions::default(),
+    ) {
+        Ok(result) => result,
+        Err(error) => {
+            eprintln!("错误：{error}");
+            std::process::exit(1);
+        }
+    };
+    let scope = gitnexus_workspace_model::classify_root_scope(root_path, &inventory);
+
+    let requested_root = scope.requested_root.clone();
+    let requested_scope_key = {
+        let mut hasher = Sha256::new();
+        hasher.update(scope.effective_root.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(language.as_bytes());
+        format!("{:x}", hasher.finalize())[..16].to_string()
+    };
+    if scope.scope != "single-project" {
+        // Review5 R6：显式 root + 显式 language 且工作区没有给出任何候选/嵌套项目时，
+        // 直接按请求根分析（单 .m 等单源项目可执行 symbols 查询）。
+        // 真实多项目选根规则不弱化：workspace 或存在多个候选仍需显式选择。
+        let direct_single_root = language != "auto"
+            && scope.scope == "needs-project-selection"
+            && scope.candidates.is_empty()
+            && scope.nested_project_count == 0;
+        if !direct_single_root {
+            let output = json!({
+                "schemaVersion": "codelattice.symbolQuery.v1",
+                "status": "needs_project_selection",
+                "requestedRoot": requested_root,
+                "effectiveRoot": scope.effective_root,
+                "requestedLanguage": language,
+                "effectiveLanguage": Value::Null,
+                "scope": scope.scope,
+                "scopeKey": requested_scope_key,
+                "rootScope": {
+                    "reason": scope.reason,
+                    "workspaceManifest": scope.workspace_manifest,
+                    "nestedProjects": scope.nested_projects,
+                    "candidates": scope.candidates,
+                },
+                "capability": {"status": "supported", "language": language, "reason": Value::Null},
+                "completeness": {
+                    "complete": scan.complete,
+                    "partial": scan.partial,
+                    "truncated": scan.truncated,
+                    "reasons": scan.reasons,
+                },
+                "scanScope": scan.scope_json(root_path),
+                "match": {"status": "not_run", "reason": "workspace root needs explicit project selection"},
+                "symbols": [],
+                "conclusionScope": "no symbol conclusion was drawn for a workspace root",
+            });
+            println!("{}", serde_json::to_string_pretty(&output).unwrap());
+            return;
+        }
+    }
+
+    let effective_root = std::path::PathBuf::from(&scope.effective_root);
+    if language != "auto" {
+        let (analyzable, reason) = crate::workspace_inspect::language_analyzable(language);
+        if !analyzable {
+            let output = json!({
+                "schemaVersion": "codelattice.symbolQuery.v1",
+                "status": "unsupported",
+                "requestedRoot": requested_root,
+                "effectiveRoot": scope.effective_root,
+                "requestedLanguage": language,
+                "effectiveLanguage": Value::Null,
+                "scope": scope.scope,
+                "scopeKey": requested_scope_key,
+                "capability": {
+                    "status": "unsupported",
+                    "language": language,
+                    "reason": reason,
+                },
+                "completeness": {
+                    "complete": scan.complete,
+                    "partial": scan.partial,
+                    "truncated": scan.truncated,
+                    "reasons": scan.reasons,
+                },
+                "scanScope": scan.scope_json(root_path),
+                "match": {"status": "not_run", "reason": "language capability is not supported by this binary"},
+                "symbols": [],
+                "conclusionScope": "no symbol conclusion was drawn because the requested capability is unsupported",
+            });
+            println!("{}", serde_json::to_string_pretty(&output).unwrap());
+            return;
+        }
+    }
+    let executable = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("错误：无法定位当前可执行文件: {error}");
+            std::process::exit(1);
+        }
+    };
+    let child = Command::new(executable)
+        .arg("analyze")
+        .arg("--root")
+        .arg(&effective_root)
+        .arg("--language")
+        .arg(language)
+        .arg("--profile")
+        .arg("full")
+        .arg("--format")
+        .arg("json")
+        .output();
+    let child = match child {
+        Ok(output) => output,
+        Err(error) => symbol_query_execution_failure(
+            &requested_root,
+            language,
+            "spawn-analyze",
+            &error.to_string(),
+        ),
+    };
+    if !child.status.success() {
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        symbol_query_execution_failure(&requested_root, language, "analyze-exit", stderr.trim());
+    }
+    let analysis: Value = match serde_json::from_slice(&child.stdout) {
+        Ok(value) => value,
+        Err(error) => symbol_query_execution_failure(
+            &requested_root,
+            language,
+            "parse-analyze-json",
+            &error.to_string(),
+        ),
+    };
+    if analysis.get("graph").is_none() {
+        symbol_query_execution_failure(
+            &requested_root,
+            language,
+            "analyze-output-contract",
+            "analysis output has no graph (possible workspace auto-entry)",
+        );
+    }
+
+    let effective_language = analysis["language"].as_str().unwrap_or(language);
+    let scope_key = {
+        let mut hasher = Sha256::new();
+        hasher.update(effective_root.to_string_lossy().as_bytes());
+        hasher.update(b"\0");
+        hasher.update(effective_language.as_bytes());
+        format!("{:x}", hasher.finalize())[..16].to_string()
+    };
+    // CLI symbols 与 MCP search 共用同一项目边界语义：普通单项目入口即使
+    // 未发生 workspace 路由，也必须排除嵌套独立 package 的源码。
+    let (scope_contract, boundary) = analyze_scope_contract_with_boundary(&requested_root);
+    let mut all_symbols = crate::graph_projection::extract_symbols_from_result(&analysis);
+    let boundary_excluded =
+        crate::graph_projection::filter_by_source_boundary(&mut all_symbols, &boundary);
+    let before_filters = all_symbols.len();
+    let unknown_visibility = crate::graph_projection::count_unknown_visibility(&all_symbols);
+    let kinds: Vec<String> = kind_filter
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| crate::graph_projection::normalize_symbol_kind(value))
+        .collect();
+    let visibility = (!visibility_filter.trim().is_empty())
+        .then(|| crate::graph_projection::normalize_visibility(Some(visibility_filter)));
+
+    let filtered: Vec<Value> = all_symbols
+        .into_iter()
+        .filter(|symbol| crate::graph_projection::symbol_matches_query(symbol, query))
+        .filter(|symbol| {
+            kinds.is_empty()
+                || kinds
+                    .iter()
+                    .any(|kind| symbol["kind"].as_str() == Some(kind.as_str()))
+        })
+        .filter(|symbol| {
+            visibility
+                .as_deref()
+                .is_none_or(|wanted| symbol["visibility"].as_str() == Some(wanted))
+        })
+        .filter(|symbol| {
+            let filter = file_filter.trim();
+            filter.is_empty()
+                || symbol["file"]
+                    .as_str()
+                    .is_some_and(|file| file.starts_with(filter) || file.contains(filter))
+        })
+        .collect();
+    let after_filters = filtered.len();
+    let options =
+        AnalyzeProfileOptions::new(page, page_size, visibility.as_deref() == Some("public"));
+    let (symbols_page, paging) = page_slice(&filtered, options);
+    let completeness = merged_completeness(
+        &analysis,
+        scan.complete,
+        scan.partial,
+        scan.truncated,
+        scan.reasons.clone(),
+    );
+    let analysis_complete = completeness["complete"].as_bool().unwrap_or(false);
+    let unsupported_capability =
+        public_only_unsupported_capability(&analysis, visibility.as_deref() == Some("public"))
+            .or_else(|| unsupported_language_capability(&analysis));
+    let match_status = if unsupported_capability.is_some() {
+        "unsupported"
+    } else if after_filters == 0 {
+        if analysis_complete {
+            "no_matches"
+        } else {
+            "no_matches_incomplete_analysis"
+        }
+    } else if symbols_page.is_empty() {
+        "empty_page"
+    } else {
+        "matches"
+    };
+    let capability = unsupported_capability.clone().unwrap_or(serde_json::json!({
+        "status": "supported",
+        "language": effective_language,
+        "reason": Value::Null
+    }));
+    let conclusion = if unsupported_capability.is_some() {
+        unsupported_conclusion_scope()
+    } else {
+        conclusion_scope(&completeness)
+    };
+    let output = json!({
+        "schemaVersion": "codelattice.symbolQuery.v1",
+        "status": "ok",
+        "requestedRoot": requested_root,
+        "effectiveRoot": effective_root.to_string_lossy(),
+        "requestedLanguage": language,
+        "effectiveLanguage": effective_language,
+        "scope": scope.scope,
+        "scopeKey": scope_key,
+        "queryScope": scope_contract["queryScope"],
+        "projectIdentity": scope_contract["projectIdentity"],
+        "scopeSelection": scope_contract["scopeSelection"],
+        "capability": capability,
+        "completeness": completeness,
+        "scanScope": scan.scope_json(root_path),
+        "filters": {
+            "query": query,
+            "kind": kinds,
+            "visibility": visibility,
+            "file": file_filter,
+        },
+        "counts": {
+            "beforeFilters": before_filters,
+            "afterFilters": after_filters,
+            "unknownVisibility": unknown_visibility,
+            "boundaryExcluded": boundary_excluded,
+        },
+        "match": {"status": match_status, "returned": symbols_page.len()},
+        "paging": paging,
+        "symbols": symbols_page,
+        "conclusionScope": conclusion,
+    });
+    println!("{}", serde_json::to_string_pretty(&output).unwrap());
+}
+
 fn check_root(root: &str) -> Result<&Path, String> {
     let path = Path::new(root);
     if !path.exists() {
@@ -761,7 +1496,18 @@ fn check_root(root: &str) -> Result<&Path, String> {
 /// 不再强行选单一语言；改为返回受保护的 workspace auto-entry 摘要。
 /// 这里只做目录/manifest/config 级静态扫描，不执行项目代码，也不读取源码内容。
 fn build_workspace_auto_entry(root: &Path, reason: &str) -> Option<Value> {
-    let inventory = scan_workspace_inventory(root, true).ok()?;
+    let (inventory, scan) = gitnexus_workspace_model::scan_workspace_inventory_detailed(
+        root,
+        true,
+        &gitnexus_workspace_model::ScanOptions::default(),
+    )
+    .ok()?;
+    let root_scope = gitnexus_workspace_model::classify_root_scope(root, &inventory);
+    // 单项目根（即使含嵌套 manifest）不走 workspace auto-entry；只有显式
+    // workspace manifest 或无根 manifest 的多项目根才进入 workspace 路由。
+    if root_scope.scope != "workspace" {
+        return None;
+    }
     let manifest_projects: Vec<_> = inventory
         .iter()
         .filter(|p| p.supported && p.is_manifest_backed)
@@ -770,14 +1516,6 @@ fn build_workspace_auto_entry(root: &Path, reason: &str) -> Option<Value> {
         .iter()
         .filter(|p| p.supported && !p.is_manifest_backed)
         .collect();
-    let root_is_project = manifest_projects.iter().any(|p| p.relative_path == ".");
-    let child_project_count = manifest_projects
-        .iter()
-        .filter(|p| p.relative_path != ".")
-        .count();
-    if manifest_projects.len() < 2 && (root_is_project || child_project_count < 2) {
-        return None;
-    }
 
     let unsupported: Vec<_> = inventory.iter().filter(|p| !p.supported).collect();
     let graph_summary = build_workspace_graph(root, true)
@@ -794,7 +1532,21 @@ fn build_workspace_auto_entry(root: &Path, reason: &str) -> Option<Value> {
         "status": "workspace_analyzed",
         "rootKind": "workspace",
         "root": root.to_string_lossy(),
+        "requestedRoot": root_scope.requested_root,
+        "effectiveRoot": root_scope.effective_root,
+        "scope": root_scope.scope,
         "reason": reason,
+        "workspaceManifest": root_scope.workspace_manifest,
+        "nestedProjects": root_scope.nested_projects,
+        "rootScopeReason": root_scope.reason,
+        "completeness": {
+            "complete": scan.complete,
+            "partial": scan.partial,
+            "truncated": scan.truncated,
+            "reasons": scan.reasons,
+            "readErrors": scan.read_errors,
+        },
+        "scanScope": scan.scope_json(root),
         "summary": {
             "supportedProjectCount": manifest_projects.len(),
             "sourceOnlyAreaCount": source_only.len(),
@@ -2246,8 +2998,111 @@ fn run_rust_analysis(
     let analysis_trace = pm_output.analysis_trace.clone();
 
     let graph_output = gitnexus_project_model::output::emit_graph_output(&pm_output);
-    let json_val = serde_json::to_value(&graph_output)
+    let mut json_val = serde_json::to_value(&graph_output)
         .map_err(|e| format!("Rust Graph JSON 序列化失败: {e}"))?;
+
+    // Rust 分析报告必须来自真实阶段结果：discovered → read → parse →
+    // extract。`build_extraction_inputs` 会跳过无 package ownership 的源文件，
+    // 它们从未被读取/解析/提取，只能进 skippedFiles，绝不能计入 analyzedFiles。
+    let discovered_files: Vec<String> = pm_output
+        .source_ownership
+        .iter()
+        .filter(|ownership| ownership.source_path.ends_with(".rs"))
+        .map(|ownership| ownership.source_path.clone())
+        .collect();
+    let stage_report = gitnexus_project_model::output::extraction_stage_report(&pm_output);
+
+    // read 阶段失败属于失败而不是“跳过”：保留 OS/编码错误细节（既有消费者
+    // 依赖 UTF-8 等具体原因），解析失败复用 tree-sitter 诊断文本。
+    let mut failed_files: Vec<serde_json::Value> = Vec::new();
+    let mut skipped_files: Vec<serde_json::Value> = Vec::new();
+    let mut read_failed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for skipped in &stage_report.skipped {
+        if skipped.stage == gitnexus_project_model::model::extraction_skip_stage::READ {
+            read_failed.insert(skipped.file.clone());
+            let detail = std::fs::read_to_string(root.join(&skipped.file))
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_else(|| skipped.reason.clone());
+            failed_files.push(serde_json::json!({
+                "file": skipped.file,
+                "stage": "read",
+                "reason": detail,
+            }));
+        } else {
+            skipped_files.push(serde_json::json!({
+                "file": skipped.file,
+                "stage": skipped.stage,
+                "reason": skipped.reason,
+            }));
+        }
+    }
+    for parsed_failure in &stage_report.parse_failed {
+        failed_files.push(serde_json::json!({
+            "file": parsed_failure.file,
+            "stage": parsed_failure.stage,
+            "reason": parsed_failure.reason,
+        }));
+    }
+    // skipped 文件从未被读取：read 阶段清单必须同时排除 read 失败与
+    // extract 阶段跳过（no-package-ownership 等），不能按“可读”反推。
+    let skipped_keys: std::collections::BTreeSet<&str> = skipped_files
+        .iter()
+        .filter_map(|skipped| skipped["file"].as_str())
+        .collect();
+    let read_files: Vec<String> = discovered_files
+        .iter()
+        .filter(|file| {
+            !read_failed.contains(file.as_str()) && !skipped_keys.contains(file.as_str())
+        })
+        .cloned()
+        .collect();
+    let analyzed_files = stage_report.analyzed.clone();
+    let parsed_files: Vec<String> = stage_report
+        .included
+        .iter()
+        .filter(|file| {
+            !stage_report
+                .parse_failed
+                .iter()
+                .any(|failure| &failure.file == *file)
+        })
+        .cloned()
+        .collect();
+    let mut reasons: Vec<String> = failed_files
+        .iter()
+        .map(|failure| {
+            format!(
+                "{}: {} failed: {}",
+                failure["file"].as_str().unwrap_or(""),
+                failure["stage"].as_str().unwrap_or(""),
+                failure["reason"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    reasons.extend(skipped_files.iter().map(|skipped| {
+        format!(
+            "{}: skipped at {}: {}",
+            skipped["file"].as_str().unwrap_or(""),
+            skipped["stage"].as_str().unwrap_or(""),
+            skipped["reason"].as_str().unwrap_or("")
+        )
+    }));
+    // 完整只表示“所有 discovered 源文件走完全部阶段且无失败”；
+    // 存在 skipped 时覆盖率不足，不得报 complete。
+    let complete = failed_files.is_empty() && skipped_files.is_empty();
+    json_val["analysis"] = serde_json::json!({
+        "complete": complete,
+        "discoveredFiles": discovered_files,
+        "readFiles": read_files,
+        "parsedFiles": parsed_files,
+        "extractedFiles": parsed_files,
+        "analyzedFiles": analyzed_files,
+        "failedFiles": failed_files,
+        "skippedFiles": skipped_files,
+        "reasons": reasons,
+        "coverageScope": "all-discovered-rust-sources",
+    });
 
     let nodes: Vec<serde_json::Value> = json_val
         .get("nodes")
@@ -2503,35 +3358,78 @@ fn run_cangjie_analysis_with_trace(
     let mut parsed_by_file = BTreeMap::new();
     let mut symbols_by_file: BTreeMap<std::path::PathBuf, Vec<gitnexus_cangjie::CangjieSymbol>> =
         BTreeMap::new();
+    let mut packages_by_file: BTreeMap<std::path::PathBuf, String> = BTreeMap::new();
     let mut read_error_count = 0usize;
     let mut parse_error_count = 0usize;
     let mut symbol_error_count = 0usize;
+    let mut discovered_files = Vec::new();
+    let mut analyzed_files = Vec::new();
+    let mut failed_files: Vec<gitnexus_cangjie::graph::CangjieFileFailure> = Vec::new();
 
     for file_path in &project.source_files {
+        let relative = file_path
+            .strip_prefix(&project.root)
+            .unwrap_or(file_path)
+            .to_string_lossy()
+            .to_string();
+        discovered_files.push(relative.clone());
         let source = match std::fs::read_to_string(file_path) {
             Ok(source) => source,
-            Err(_) => {
+            Err(error) => {
                 read_error_count += 1;
+                failed_files.push(gitnexus_cangjie::graph::CangjieFileFailure {
+                    file: relative,
+                    stage: "read".to_string(),
+                    reason: error.to_string(),
+                });
                 continue;
             }
         };
         let tree = match gitnexus_cangjie::extractors::parse_cangjie_source(&source) {
             Ok(tree) => tree,
-            Err(_) => {
+            Err(error) => {
                 parse_error_count += 1;
+                failed_files.push(gitnexus_cangjie::graph::CangjieFileFailure {
+                    file: relative,
+                    stage: "parse".to_string(),
+                    reason: error.to_string(),
+                });
                 continue;
             }
         };
+        // parser 返回 Tree 不代表解析成功：带 ERROR/MISSING 的恢复树会把
+        // 残缺声明当真实符号，必须按 parse 阶段失败记账并跳过提取。
+        if gitnexus_cangjie::extractors::tree_has_material_error_nodes(&tree, &source) {
+            parse_error_count += 1;
+            failed_files.push(gitnexus_cangjie::graph::CangjieFileFailure {
+                file: relative,
+                stage: "parse".to_string(),
+                reason: "tree-sitter recovery contains ERROR/MISSING nodes".to_string(),
+            });
+            continue;
+        }
         match gitnexus_cangjie::extractors::extract_cangjie_symbols_from_tree(&source, &tree) {
             Ok(symbols) => {
+                if let Some(package) =
+                    gitnexus_cangjie::extractors::imports::extract_package_name(&source)
+                {
+                    packages_by_file.insert(file_path.clone(), package);
+                }
                 symbols_by_file.insert(file_path.clone(), symbols);
+                analyzed_files.push(relative);
             }
-            Err(_) => {
+            Err(error) => {
                 symbol_error_count += 1;
+                failed_files.push(gitnexus_cangjie::graph::CangjieFileFailure {
+                    file: relative,
+                    stage: "extract".to_string(),
+                    reason: error.to_string(),
+                });
             }
         }
         parsed_by_file.insert(file_path.clone(), (source, tree));
     }
+    gitnexus_cangjie::extractors::symbol::apply_project_effective_visibility(&mut symbols_by_file);
     let file_parse_ms = elapsed_ms(stage_start);
 
     let stage_start = std::time::Instant::now();
@@ -2547,11 +3445,13 @@ fn run_cangjie_analysis_with_trace(
     let import_extraction_ms = elapsed_ms(stage_start);
 
     let stage_start = std::time::Instant::now();
-    let import_bindings = gitnexus_cangjie::extractors::references::ImportBindingTable::build(
-        &symbols_by_file,
-        &imports_by_file,
-        &project,
-    );
+    let import_bindings =
+        gitnexus_cangjie::extractors::references::ImportBindingTable::build_with_packages(
+            &symbols_by_file,
+            &imports_by_file,
+            &project,
+            &packages_by_file,
+        );
     let import_binding_ms = elapsed_ms(stage_start);
 
     let stage_start = std::time::Instant::now();
@@ -2567,7 +3467,18 @@ fn run_cangjie_analysis_with_trace(
                 Some(&import_bindings),
             ) {
                 Ok(refs) => all_references.extend(refs),
-                Err(_) => reference_error_count += 1,
+                Err(error) => {
+                    reference_error_count += 1;
+                    failed_files.push(gitnexus_cangjie::graph::CangjieFileFailure {
+                        file: file_path
+                            .strip_prefix(&project.root)
+                            .unwrap_or(file_path)
+                            .to_string_lossy()
+                            .to_string(),
+                        stage: "references".to_string(),
+                        reason: error.to_string(),
+                    });
+                }
             }
         }
     }
@@ -2575,6 +3486,29 @@ fn run_cangjie_analysis_with_trace(
 
     let stage_start = std::time::Instant::now();
     let mut graph_output = gitnexus_cangjie::graph::emit_cangjie_graph(&project, &symbols_by_file);
+    graph_output.analysis = gitnexus_cangjie::graph::CangjieAnalysisReport {
+        complete: failed_files.is_empty(),
+        discovered_files,
+        analyzed_files,
+        reasons: failed_files
+            .iter()
+            .map(|failure| {
+                format!(
+                    "{}: {} failed: {}",
+                    failure.file, failure.stage, failure.reason
+                )
+            })
+            .collect(),
+        failed_files,
+    };
+    // 文件发现失败必须进入共享完整性契约：这里的报告是 MCP/CLI 共同读取的
+    // 唯一来源，read_dir/目录项错误不能只由外层 scan 顺带发现。
+    let discovery = gitnexus_cangjie::project::discover_project_source_files(&project);
+    gitnexus_cangjie::graph::merge_discovery_into_analysis(
+        &mut graph_output.analysis,
+        &discovery,
+        &project.root,
+    );
 
     let (ref_edges, resolved_source_ids) = gitnexus_cangjie::graph::emit_cangjie_reference_edges(
         &all_references,
@@ -3544,6 +4478,197 @@ fn run_c_analysis(
     Err("C support is disabled in this dev binary. CodeLattice-Tool installed binary includes C. For source builds: cargo build --features tree-sitter-c or ALL_LANGUAGE_FEATURES.".to_string())
 }
 
+// ============================================================
+// Objective-C 分析（feature = tree-sitter-objc）
+// ============================================================
+
+/// Objective-C 项目分析：一次项目级分析，产出 analyze 兼容的
+/// `{schemaVersion, language, nodes, edges, diagnostics, analysis, capability}`。
+///
+/// `.mm` 不实现：报告为 unsupported/skipped，不产符号、不伪造成空集。
+#[cfg(feature = "tree-sitter-objc")]
+fn run_objc_analysis_with_trace(
+    root: &Path,
+) -> Result<
+    (
+        serde_json::Value,
+        Vec<serde_json::Value>,
+        Vec<serde_json::Value>,
+        serde_json::Value,
+    ),
+    String,
+> {
+    let total_start = std::time::Instant::now();
+    let analysis = gitnexus_objc::analyze_objc_project(root)?;
+    let nodes = analysis.nodes();
+    let edges = analysis.edges();
+    let mut json_val = analysis.to_json_value();
+    // analysis 报告与 C/Cangjie 同位置（graph.analysis），CLI/MCP 共用同一
+    // 完整性来源；capability 显式声明 `.mm`/feature 的能力边界。
+    let mut report_json = serde_json::to_value(&analysis.report)
+        .map_err(|error| format!("Objective-C analysis report 序列化失败: {error}"))?;
+    // 共享完整性契约要求文件级清单（CLI fileScope / MCP completeness 都读数组）。
+    // crate 报告给的是计数 + 失败/跳过清单，这里派生出阶段清单，不丢失原始计数。
+    let root = &analysis.root;
+    let relative = |path: &std::path::Path| gitnexus_objc::relative_path(root, path);
+    let mut discovered_files: Vec<String> = analysis
+        .project
+        .source_files
+        .iter()
+        .map(|path| relative(path))
+        .collect();
+    for header in &analysis.report.headers {
+        discovered_files.push(header.relative_path.clone());
+    }
+    for path in &analysis.project.objective_cpp_files {
+        discovered_files.push(relative(path));
+    }
+    discovered_files.sort();
+    discovered_files.dedup();
+    let failure_stage = |file: &str| -> Option<String> {
+        analysis
+            .report
+            .failed_files
+            .iter()
+            .find(|failure| failure.file == file)
+            .map(|failure| failure.stage.clone())
+    };
+    let skipped_files: std::collections::BTreeSet<String> = analysis
+        .report
+        .skipped_files
+        .iter()
+        .map(|skipped| skipped.file.clone())
+        .collect();
+    let read_files: Vec<String> = discovered_files
+        .iter()
+        .filter(|file| {
+            failure_stage(file).as_deref() != Some("read") && !skipped_files.contains(*file)
+        })
+        .cloned()
+        .collect();
+    let parsed_files: Vec<String> = read_files
+        .iter()
+        .filter(|file| failure_stage(file).as_deref() != Some("parse"))
+        .cloned()
+        .collect();
+    let analyzed_files = parsed_files.clone();
+    let mut reasons: Vec<String> = analysis
+        .report
+        .failed_files
+        .iter()
+        .map(|failure| {
+            format!(
+                "{}: {} failed: {}",
+                failure.file, failure.stage, failure.reason
+            )
+        })
+        .collect();
+    reasons.extend(
+        analysis
+            .report
+            .skipped_files
+            .iter()
+            .map(|skipped| format!("{}: skipped at discovery: {}", skipped.file, skipped.reason)),
+    );
+    reasons.extend(analysis.report.recovered_files.iter().map(|recovered| {
+        format!(
+            "{}: parse recovered (errors={}, missing={}); recovered declarations kept",
+            recovered.file, recovered.error_count, recovered.missing_count
+        )
+    }));
+    if let Some(unsupported) = &analysis.report.unsupported_reason {
+        reasons.push(format!("language-capability: unsupported: {unsupported}"));
+    }
+    report_json["discoveredFileCount"] = serde_json::json!(analysis.report.discovered_files);
+    report_json["parsedFileCount"] = serde_json::json!(analysis.report.parsed_files);
+    report_json["analyzedFileCount"] = serde_json::json!(analysis.report.analyzed_files);
+    report_json["discoveredFiles"] = serde_json::json!(discovered_files);
+    report_json["readFiles"] = serde_json::json!(read_files);
+    report_json["parsedFiles"] = serde_json::json!(parsed_files);
+    report_json["extractedFiles"] = serde_json::json!(analyzed_files);
+    report_json["analyzedFiles"] = serde_json::json!(analyzed_files);
+    report_json["reasons"] = serde_json::json!(reasons);
+    report_json["coverageScope"] =
+        serde_json::json!("objc-.m-plus-project-relevant-headers; .mm unsupported");
+    json_val["analysis"] = report_json;
+    json_val["capability"] = serde_json::to_value(analysis.capability())
+        .map_err(|error| format!("Objective-C capability 序列化失败: {error}"))?;
+    let trace = language_stage_trace(
+        "objc",
+        root,
+        total_start.elapsed().as_millis() as u64,
+        analysis.report.discovered_files,
+        &nodes,
+        &edges,
+        json!({
+            "sourceDiscoveryMs": serde_json::Value::Null,
+            "extractionMs": serde_json::Value::Null,
+            "parsePassesPerFile": 1,
+            "sourceReadPasses": 1,
+        }),
+        vec![
+            "Project-once Objective-C analyzer: .m sources plus project-relevant .h headers.",
+            "Objective-C++ (.mm) is detected but not implemented; it is reported as skipped/unsupported.",
+        ],
+    );
+    Ok((json_val, nodes, edges, trace))
+}
+
+#[cfg(feature = "tree-sitter-objc")]
+fn run_objc_analysis(
+    root: &Path,
+) -> Result<
+    (
+        serde_json::Value,
+        Vec<serde_json::Value>,
+        Vec<serde_json::Value>,
+    ),
+    String,
+> {
+    let (json_val, nodes, edges, _trace) = run_objc_analysis_with_trace(root)?;
+    Ok((json_val, nodes, edges))
+}
+
+#[cfg(not(feature = "tree-sitter-objc"))]
+fn run_objc_analysis_with_trace(
+    _root: &Path,
+) -> Result<
+    (
+        serde_json::Value,
+        Vec<serde_json::Value>,
+        Vec<serde_json::Value>,
+        serde_json::Value,
+    ),
+    String,
+> {
+    Err("objc-unsupported: feature-disabled. Objective-C support is disabled in this build. Rebuild with --features tree-sitter-objc (or ALL_LANGUAGE_FEATURES).".to_string())
+}
+
+#[cfg(not(feature = "tree-sitter-objc"))]
+fn run_objc_analysis(
+    _root: &Path,
+) -> Result<
+    (
+        serde_json::Value,
+        Vec<serde_json::Value>,
+        Vec<serde_json::Value>,
+    ),
+    String,
+> {
+    Err("objc-unsupported: feature-disabled. Objective-C support is disabled in this build. Rebuild with --features tree-sitter-objc (or ALL_LANGUAGE_FEATURES).".to_string())
+}
+
+/// 计算 Objective-C 质量门：复用通用 node/edge 检查 + 语言级 external 标记说明。
+fn compute_objc_quality_gates(
+    nodes: &[serde_json::Value],
+    edges: &[serde_json::Value],
+    graph_diagnostics: &[serde_json::Value],
+) -> Vec<QualityGateResult> {
+    let mut gates = compute_arkts_quality_gates(nodes, edges);
+    gates.push(external_symbol_marking_gate_for("objc", graph_diagnostics));
+    gates
+}
+
 /// 计算 C 质量门（复用通用质量门逻辑）
 fn compute_c_quality_gates(
     nodes: &[serde_json::Value],
@@ -4504,12 +5629,12 @@ fn build_cangjie_summary(nodes: &[serde_json::Value], edges: &[serde_json::Value
         .filter(|n| n.get("kind").and_then(|v| v.as_str()) == Some("diagnostic"))
         .count() as u32;
 
-    // Cangjie uses Uses/Accesses/Modifies edges (comparable to CALLS)
+    // 只统计明确的调用边；类型引用/字段读写不能冒充 CALLS。
     let call_edge_count = edges
         .iter()
         .filter(|e| {
             let kind = e.get("kind").and_then(|v| v.as_str());
-            matches!(kind, Some("uses") | Some("accesses") | Some("modifies"))
+            kind == Some("calls")
         })
         .count() as u32;
 
@@ -5417,6 +6542,71 @@ pub fn run() {
                                 }
                             }
                         }
+                        "objc" => {
+                            let (json_val, nodes, edges) = match run_objc_analysis(root_path) {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    eprintln!("{e}");
+                                    std::process::exit(1);
+                                }
+                            };
+
+                            let diagnostics: Vec<serde_json::Value> = json_val
+                                .get("diagnostics")
+                                .or_else(|| {
+                                    json_val.get("graph").and_then(|g| g.get("diagnostics"))
+                                })
+                                .and_then(|v| v.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                            let quality_gates =
+                                compute_objc_quality_gates(&nodes, &edges, &diagnostics);
+                            let schema_version = json_val
+                                .get("schemaVersion")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("v0.1.0")
+                                .to_string();
+
+                            if is_bridge {
+                                // ObjC 没有独立的 bridge schema；不做静默降级，
+                                // 明确拒绝而不是输出“看似成功”的普通 JSON。
+                                eprintln!("错误：--format bridge 尚不支持 Objective-C（capacity: unsupported）");
+                                std::process::exit(1);
+                            }
+                            let summary = build_arkts_summary(&json_val, &nodes, &edges);
+                            let result = LanguageAnalysisResult {
+                                language: lang,
+                                root: root_path.to_string_lossy().to_string(),
+                                analyzed_at: now_iso8601(),
+                                schema_version,
+                                summary,
+                                quality_gates: quality_gates.clone(),
+                                graph: json_val,
+                                analysis_trace: None,
+                            };
+                            print_analyze_result(
+                                &result,
+                                &profile,
+                                profile_options,
+                                &format,
+                                redact_root,
+                            );
+
+                            if strict {
+                                let failed: Vec<&QualityGateResult> =
+                                    quality_gates.iter().filter(|g| !g.passed).collect();
+                                if !failed.is_empty() {
+                                    eprintln!(
+                                        "strict mode: {} quality gate(s) failed",
+                                        failed.len()
+                                    );
+                                    for g in &failed {
+                                        eprintln!("  - {}: {}", g.gate_name, g.detail);
+                                    }
+                                    std::process::exit(1);
+                                }
+                            }
+                        }
                         "python" => {
                             let (json_val, nodes, edges) = match run_python_analysis(root_path) {
                                 Ok(v) => v,
@@ -6228,8 +7418,30 @@ pub fn run() {
             root,
             format,
             exclude,
+            include,
         } => {
-            workspace_inspect::run_inspect_command_excluding(&root, &format, &exclude);
+            workspace_inspect::run_inspect_command_with_filters(&root, &format, &include, &exclude);
+        }
+        Commands::Symbols {
+            root,
+            language,
+            query,
+            kind,
+            visibility,
+            file,
+            page,
+            page_size,
+        } => {
+            run_symbol_query(
+                &root,
+                &language,
+                &query,
+                &kind,
+                &visibility,
+                &file,
+                page,
+                page_size,
+            );
         }
         // ===== analyze-workspace：多语言合并快照（P2）=====
         Commands::AnalyzeWorkspace { root, format } => {
@@ -6265,5 +7477,45 @@ pub fn run() {
                 std::panic::resume_unwind(payload);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod symbol_query_contract_tests {
+    use super::*;
+
+    #[test]
+    fn missing_analyzer_report_is_unknown_not_complete() {
+        let completeness = merged_completeness(
+            &serde_json::json!({"graph": {"nodes": [], "edges": []}}),
+            true,
+            false,
+            false,
+            vec![],
+        );
+        assert_eq!(completeness["analysisStatus"], "unknown");
+        assert_eq!(completeness["analysisReported"], false);
+        assert_eq!(completeness["analysisComplete"], Value::Null);
+        assert_eq!(completeness["complete"], false);
+        assert!(completeness["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason == "language-analysis:not-reported"));
+        assert!(conclusion_scope(&completeness).contains("was not reported"));
+    }
+
+    #[test]
+    fn complete_requires_both_scan_and_analysis_complete() {
+        let result = serde_json::json!({
+            "analysis": {"complete": true, "reasons": [], "analyzedFiles": [], "failedFiles": []}
+        });
+        let scan_incomplete = merged_completeness(&result, false, true, false, vec![]);
+        assert_eq!(scan_incomplete["analysisStatus"], "complete");
+        assert_eq!(scan_incomplete["complete"], false);
+        let all_complete = merged_completeness(&result, true, false, false, vec![]);
+        assert_eq!(all_complete["analysisStatus"], "complete");
+        assert_eq!(all_complete["complete"], true);
+        assert!(conclusion_scope(&all_complete).contains("complete supported"));
     }
 }

@@ -7,7 +7,7 @@ Last reviewed: 2026-10-06
 
 ## Purpose
 
-CodeLattice 是本地代码图谱分析核心，目前面向 Rust、Cangjie、ArkTS、TypeScript、C、C++、Python、Shell 项目提供符号提取、调用解析、结构图生成、质量检查、MCP sidecar、WebUI workbench 和提交前变化审查能力。它的旧工作名是 `gitnexus-rust-core`；旧名只作为历史事实、兼容 flag/package 名或迁移文档保留。
+CodeLattice 是本地代码图谱分析核心，目前面向 Rust、Cangjie、ArkTS、TypeScript、C、C++、Python、Shell、Objective-C 项目提供符号提取、调用解析、结构图生成、质量检查、MCP sidecar、WebUI workbench 和提交前变化审查能力。它的旧工作名是 `gitnexus-rust-core`；旧名只作为历史事实、兼容 flag/package 名或迁移文档保留。
 
 **治理关系：**
 - CodeLattice 日常开发治理优先使用本仓原生命令与脚本。

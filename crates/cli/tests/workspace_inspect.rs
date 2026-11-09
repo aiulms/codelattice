@@ -192,3 +192,65 @@ fn inspect_rejects_non_json_format() {
         .failure()
         .stderr(predicates::str::contains("json"));
 }
+
+#[test]
+fn inspect_include_exclude_apply_during_traversal() {
+    let temp = tempfile::tempdir().unwrap();
+    for name in ["keep", "drop"] {
+        let src = temp.path().join(name).join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            temp.path().join(name).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        std::fs::write(src.join("lib.rs"), "pub fn entry() {}\n").unwrap();
+    }
+    // depth-2 文件也必须在过滤后的文件清单里，证明不是只隐藏最终行
+    std::fs::create_dir_all(temp.path().join("keep/src/nested")).unwrap();
+    std::fs::write(
+        temp.path().join("keep/src/nested/extra.rs"),
+        "pub fn extra() {}\n",
+    )
+    .unwrap();
+
+    let run = |extra: &[&str]| {
+        let mut cmd = cli();
+        cmd.args(["inspect", "--root", temp.path().to_str().unwrap()])
+            .args(extra);
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+
+    let excluded = run(&["--exclude", "drop"]);
+    let projects = excluded["projects"].as_array().unwrap();
+    assert!(projects.iter().all(|row| row["relativePath"] != "drop"));
+    assert!(projects.iter().any(|row| row["relativePath"] == "keep"));
+    let files = excluded["sourceFilesByLanguage"]["rust"]
+        .as_array()
+        .unwrap();
+    assert!(files
+        .iter()
+        .all(|file| !file.as_str().unwrap().starts_with("drop/")));
+    assert!(files.iter().any(|file| file == "keep/src/lib.rs"));
+    assert!(files.iter().any(|file| file == "keep/src/nested/extra.rs"));
+
+    let included = run(&["--include", "keep"]);
+    let projects = included["projects"].as_array().unwrap();
+    assert_eq!(
+        projects.len(),
+        1,
+        "include must filter during traversal: {included}"
+    );
+    assert_eq!(projects[0]["relativePath"], "keep");
+    assert!(!included["sourceFilesByLanguage"]["rust"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|file| file.as_str().unwrap().starts_with("drop/")));
+}

@@ -1,0 +1,71 @@
+{
+  "headerShapes": [
+    {
+      "type": "dict",
+      "keys": [
+        "config",
+        "adapterDefaults",
+        "tools"
+      ],
+      "config": {
+        "keys": [
+          "provider",
+          "model",
+          "reasoningEffort",
+          "maxTokens"
+        ]
+      },
+      "adapterDefaults": {
+        "keys": [
+          "maxTokens"
+        ]
+      },
+      "tools": {
+        "length": 352,
+        "firstItemType": "dict",
+        "firstItemKeys": [
+          "name",
+          "description",
+          "parameters"
+        ]
+      }
+    }
+  ],
+  "contexts": [
+    {
+      "provider": "deepseek-account",
+      "model": "deepseek-flash",
+      "contextWindow": 1048576
+    }
+  ],
+  "usageExamples": [
+    {
+      "inputTokens": 7867,
+      "outputTokens": 244,
+      "cacheReadTokens": 175744,
+      "cacheWriteTokens": 0,
+      "totalTokens": 183855
+    },
+    {
+      "inputTokens": 3152,
+      "outputTokens": 243,
+      "cacheReadTokens": 183808,
+      "cacheWriteTokens": 0,
+      "totalTokens": 187203
+    },
+    {
+      "inputTokens": 1450,
+      "outputTokens": 104,
+      "cacheReadTokens": 187136,
+      "cacheWriteTokens": 0,
+      "totalTokens": 188690
+    },
+    {
+      "inputTokens": 5053,
+      "outputTokens": 230,
+      "cacheReadTokens": 188672,
+      "cacheWriteTokens": 0,
+      "totalTokens": 193955
+    }
+  ]
+}

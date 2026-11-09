@@ -21,6 +21,7 @@ pub fn language_analyzable(language: &str) -> (bool, &'static str) {
         "cpp" => cfg!(feature = "tree-sitter-cpp"),
         "cangjie" => cfg!(feature = "tree-sitter-cangjie"),
         "arkts" => cfg!(feature = "tree-sitter-arkts"),
+        "objc" => cfg!(feature = "tree-sitter-objc"),
         _ => return (false, "language-not-supported"),
     };
     if enabled {
@@ -88,17 +89,32 @@ pub fn build_inspection(root: &Path) -> Result<Value, String> {
 }
 
 pub fn build_inspection_excluding(root: &Path, exclude: &str) -> Result<Value, String> {
-    let insp = gitnexus_workspace_model::inspect_workspace_inventory(root)?;
-    let prefixes: Vec<&str> = exclude
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    let excluded = |area: &&gitnexus_workspace_model::InspectionArea| {
-        prefixes
-            .iter()
-            .any(|p| area.relative_path == *p || area.relative_path.starts_with(&format!("{p}/")))
+    build_inspection_with_filters(root, "", exclude)
+}
+
+/// include/exclude 都进入同一 walker，在遍历期过滤（不是扫完再隐藏行）。
+pub fn build_inspection_with_filters(
+    root: &Path,
+    include: &str,
+    exclude: &str,
+) -> Result<Value, String> {
+    let options = gitnexus_workspace_model::ScanOptions {
+        include: include
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        exclude: exclude
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        ..gitnexus_workspace_model::ScanOptions::default()
     };
+    let (insp, completeness) =
+        gitnexus_workspace_model::inspect_workspace_inventory_detailed(root, &options)?;
     Ok(json!({
         "schemaVersion": "codelattice.workspaceInspection.v1",
         "root": root.display().to_string(),
@@ -108,9 +124,22 @@ pub fn build_inspection_excluding(root: &Path, exclude: &str) -> Result<Value, S
             "projectContentRead": false,
             "scriptsExecuted": false,
         },
-        "projects": insp.projects.iter().filter(|a| !excluded(a)).map(area_json).collect::<Vec<_>>(),
-        "sourceOnlyAreas": insp.source_only_areas.iter().filter(|a| !excluded(a)).map(area_json).collect::<Vec<_>>(),
-        "unsupportedAreas": insp.unsupported_areas.iter().filter(|a| !excluded(a)).map(area_json).collect::<Vec<_>>(),
+        "completeness": {
+            "complete": completeness.complete,
+            "partial": completeness.partial,
+            "truncated": completeness.truncated,
+            "reasons": completeness.reasons,
+            "readErrors": completeness.read_errors,
+        },
+        "scanScope": completeness.scope_json(root),
+        "sourceFilesByLanguage": insp.source_files_by_language,
+        "fileScope": {
+            "grouping": "relative-path",
+            "note": "Files visible under this inspect walker's ignore/include/exclude rules. Diff against analyze fileScope.analyzedFiles to explain count differences; do not force the counts to match."
+        },
+        "projects": insp.projects.iter().map(area_json).collect::<Vec<_>>(),
+        "sourceOnlyAreas": insp.source_only_areas.iter().map(area_json).collect::<Vec<_>>(),
+        "unsupportedAreas": insp.unsupported_areas.iter().map(area_json).collect::<Vec<_>>(),
         "cautions": [
             "Directory/manifest-level static scan only; no source content was read.",
             "Extension-histogram confidence is heuristic; language identity is not proof of analyzability.",
@@ -129,6 +158,10 @@ pub fn run_inspect_command(root: &str, format: &str) {
 }
 
 pub fn run_inspect_command_excluding(root: &str, format: &str, exclude: &str) {
+    run_inspect_command_with_filters(root, format, "", exclude);
+}
+
+pub fn run_inspect_command_with_filters(root: &str, format: &str, include: &str, exclude: &str) {
     if format != "json" {
         eprintln!("错误：当前仅支持 --format json");
         std::process::exit(1);
@@ -140,7 +173,7 @@ pub fn run_inspect_command_excluding(root: &str, format: &str, exclude: &str) {
             std::process::exit(1);
         }
     };
-    match build_inspection_excluding(root_path, exclude) {
+    match build_inspection_with_filters(root_path, include, exclude) {
         Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap()),
         Err(e) => {
             eprintln!("{e}");

@@ -76,6 +76,8 @@ pub struct WorkspaceGraph {
     pub summary: WorkspaceGraphSummary,
     pub cautions: Vec<String>,
     pub generated_from: serde_json::Value,
+    /// 扫描完整性；partial/truncated 时 projectCount 等计数不是完整结论。
+    pub scan: ScanCompleteness,
 }
 
 // ── Constants ────────────────────────────────────────────────────────────
@@ -83,9 +85,238 @@ pub struct WorkspaceGraph {
 const MAX_WALK_DEPTH: usize = 5;
 const MAX_ENTRIES: usize = 5000;
 
+/// 遍历预算与显式过滤。include/exclude 是相对 root 的路径前缀；
+/// exclude 优先于 include；`.gitignore` / `.ignore` 规则在遍历期生效。
+#[derive(Debug, Clone)]
+pub struct ScanOptions {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    pub max_depth: usize,
+    pub max_entries: usize,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        Self {
+            include: Vec::new(),
+            exclude: Vec::new(),
+            max_depth: MAX_WALK_DEPTH,
+            max_entries: MAX_ENTRIES,
+        }
+    }
+}
+
+/// 扫描完整性：partial/truncated 时不得把计数包装成完整结论。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanCompleteness {
+    pub complete: bool,
+    pub partial: bool,
+    pub truncated: bool,
+    pub reasons: Vec<String>,
+    pub visited_entries: usize,
+    pub max_depth: usize,
+    pub max_entries: usize,
+    pub read_errors: usize,
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
+impl Default for ScanCompleteness {
+    fn default() -> Self {
+        Self {
+            complete: true,
+            partial: false,
+            truncated: false,
+            reasons: Vec::new(),
+            visited_entries: 0,
+            max_depth: MAX_WALK_DEPTH,
+            max_entries: MAX_ENTRIES,
+            read_errors: 0,
+            include: Vec::new(),
+            exclude: Vec::new(),
+        }
+    }
+}
+
+impl ScanCompleteness {
+    fn finish(mut self) -> Self {
+        self.partial = !self.complete;
+        self.truncated = self
+            .reasons
+            .iter()
+            .any(|reason| reason.starts_with("max-depth") || reason.starts_with("max-entries"));
+        self
+    }
+
+    pub fn scope_json(&self, root: &Path) -> serde_json::Value {
+        serde_json::json!({
+            "root": root.to_string_lossy(),
+            "maxDepth": self.max_depth,
+            "maxEntries": self.max_entries,
+            "visitedEntries": self.visited_entries,
+            "include": self.include,
+            "exclude": self.exclude,
+            "respectsGitignore": true,
+        })
+    }
+}
+
+struct WalkedTree {
+    /// 目录 → 该目录下通过过滤的可见文件（只含直接子文件）。
+    files_by_dir: BTreeMap<PathBuf, Vec<PathBuf>>,
+    completeness: ScanCompleteness,
+}
+
+fn normalize_filter_prefix(value: &str) -> Option<String> {
+    let normalized = value
+        .trim()
+        .trim_start_matches("./")
+        .trim_end_matches('/')
+        .replace('\\', "/");
+    if normalized.is_empty() || normalized == "." {
+        None
+    } else {
+        Some(normalized)
+    }
+}
+
+fn relative_for_filter(path: &Path, root: &Path) -> String {
+    pathdiff_or_fallback(path, root).replace('\\', "/")
+}
+
+fn excluded_by(relative: &str, excludes: &[String]) -> bool {
+    excludes
+        .iter()
+        .any(|prefix| relative == prefix || relative.starts_with(&format!("{prefix}/")))
+}
+
+fn included_by(relative: &str, includes: &[String], is_dir: bool) -> bool {
+    includes.is_empty()
+        || includes.iter().any(|prefix| {
+            relative == prefix
+                || relative.starts_with(&format!("{prefix}/"))
+                || (is_dir && prefix.starts_with(&format!("{relative}/")))
+        })
+}
+
+/// 单一遍历器：inventory / inspect / workspace graph / router 共用。
+fn walk_visible_tree(root: &Path, options: &ScanOptions) -> WalkedTree {
+    let mut files_by_dir: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    files_by_dir.insert(root.to_path_buf(), Vec::new());
+    let mut completeness = ScanCompleteness {
+        max_depth: options.max_depth,
+        max_entries: options.max_entries,
+        include: options.include.clone(),
+        exclude: options.exclude.clone(),
+        ..ScanCompleteness::default()
+    };
+
+    let root_for_filter = root.to_path_buf();
+    let includes: Vec<String> = options
+        .include
+        .iter()
+        .filter_map(|value| normalize_filter_prefix(value))
+        .collect();
+    let excludes: Vec<String> = options
+        .exclude
+        .iter()
+        .filter_map(|value| normalize_filter_prefix(value))
+        .collect();
+
+    let mut builder = ignore::WalkBuilder::new(root);
+    builder
+        .hidden(true)
+        .parents(false)
+        .ignore(true)
+        .git_ignore(true)
+        .git_global(false)
+        .git_exclude(true)
+        .require_git(false)
+        .follow_links(false)
+        .max_depth(Some(options.max_depth))
+        .filter_entry(move |entry| {
+            let relative = relative_for_filter(entry.path(), &root_for_filter);
+            if relative == "." {
+                return true;
+            }
+            if excluded_by(&relative, &excludes) {
+                return false;
+            }
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            if let Some(name) = entry.file_name().to_str() {
+                if is_dir && (SKIP_DIRS.contains(&name) || name.starts_with('.')) {
+                    return false;
+                }
+            }
+            included_by(&relative, &includes, is_dir)
+        });
+
+    for result in builder.build() {
+        let entry = match result {
+            Ok(entry) => entry,
+            Err(error) => {
+                completeness.read_errors += 1;
+                completeness.complete = false;
+                if completeness.reasons.len() < 8 {
+                    completeness.reasons.push(format!("read-error: {error}"));
+                }
+                continue;
+            }
+        };
+        if entry.depth() == 0 {
+            continue;
+        }
+        if completeness.visited_entries >= options.max_entries {
+            completeness.complete = false;
+            completeness
+                .reasons
+                .push(format!("max-entries: {} entries", options.max_entries));
+            break;
+        }
+        completeness.visited_entries += 1;
+
+        let Some(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            files_by_dir.entry(entry.path().to_path_buf()).or_default();
+            if entry.depth() >= options.max_depth {
+                let has_children = fs::read_dir(entry.path())
+                    .ok()
+                    .is_some_and(|mut children| children.next().is_some());
+                if has_children {
+                    completeness.complete = false;
+                    if completeness.reasons.len() < 8 {
+                        completeness.reasons.push(format!(
+                            "max-depth: depth {} at {}",
+                            options.max_depth,
+                            entry.path().display()
+                        ));
+                    }
+                }
+            }
+        } else if file_type.is_file() {
+            if let Some(parent) = entry.path().parent() {
+                files_by_dir
+                    .entry(parent.to_path_buf())
+                    .or_default()
+                    .push(entry.path().to_path_buf());
+            }
+        }
+    }
+
+    WalkedTree {
+        files_by_dir,
+        completeness: completeness.finish(),
+    }
+}
+
 /// 支持的语言 → manifest 文件名
 const SUPPORTED_MANIFESTS: &[(&str, &str)] = &[
     ("Cargo.toml", "rust"),
+    ("pnpm-workspace.yaml", "typescript"),
+    ("pnpm-workspace.yml", "typescript"),
     ("package.json", "typescript"),
     ("pyproject.toml", "python"),
     ("setup.py", "python"),
@@ -140,6 +371,8 @@ pub const SOURCE_EXTENSIONS: &[(&str, &str)] = &[
     (".cpp", "cpp"),
     (".h", "c"),
     (".hpp", "cpp"),
+    (".m", "objc"),
+    (".mm", "objc"),
     (".sh", "shell"),
     (".cs", "csharp"),
     (".go", "go"),
@@ -148,22 +381,670 @@ pub const SOURCE_EXTENSIONS: &[(&str, &str)] = &[
     (".swift", "swift"),
 ];
 
+// ── Root scope classification ────────────────────────────────────────────
+
+/// 项目根语义：区分“单项目根（可能含嵌套 manifest）”与“真正的 workspace”。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RootScopeClassification {
+    pub requested_root: String,
+    pub effective_root: String,
+    /// single-project | workspace | needs-project-selection | unknown
+    pub scope: String,
+    pub reason: String,
+    pub workspace_manifest: Option<String>,
+    pub nested_project_count: usize,
+    pub nested_projects: Vec<String>,
+    pub candidates: Vec<String>,
+}
+
+/// manifest 是否显式声明 workspace 成员。
+fn manifest_declares_workspace(dir: &Path, manifest_file: &str) -> bool {
+    match manifest_file {
+        "Cargo.toml" | "cjpm.toml" | "pyproject.toml" => {
+            let Ok(text) = fs::read_to_string(dir.join(manifest_file)) else {
+                return false;
+            };
+            let Ok(value) = text.parse::<toml::Value>() else {
+                return false;
+            };
+            match manifest_file {
+                "Cargo.toml" | "cjpm.toml" => value.get("workspace").is_some(),
+                "pyproject.toml" => value
+                    .get("tool")
+                    .and_then(|tool| tool.get("uv"))
+                    .and_then(|uv| uv.get("workspace"))
+                    .is_some(),
+                _ => false,
+            }
+        }
+        "package.json" => {
+            let Ok(text) = fs::read_to_string(dir.join(manifest_file)) else {
+                return false;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                return false;
+            };
+            value.get("workspaces").is_some()
+        }
+        "pnpm-workspace.yaml" | "pnpm-workspace.yml" => true,
+        _ => false,
+    }
+}
+
+/// workspace manifest 的成员选择结果（不执行 cargo metadata）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceSelection {
+    /// manifest 是否显式声明了 workspace。
+    pub declared: bool,
+    /// 根自身是否为 package（Cargo `[package]` / cjpm `[package]`）。
+    pub root_package: bool,
+    /// members / workspaces.packages 原始模式。
+    pub members: Vec<String>,
+    /// exclude 原始模式。
+    pub exclude: Vec<String>,
+    /// inventory 中命中 members 且未被 exclude 的相对路径。
+    pub matched_members: Vec<String>,
+    /// inventory 中命中 exclude 的相对路径（仅证据）。
+    pub excluded_members: Vec<String>,
+}
+
+fn normalize_relative_path(path: &str) -> String {
+    path.trim()
+        .trim_start_matches("./")
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// 简单 glob：`*` 可跨路径段，`?` 匹配单字符。够用于 Cargo members。
+fn manifest_pattern_matches(pattern: &str, relative: &str) -> bool {
+    let pattern: Vec<char> = normalize_relative_path(pattern).chars().collect();
+    let relative: Vec<char> = normalize_relative_path(relative).chars().collect();
+    fn go(pattern: &[char], relative: &[char]) -> bool {
+        match pattern.split_first() {
+            None => relative.is_empty(),
+            Some(('*', rest)) => {
+                if go(rest, relative) {
+                    return true;
+                }
+                if let Some((_, tail)) = relative.split_first() {
+                    return go(pattern, tail);
+                }
+                false
+            }
+            Some(('?', rest)) => relative
+                .split_first()
+                .is_some_and(|(_, tail)| go(rest, tail)),
+            Some((expected, rest)) => relative
+                .split_first()
+                .is_some_and(|(actual, tail)| actual == expected && go(rest, tail)),
+        }
+    }
+    go(&pattern, &relative)
+}
+
+/// 解析 manifest 的 members/exclude 与根 package 身份。
+pub fn workspace_selection(
+    root: &Path,
+    manifest_file: &str,
+    inventory: &[ProjectInfo],
+) -> Option<WorkspaceSelection> {
+    let (declared, root_package, members, exclude) = match manifest_file {
+        "Cargo.toml" | "cjpm.toml" => {
+            let text = fs::read_to_string(root.join(manifest_file)).ok()?;
+            let value = text.parse::<toml::Value>().ok()?;
+            let workspace = value.get("workspace")?;
+            let members = workspace
+                .get("members")
+                .and_then(|members| members.as_array())
+                .map(|members| {
+                    members
+                        .iter()
+                        .filter_map(|member| member.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let exclude = workspace
+                .get("exclude")
+                .and_then(|exclude| exclude.as_array())
+                .map(|exclude| {
+                    exclude
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (true, value.get("package").is_some(), members, exclude)
+        }
+        "pyproject.toml" => {
+            let text = fs::read_to_string(root.join(manifest_file)).ok()?;
+            let value = text.parse::<toml::Value>().ok()?;
+            let workspace = value
+                .get("tool")
+                .and_then(|tool| tool.get("uv"))
+                .and_then(|uv| uv.get("workspace"))?;
+            let members = workspace
+                .get("members")
+                .and_then(|members| members.as_array())
+                .map(|members| {
+                    members
+                        .iter()
+                        .filter_map(|member| member.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (true, value.get("project").is_some(), members, Vec::new())
+        }
+        "package.json" => {
+            let text = fs::read_to_string(root.join(manifest_file)).ok()?;
+            let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+            let workspaces = value.get("workspaces")?;
+            let members = workspaces
+                .as_array()
+                .map(|members| {
+                    members
+                        .iter()
+                        .filter_map(|member| member.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .or_else(|| {
+                    workspaces
+                        .get("packages")
+                        .and_then(|members| members.as_array())
+                        .map(|members| {
+                            members
+                                .iter()
+                                .filter_map(|member| member.as_str().map(str::to_string))
+                                .collect::<Vec<_>>()
+                        })
+                })
+                .unwrap_or_default();
+            (true, value.get("name").is_some(), members, Vec::new())
+        }
+        _ => return None,
+    };
+
+    let children: Vec<&ProjectInfo> = inventory
+        .iter()
+        .filter(|project| project.supported && !project.manifest_file.is_empty())
+        .filter(|project| project.relative_path != ".")
+        .collect();
+    let excluded_members = children
+        .iter()
+        .filter(|project| {
+            exclude
+                .iter()
+                .any(|pattern| manifest_pattern_matches(pattern, &project.relative_path))
+        })
+        .map(|project| project.relative_path.clone())
+        .collect::<Vec<_>>();
+    let matched_members = children
+        .iter()
+        .filter(|project| {
+            !excluded_members.contains(&project.relative_path)
+                && members
+                    .iter()
+                    .any(|pattern| manifest_pattern_matches(pattern, &project.relative_path))
+        })
+        .map(|project| project.relative_path.clone())
+        .collect::<Vec<_>>();
+
+    Some(WorkspaceSelection {
+        declared,
+        root_package,
+        members,
+        exclude,
+        matched_members,
+        excluded_members,
+    })
+}
+
+/// 基于一次 inventory 扫描结果判定 requested → effective root。
+///
+/// 关键规则：根有 manifest 且该 manifest 未声明 workspace 时，根就是单项目；
+/// 子目录里的 manifest 只作为 nestedProjects 证据，绝不自动切换 effective root。
+/// 按 `/` 路径段判断严格祖先："." 是所有其它条目的祖先，"a" 是 "a/b" 的祖先；
+/// 同名或兄弟返回 false。用于 source-only 候选的嵌套折叠。
+fn is_strict_path_ancestor(ancestor: &str, descendant: &str) -> bool {
+    if ancestor == descendant {
+        return false;
+    }
+    if ancestor == "." {
+        return true;
+    }
+    let ancestor_segments: Vec<&str> = ancestor.split('/').collect();
+    let descendant_segments: Vec<&str> = descendant.split('/').collect();
+    descendant_segments.len() > ancestor_segments.len()
+        && descendant_segments[..ancestor_segments.len()] == ancestor_segments[..]
+}
+
+pub fn classify_root_scope(root: &Path, inventory: &[ProjectInfo]) -> RootScopeClassification {
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let requested_root = canonical.to_string_lossy().to_string();
+    let manifest_projects: Vec<&ProjectInfo> = inventory
+        .iter()
+        .filter(|p| p.supported && !p.manifest_file.is_empty())
+        .collect();
+    let root_project = manifest_projects
+        .iter()
+        .find(|p| p.relative_path == ".")
+        .copied();
+    let children: Vec<&ProjectInfo> = manifest_projects
+        .iter()
+        .filter(|p| p.relative_path != ".")
+        .copied()
+        .collect();
+    let child_paths: Vec<String> = children.iter().map(|p| p.relative_path.clone()).collect();
+    let effective_for = |relative: &str| -> String {
+        if relative == "." {
+            requested_root.clone()
+        } else {
+            canonical.join(relative).to_string_lossy().to_string()
+        }
+    };
+
+    let base = |scope: &str,
+                reason: String,
+                workspace_manifest: Option<String>,
+                effective_root: String,
+                candidates: Vec<String>| RootScopeClassification {
+        requested_root: requested_root.clone(),
+        effective_root,
+        scope: scope.to_string(),
+        reason,
+        workspace_manifest,
+        nested_project_count: children.len(),
+        nested_projects: child_paths.clone(),
+        candidates,
+    };
+
+    if let Some(root_project) = root_project {
+        if manifest_declares_workspace(&canonical, &root_project.manifest_file) {
+            // 候选来自 manifest 的 members/exclude 与根 package 身份，而不是
+            // “扫描到 manifest 就入选”。无法解析 members 时才退回子项目证据。
+            let selection = workspace_selection(&canonical, &root_project.manifest_file, inventory);
+            let (reason, candidates) = if let Some(selection) = &selection {
+                let mut candidates = Vec::new();
+                if selection.root_package {
+                    candidates.push(requested_root.clone());
+                }
+                candidates.extend(
+                    selection
+                        .matched_members
+                        .iter()
+                        .map(|relative| effective_for(relative)),
+                );
+                (
+                    format!(
+                        "Root manifest {} declares a workspace; candidates follow members/exclude (root package: {}; {} member(s) matched; {} excluded).",
+                        root_project.manifest_file,
+                        selection.root_package,
+                        selection.matched_members.len(),
+                        selection.excluded_members.len()
+                    ),
+                    candidates,
+                )
+            } else {
+                (
+                    format!(
+                        "Root manifest {} declares a workspace with {} nested project(s); members could not be parsed, using nested manifests as evidence only.",
+                        root_project.manifest_file,
+                        children.len()
+                    ),
+                    children
+                        .iter()
+                        .map(|p| effective_for(&p.relative_path))
+                        .collect(),
+                )
+            };
+            return base(
+                "workspace",
+                reason,
+                Some(root_project.manifest_file.clone()),
+                requested_root.clone(),
+                candidates,
+            );
+        }
+        return base(
+            "single-project",
+            format!(
+                "Root manifest {} is not a workspace manifest; {} nested manifest(s) are treated as nested projects, not as a root switch.",
+                root_project.manifest_file,
+                children.len()
+            ),
+            None,
+            requested_root.clone(),
+            vec![requested_root.clone()],
+        );
+    }
+
+    if children.len() == 1 {
+        let child = children[0];
+        return base(
+            "single-project",
+            "Root has no manifest; the single nested manifest-backed project is the effective root."
+                .to_string(),
+            None,
+            effective_for(&child.relative_path),
+            vec![effective_for(&child.relative_path)],
+        );
+    }
+    if children.len() >= 2 {
+        return base(
+            "workspace",
+            format!(
+                "Root has no manifest and contains {} manifest-backed projects; explicit project selection is required.",
+                children.len()
+            ),
+            None,
+            requested_root.clone(),
+            children
+                .iter()
+                .map(|p| effective_for(&p.relative_path))
+                .collect(),
+        );
+    }
+
+    let source_only: Vec<&ProjectInfo> = inventory
+        .iter()
+        .filter(|p| p.supported && p.manifest_file.is_empty())
+        .collect();
+    // 嵌套折叠（2026-10-23，cjgui native/ 形状）：source-only 条目按“目录直接
+    // 子文件”建出，父条目作为分析根时递归覆盖子树——父子并列为候选等于
+    // 同一棵树算两次。路径是另一候选严格子孙的条目不算独立候选；
+    // 兄弟目录（无嵌套关系）不受影响，真实多项目歧义保护保持。
+    let collapsed: Vec<&ProjectInfo> = source_only
+        .iter()
+        .copied()
+        .filter(|candidate| {
+            !source_only.iter().any(|other| {
+                is_strict_path_ancestor(&other.relative_path, &candidate.relative_path)
+            })
+        })
+        .collect();
+    if collapsed.len() == 1 {
+        return base(
+            "single-project",
+            "Root has no manifest; a single source-only area is the effective root.".to_string(),
+            None,
+            requested_root.clone(),
+            vec![requested_root.clone()],
+        );
+    }
+    base(
+        "needs-project-selection",
+        if collapsed.is_empty() {
+            "No supported project or source area was detected under the requested root.".to_string()
+        } else {
+            format!(
+                "{} source-only areas and no manifest-backed project; selection is ambiguous.",
+                collapsed.len()
+            )
+        },
+        None,
+        requested_root.clone(),
+        collapsed
+            .iter()
+            .map(|p| effective_for(&p.relative_path))
+            .collect(),
+    )
+}
+
+// ── Project identity / source boundary ───────────────────────────────────
+
+/// 根项目身份：从根 manifest 派生的稳定身份（不执行任何构建工具）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectIdentity {
+    /// manifest 声明的项目名（无法解析时为 None）。
+    pub name: Option<String>,
+    /// 相对 requested root 的路径；根项目为 "."。
+    pub relative_path: String,
+    pub manifest_file: String,
+    pub language: String,
+}
+
+/// 查询/分析所用的源码边界。
+///
+/// 单项目根即使含嵌套 manifest，也不会切换 effective root；但嵌套的
+/// **独立 package** 不属于根项目源码。查询投影必须显式排除这些前缀，
+/// 而不是依赖“是否发生 workspace 路由”。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSourceBoundary {
+    /// single-project | workspace-root-package | workspace | repository | ...
+    pub scope: String,
+    pub project: Option<ProjectIdentity>,
+    /// 相对路径前缀：边界外（嵌套独立项目）。
+    pub excluded_prefixes: Vec<String>,
+    /// 边界依据（稳定字符串，供结果契约展示）。
+    pub basis: String,
+}
+
+impl ProjectSourceBoundary {
+    /// 是否真的需要过滤（无边界的纯仓库范围返回 false）。
+    pub fn has_exclusions(&self) -> bool {
+        !self.excluded_prefixes.is_empty()
+    }
+
+    /// 路径是否在边界外。
+    pub fn excludes_path(&self, path: &str) -> bool {
+        let path = path.trim_start_matches("./");
+        !path.is_empty()
+            && self
+                .excluded_prefixes
+                .iter()
+                .any(|prefix| path == prefix || path.starts_with(&format!("{prefix}/")))
+    }
+}
+
+/// 读取 manifest 声明的项目名（不执行任何构建工具）。inventory 的
+/// `ProjectInfo.name` 通常是目录名，不能当作项目身份。
+fn manifest_project_name(root: &Path, manifest_file: &str) -> Option<String> {
+    let path = root.join(manifest_file);
+    match manifest_file {
+        "Cargo.toml" | "cjpm.toml" => {
+            let text = fs::read_to_string(path).ok()?;
+            let value = text.parse::<toml::Value>().ok()?;
+            value
+                .get("package")
+                .and_then(|package| package.get("name"))
+                .and_then(toml::Value::as_str)
+                .or_else(|| {
+                    value
+                        .get("project")
+                        .and_then(|project| project.get("name"))
+                        .and_then(toml::Value::as_str)
+                })
+                .filter(|name| !name.trim().is_empty())
+                .map(str::to_string)
+        }
+        "package.json" => {
+            let text = fs::read_to_string(path).ok()?;
+            let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+            value
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .filter(|name| !name.trim().is_empty())
+                .map(str::to_string)
+        }
+        "pyproject.toml" => {
+            let text = fs::read_to_string(path).ok()?;
+            let value = text.parse::<toml::Value>().ok()?;
+            value
+                .get("project")
+                .and_then(|project| project.get("name"))
+                .and_then(toml::Value::as_str)
+                .filter(|name| !name.trim().is_empty())
+                .map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
+fn project_info_identity(root: &Path, project: &ProjectInfo) -> ProjectIdentity {
+    let project_root = if project.relative_path.is_empty() || project.relative_path == "." {
+        root.to_path_buf()
+    } else {
+        root.join(&project.relative_path)
+    };
+    // 优先 manifest 声明的名字；目录名仅作为回退，不能冒充项目身份。
+    let name = manifest_project_name(&project_root, &project.manifest_file).or_else(|| {
+        if project.name.trim().is_empty() {
+            None
+        } else {
+            Some(project.name.clone())
+        }
+    });
+    ProjectIdentity {
+        name,
+        relative_path: if project.relative_path.is_empty() {
+            ".".to_string()
+        } else {
+            project.relative_path.clone()
+        },
+        manifest_file: project.manifest_file.clone(),
+        language: project.language.clone(),
+    }
+}
+
+fn normalize_boundary_prefix(path: &str) -> Option<String> {
+    let normalized = path
+        .trim_start_matches("./")
+        .trim_end_matches('/')
+        .to_string();
+    if normalized.is_empty() || normalized == "." {
+        None
+    } else {
+        Some(normalized)
+    }
+}
+
+fn nested_prefixes(classification: &RootScopeClassification) -> Vec<String> {
+    classification
+        .nested_projects
+        .iter()
+        .filter_map(|path| normalize_boundary_prefix(path))
+        .collect()
+}
+
+/// 从根分类 + inventory 派生项目身份与源码边界。
+///
+/// 规则：
+/// - `single-project` 且根有 manifest：身份 = 根 manifest；排除前缀 =
+///   `classification.nested_projects`（嵌套独立项目）。
+/// - `single-project` 且 effective root 是唯一子项目：身份 = 该子项目，无排除。
+/// - `workspace`：根 package 存在时身份 = 根 package，排除嵌套项目；
+///   无根 package 时身份为 None、scope=workspace（必须显式选根，不能冒充项目查询）。
+/// - 其他：身份 None、scope=repository/unknown，如实声明范围。
+pub fn derive_project_source_boundary(
+    root: &Path,
+    inventory: &[ProjectInfo],
+    classification: &RootScopeClassification,
+) -> ProjectSourceBoundary {
+    let root_project = inventory
+        .iter()
+        .find(|project| project.relative_path == "." && !project.manifest_file.is_empty());
+    let child_project = if classification.effective_root != classification.requested_root {
+        let effective = Path::new(&classification.effective_root);
+        inventory.iter().find(|project| {
+            !project.relative_path.is_empty() && root.join(&project.relative_path) == effective
+        })
+    } else {
+        None
+    };
+
+    if classification.scope == "single-project" {
+        if let Some(project) = root_project {
+            let excluded = nested_prefixes(classification);
+            return ProjectSourceBoundary {
+                scope: "single-project".to_string(),
+                project: Some(project_info_identity(root, project)),
+                basis: if excluded.is_empty() {
+                    "single-project:project-identity".to_string()
+                } else {
+                    "single-project:nested-independent-projects-excluded".to_string()
+                },
+                excluded_prefixes: excluded,
+            };
+        }
+        if let Some(project) = child_project {
+            return ProjectSourceBoundary {
+                scope: "single-project".to_string(),
+                project: Some(project_info_identity(root, project)),
+                excluded_prefixes: Vec::new(),
+                basis: "single-project:effective-root-is-only-child".to_string(),
+            };
+        }
+    }
+
+    if classification.scope == "workspace" {
+        // 只有 manifest 真的声明了根 package（Cargo/cjpm `[package]`、
+        // uv `[project]`、package.json `name`）才算项目身份；仅有
+        // `[workspace]` 的清单不能冒充根 package。
+        let root_package_declared = root_project
+            .and_then(|project| {
+                workspace_selection(root, &project.manifest_file, inventory)
+                    .map(|selection| selection.root_package)
+            })
+            .unwrap_or(false);
+        if let Some(project) = root_project.filter(|_| root_package_declared) {
+            // 根 package 与 workspace 共用目录：查询边界排除所有嵌套项目，
+            // 与 MCP 路由证据保持一致。
+            return ProjectSourceBoundary {
+                scope: "workspace-root-package".to_string(),
+                project: Some(project_info_identity(root, project)),
+                excluded_prefixes: nested_prefixes(classification),
+                basis: "workspace-root-package:nested-projects-excluded".to_string(),
+            };
+        }
+        return ProjectSourceBoundary {
+            scope: "workspace".to_string(),
+            project: None,
+            excluded_prefixes: Vec::new(),
+            basis: "workspace:explicit-project-selection-required".to_string(),
+        };
+    }
+
+    ProjectSourceBoundary {
+        scope: if classification.scope.is_empty() {
+            "unknown".to_string()
+        } else {
+            classification.scope.clone()
+        },
+        project: None,
+        excluded_prefixes: Vec::new(),
+        basis: "root-scope:no-single-project-identity".to_string(),
+    }
+}
+
 // ── Language support classification ──────────────────────────────────────
 
 fn is_language_supported(lang: &str) -> bool {
     matches!(
         lang,
-        "rust" | "typescript" | "cangjie" | "arkts" | "c" | "cpp" | "python" | "shell"
+        "rust" | "typescript" | "cangjie" | "arkts" | "c" | "cpp" | "python" | "shell" | "objc"
     )
 }
 
 // ── scan_workspace_inventory ─────────────────────────────────────────────
 
-/// 扫描工作区目录，检测所有项目和配置文件
+/// 扫描工作区目录，检测所有项目和配置文件（默认过滤与预算）。
 pub fn scan_workspace_inventory(
     root: &Path,
     redact_root: bool,
 ) -> Result<Vec<ProjectInfo>, String> {
+    scan_workspace_inventory_detailed(root, redact_root, &ScanOptions::default())
+        .map(|(projects, _)| projects)
+}
+
+/// 带完整性信息的 inventory 扫描。include/exclude 与 `.gitignore` 在遍历期
+/// 生效；触顶/读失败时 `complete=false`，调用方不得把计数当完整结论。
+pub fn scan_workspace_inventory_detailed(
+    root: &Path,
+    redact_root: bool,
+    options: &ScanOptions,
+) -> Result<(Vec<ProjectInfo>, ScanCompleteness), String> {
     if !root.is_dir() {
         return Err(format!("root is not a directory: {}", root.display()));
     }
@@ -171,89 +1052,35 @@ pub fn scan_workspace_inventory(
         .canonicalize()
         .map_err(|e| format!("cannot canonicalize root: {}", e))?;
 
+    let tree = walk_visible_tree(&root, options);
     let mut projects = Vec::new();
-    let mut visited = HashSet::new();
-    let mut entry_count = 0;
-
-    walk_dir_for_projects(
-        &root,
-        &root,
-        0,
-        &mut projects,
-        &mut visited,
-        &mut entry_count,
-        redact_root,
-    );
-
-    Ok(projects)
-}
-
-fn walk_dir_for_projects(
-    root: &Path,
-    dir: &Path,
-    depth: usize,
-    projects: &mut Vec<ProjectInfo>,
-    visited: &mut HashSet<PathBuf>,
-    entry_count: &mut usize,
-    redact_root: bool,
-) {
-    if depth > MAX_WALK_DEPTH || *entry_count >= MAX_ENTRIES {
-        return;
-    }
-
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-
-    let entries: Vec<_> = entries.flatten().collect();
-
-    // 先检测当前目录是否为项目（有 manifest）
-    if let Some(info) = detect_project_at(dir, root, redact_root) {
-        projects.push(info);
-        visited.insert(dir.to_path_buf());
-        // 项目目录内部仍继续扫描（可能有嵌套子项目）
-    }
-
-    for entry in &entries {
-        *entry_count += 1;
-        if *entry_count > MAX_ENTRIES {
-            return;
-        }
-
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-
-        // 跳过常见非项目目录
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if SKIP_DIRS.contains(&name) || name.starts_with('.') {
-                continue;
+    let mut seen = HashSet::new();
+    for (dir, visible_files) in &tree.files_by_dir {
+        if let Some(info) = detect_project_at_visible(dir, &root, redact_root, visible_files) {
+            if seen.insert(info.relative_path.clone()) {
+                projects.push(info);
             }
         }
-
-        if visited.contains(&path) {
-            continue;
-        }
-
-        walk_dir_for_projects(
-            root,
-            &path,
-            depth + 1,
-            projects,
-            visited,
-            entry_count,
-            redact_root,
-        );
     }
+    projects.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    Ok((projects, tree.completeness))
 }
 
-/// 在指定目录检测是否包含 manifest 文件，返回项目信息
-fn detect_project_at(dir: &Path, root: &Path, redact_root: bool) -> Option<ProjectInfo> {
-    // 先检查支持的 manifest
+/// 只在“遍历期可见”的文件集合上检测项目，避免被 .gitignore 排除的
+/// manifest 仍然把目录标成项目。
+fn detect_project_at_visible(
+    dir: &Path,
+    root: &Path,
+    redact_root: bool,
+    visible_files: &[PathBuf],
+) -> Option<ProjectInfo> {
+    let visible_names: HashSet<&str> = visible_files
+        .iter()
+        .filter_map(|path| path.file_name().and_then(|n| n.to_str()))
+        .collect();
+
     for (manifest_name, language) in SUPPORTED_MANIFESTS {
-        let manifest_path = dir.join(manifest_name);
-        if manifest_path.exists() {
+        if visible_names.contains(manifest_name) {
             let name = dir
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -272,110 +1099,78 @@ fn detect_project_at(dir: &Path, root: &Path, redact_root: bool) -> Option<Proje
         }
     }
 
-    // 检查不支持的 manifest
     for (manifest_name, language) in UNSUPPORTED_MANIFESTS {
-        if manifest_name.starts_with('.') {
-            // .csproj, .sln — 检查目录中是否有匹配扩展名的文件
-            let has_ext = fs::read_dir(dir).ok().map_or(false, |mut entries| {
-                entries.any(|e| {
-                    e.ok()
-                        .and_then(|e| {
-                            e.path()
-                                .extension()
-                                .and_then(|ext| ext.to_str().map(|s| s.to_string()))
-                        })
-                        .map_or(false, |ext| {
-                            manifest_name
-                                .trim_start_matches('.')
-                                .eq_ignore_ascii_case(&ext)
-                        })
-                })
-            });
-            if has_ext {
-                let name = dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("unknown")
-                    .to_string();
-                let relative = pathdiff_or_fallback(dir, root);
-                return Some(ProjectInfo {
-                    path: redact_path(dir, root, redact_root),
-                    relative_path: relative,
-                    name,
-                    language: language.to_string(),
-                    supported: false,
-                    manifest_file: manifest_name.to_string(),
-                    is_manifest_backed: true,
-                });
-            }
+        let matched = if manifest_name.starts_with('.') {
+            let wanted = manifest_name.trim_start_matches('.');
+            visible_names.iter().any(|name| {
+                Path::new(name)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| wanted.eq_ignore_ascii_case(ext))
+            })
         } else {
-            let manifest_path = dir.join(manifest_name);
-            if manifest_path.exists() {
-                let name = dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("unknown")
-                    .to_string();
-                let relative = pathdiff_or_fallback(dir, root);
-                return Some(ProjectInfo {
-                    path: redact_path(dir, root, redact_root),
-                    relative_path: relative,
-                    name,
-                    language: language.to_string(),
-                    supported: false,
-                    manifest_file: manifest_name.to_string(),
-                    is_manifest_backed: true,
-                });
-            }
+            visible_names.contains(manifest_name)
+        };
+        if matched {
+            let name = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown")
+                .to_string();
+            let relative = pathdiff_or_fallback(dir, root);
+            return Some(ProjectInfo {
+                path: redact_path(dir, root, redact_root),
+                relative_path: relative,
+                name,
+                language: language.to_string(),
+                supported: false,
+                manifest_file: manifest_name.to_string(),
+                is_manifest_backed: true,
+            });
         }
     }
 
-    // 无 manifest：尝试通过源文件扩展名检测语言
-    detect_by_extensions(dir, root, redact_root)
+    detect_by_extensions_visible(dir, root, redact_root, visible_files)
 }
 
-/// 通过源文件扩展名推断目录语言（仅用于无 manifest 的情况）
-fn detect_by_extensions(dir: &Path, root: &Path, redact_root: bool) -> Option<ProjectInfo> {
-    let entries = fs::read_dir(dir).ok()?;
+/// 通过可见源文件扩展名推断目录语言（仅无 manifest 时）。
+fn detect_by_extensions_visible(
+    dir: &Path,
+    root: &Path,
+    redact_root: bool,
+    visible_files: &[PathBuf],
+) -> Option<ProjectInfo> {
     let mut lang_counts: HashMap<String, usize> = HashMap::new();
     let mut source_count = 0;
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
+    for path in visible_files {
+        let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
             continue;
-        }
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            let ext_with_dot = format!(".{}", ext.to_lowercase());
-            for (suffix, lang) in SOURCE_EXTENSIONS {
-                if ext_with_dot == *suffix {
-                    *lang_counts.entry(lang.to_string()).or_insert(0) += 1;
-                    source_count += 1;
-                    break;
-                }
+        };
+        let ext_with_dot = format!(".{ext}");
+        for (suffix, lang) in SOURCE_EXTENSIONS {
+            if ext_with_dot == *suffix {
+                *lang_counts.entry(lang.to_string()).or_insert(0) += 1;
+                source_count += 1;
+                break;
             }
         }
     }
 
-    // 至少有 2 个源文件才认为是项目目录
     if source_count < 2 {
         return None;
     }
-
-    // 取最多的语言
     let best_lang = lang_counts
         .iter()
-        .max_by_key(|(_, c)| *c)
-        .map(|(l, _)| l.as_str())
+        .max_by_key(|(_, count)| *count)
+        .map(|(lang, _)| lang.as_str())
         .unwrap_or("unknown");
-
     let name = dir
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("unknown")
         .to_string();
     let relative = pathdiff_or_fallback(dir, root);
-
     Some(ProjectInfo {
         path: redact_path(dir, root, redact_root),
         relative_path: relative,
@@ -419,6 +1214,10 @@ pub struct WorkspaceInspection {
     pub projects: Vec<InspectionArea>,
     pub source_only_areas: Vec<InspectionArea>,
     pub unsupported_areas: Vec<InspectionArea>,
+    /// 表内语言 → 本次遍历可见的源文件相对路径（用于与 analyze 文件集做差集）。
+    pub source_files_by_language: BTreeMap<String, Vec<String>>,
+    /// 遍历预算/忽略/读失败的完整性证据。
+    pub scan: ScanCompleteness,
 }
 
 /// 单目录体检中间结果：直方图只按当前目录文件计，不递归子目录。
@@ -433,6 +1232,15 @@ struct InspectionDirHist {
 
 /// 文件夹体检：逐目录产出多语言行，回答"这里有什么项目/语言/多少文件"。
 pub fn inspect_workspace_inventory(root: &Path) -> Result<WorkspaceInspection, String> {
+    inspect_workspace_inventory_detailed(root, &ScanOptions::default())
+        .map(|(inspection, _)| inspection)
+}
+
+/// 带完整性信息的体检入口；与 inventory/graph 共用同一 walker 和忽略语义。
+pub fn inspect_workspace_inventory_detailed(
+    root: &Path,
+    options: &ScanOptions,
+) -> Result<(WorkspaceInspection, ScanCompleteness), String> {
     if !root.is_dir() {
         return Err(format!("root is not a directory: {}", root.display()));
     }
@@ -440,9 +1248,12 @@ pub fn inspect_workspace_inventory(root: &Path) -> Result<WorkspaceInspection, S
         .canonicalize()
         .map_err(|e| format!("cannot canonicalize root: {e}"))?;
 
+    let tree = walk_visible_tree(&root, options);
     let mut dir_rows: BTreeMap<String, InspectionDirHist> = BTreeMap::new();
-    let mut entry_count = 0usize;
-    inspect_walk(&root, &root, 0, &mut dir_rows, &mut entry_count);
+    for (dir, visible_files) in &tree.files_by_dir {
+        let rel = pathdiff_or_fallback(dir, &root);
+        dir_rows.insert(rel, inspect_dir_histogram(dir, visible_files));
+    }
 
     let mut insp = WorkspaceInspection::default();
     // (manifest 目录, 语言)：嵌套压制与 sourceFileCount 树内求和的锚点
@@ -450,7 +1261,7 @@ pub fn inspect_workspace_inventory(root: &Path) -> Result<WorkspaceInspection, S
 
     for (rel, hist) in &dir_rows {
         if let Some((file, lang, supported)) = &hist.manifest {
-            // manifest 行 name 与 detect_project_at 同口径（目录名，根目录为 unknown）
+            // manifest 行 name 与 detect_project_at_visible 同口径
             let name = Path::new(rel)
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -562,10 +1373,7 @@ pub fn inspect_workspace_inventory(root: &Path) -> Result<WorkspaceInspection, S
         }
     }
 
-    // 嵌套压制：manifest 项目只压同语言的直方图重复上报（backend 是 rust →
-    // 不再报 backend/src 为 rust sourceOnly）；不同语言、尤其 unsupported /
-    // unrecognized，即使罩在 manifest 树里也单独成行（unrecognized 行 language
-    // 为 None，天然不会被压）。只压直方图行，不动其他 manifest 行。
+    // 嵌套压制：manifest 项目只压同语言的直方图重复上报
     let suppress = |area: &InspectionArea| -> bool {
         let Some(lang) = area.language.as_deref() else {
             return false;
@@ -580,76 +1388,63 @@ pub fn inspect_workspace_inventory(root: &Path) -> Result<WorkspaceInspection, S
     insp.source_only_areas.retain(|a| !suppress(a));
     insp.unsupported_areas.retain(|a| !suppress(a));
 
-    Ok(insp)
-}
-
-/// 体检遍历：复用 SKIP_DIRS / MAX_WALK_DEPTH / MAX_ENTRIES 与点目录跳过，
-// 与 walk_dir_for_projects 同防护但互不影响（共享扫描器语义零改动）。
-fn inspect_walk(
-    root: &Path,
-    dir: &Path,
-    depth: usize,
-    dir_rows: &mut BTreeMap<String, InspectionDirHist>,
-    entry_count: &mut usize,
-) {
-    if depth > MAX_WALK_DEPTH || *entry_count >= MAX_ENTRIES {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let entries: Vec<_> = entries.flatten().collect();
-
-    let rel = pathdiff_or_fallback(dir, root);
-    let hist = inspect_dir_histogram(dir, &entries);
-    dir_rows.insert(rel, hist);
-
-    for entry in &entries {
-        *entry_count += 1;
-        if *entry_count > MAX_ENTRIES {
-            return;
-        }
-        let path = entry.path();
-        if !path.is_dir() {
+    // 文件清单：与 analyze 的 analyzedFiles 做差集，解释"inspect 看到但
+    // analyze 未分析 / analyze 分析但 inspect 未见"的差异，不强行对齐计数。
+    let mut files_by_language: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for path in tree.files_by_dir.values().flatten() {
+        let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
             continue;
-        }
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if SKIP_DIRS.contains(&name) || name.starts_with('.') {
-                continue;
-            }
-        }
-        inspect_walk(root, &path, depth + 1, dir_rows, entry_count);
+        };
+        let dotted = format!(".{}", ext.to_lowercase());
+        let Some((_, language)) = SOURCE_EXTENSIONS
+            .iter()
+            .find(|(suffix, _)| *suffix == dotted)
+        else {
+            continue;
+        };
+        let relative = pathdiff_or_fallback(path, &root).replace('\\', "/");
+        files_by_language
+            .entry(language.to_string())
+            .or_default()
+            .push(relative);
     }
+    for files in files_by_language.values_mut() {
+        files.sort();
+        files.dedup();
+    }
+    insp.source_files_by_language = files_by_language;
+    insp.scan = tree.completeness.clone();
+
+    Ok((insp, tree.completeness))
 }
 
-/// 当前目录 manifest 检测 + 扩展名直方图。
-/// manifest 匹配迭代 SUPPORTED/UNSUPPORTED_MANIFESTS 同表同优先序，
-/// 不复用 detect_by_extensions 的"≥2 才报 + 只报最多语言"旧语义（那是共享面）。
-fn inspect_dir_histogram(dir: &Path, entries: &[fs::DirEntry]) -> InspectionDirHist {
+/// 当前目录 manifest 检测 + 扩展名直方图（只统计遍历期可见文件）。
+fn inspect_dir_histogram(dir: &Path, visible_files: &[PathBuf]) -> InspectionDirHist {
     let mut hist = InspectionDirHist {
         langs: BTreeMap::new(),
         unknown_exts: BTreeMap::new(),
         manifest: None,
     };
 
+    let visible_names: HashSet<&str> = visible_files
+        .iter()
+        .filter_map(|path| path.file_name().and_then(|n| n.to_str()))
+        .collect();
+
     'outer: for (table, supported_table) in
         [(SUPPORTED_MANIFESTS, true), (UNSUPPORTED_MANIFESTS, false)]
     {
         for (manifest_name, language) in table {
             let hit = if manifest_name.starts_with('.') {
-                // .csproj/.sln —— 目录内有同名扩展名的文件即命中（对齐 detect_project_at）
-                entries.iter().any(|e| {
-                    e.path()
+                let wanted = manifest_name.trim_start_matches('.');
+                visible_names.iter().any(|name| {
+                    Path::new(name)
                         .extension()
-                        .and_then(|x| x.to_str())
-                        .map_or(false, |ext| {
-                            manifest_name
-                                .trim_start_matches('.')
-                                .eq_ignore_ascii_case(&ext)
-                        })
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| wanted.eq_ignore_ascii_case(ext))
                 })
             } else {
-                dir.join(manifest_name).exists()
+                visible_names.contains(manifest_name)
             };
             if hit {
                 hist.manifest = Some((
@@ -661,6 +1456,7 @@ fn inspect_dir_histogram(dir: &Path, entries: &[fs::DirEntry]) -> InspectionDirH
             }
         }
     }
+    let _ = dir;
 
     let manifest_names: HashSet<&str> = SUPPORTED_MANIFESTS
         .iter()
@@ -668,13 +1464,9 @@ fn inspect_dir_histogram(dir: &Path, entries: &[fs::DirEntry]) -> InspectionDirH
         .map(|(n, _)| *n)
         .collect();
 
-    for entry in entries {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
+    for path in visible_files {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        // manifest 文件已被 L1 消费，不进直方图（防止 Cargo.toml 被报成 unrecognized .toml）
+        // manifest 文件已被 L1 消费，不进直方图
         if manifest_names.contains(name) {
             continue;
         }
@@ -720,7 +1512,8 @@ pub fn build_workspace_graph(root: &Path, redact_root: bool) -> Result<Workspace
         .canonicalize()
         .map_err(|e| format!("cannot canonicalize root: {}", e))?;
 
-    let projects = scan_workspace_inventory(&root, redact_root)?;
+    let (projects, scan) =
+        scan_workspace_inventory_detailed(&root, redact_root, &ScanOptions::default())?;
 
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
@@ -985,6 +1778,7 @@ pub fn build_workspace_graph(root: &Path, redact_root: bool) -> Result<Workspace
             "coverageVerified": false,
             "heuristic": true,
         }),
+        scan,
     })
 }
 

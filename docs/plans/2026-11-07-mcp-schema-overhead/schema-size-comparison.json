@@ -1,0 +1,270 @@
+[
+  {
+    "label": "codelattice-full",
+    "toolCount": 50,
+    "nativeToolsUtf8Bytes": 88880,
+    "openAIFunctionsUtf8Bytes": 61080,
+    "descriptionChars": 10850,
+    "parametersBytes": 45222,
+    "topToolsByBytes": [
+      {
+        "name": "codelattice_workflow",
+        "utf8Bytes": 2710,
+        "descriptionChars": 284,
+        "parametersBytes": 2333
+      },
+      {
+        "name": "codelattice_project",
+        "utf8Bytes": 2457,
+        "descriptionChars": 435,
+        "parametersBytes": 1930
+      },
+      {
+        "name": "codelattice_symbol",
+        "utf8Bytes": 2121,
+        "descriptionChars": 318,
+        "parametersBytes": 1712
+      },
+      {
+        "name": "codelattice_root_cause_assistant",
+        "utf8Bytes": 2117,
+        "descriptionChars": 287,
+        "parametersBytes": 1725
+      },
+      {
+        "name": "codelattice_dead_code_candidates",
+        "utf8Bytes": 1834,
+        "descriptionChars": 268,
+        "parametersBytes": 1459
+      },
+      {
+        "name": "codelattice_change_review",
+        "utf8Bytes": 1803,
+        "descriptionChars": 285,
+        "parametersBytes": 1420
+      },
+      {
+        "name": "codelattice_review_plan",
+        "utf8Bytes": 1752,
+        "descriptionChars": 408,
+        "parametersBytes": 1246
+      },
+      {
+        "name": "codelattice_changed_symbols",
+        "utf8Bytes": 1663,
+        "descriptionChars": 249,
+        "parametersBytes": 1314
+      }
+    ],
+    "toolNames": [
+      "codelattice_analyze",
+      "codelattice_quality",
+      "codelattice_summary",
+      "codelattice_smoke",
+      "codelattice_graph_overview",
+      "codelattice_unresolved_report",
+      "codelattice_symbol_search",
+      "codelattice_export_bridge",
+      "codelattice_symbol_context",
+      "codelattice_calls_from",
+      "codelattice_calls_to",
+      "codelattice_impact_preview",
+      "codelattice_query_graph",
+      "codelattice_project_overview",
+      "codelattice_repo_registry",
+      "codelattice_rename_preview",
+      "codelattice_cache_status",
+      "codelattice_cache_clear",
+      "codelattice_production_assist",
+      "codelattice_compare_runs",
+      "codelattice_cache_prewarm",
+      "codelattice_project_insights",
+      "codelattice_review_plan",
+      "codelattice_changed_symbols",
+      "codelattice_dead_code_candidates",
+      "codelattice_impact_analysis",
+      "codelattice_risk_hotspots",
+      "codelattice_architecture_drift",
+      "codelattice_complexity_hotspots",
+      "codelattice_ai_context_pack",
+      "codelattice_review_gate",
+      "codelattice_root_cause_assistant",
+      "codelattice_reachability_map",
+      "codelattice_external_api_surface",
+      "codelattice_framework_entry_hints",
+      "codelattice_breaking_change_review",
+      "codelattice_consistency_review",
+      "codelattice_config_examples_review",
+      "codelattice_automation_graph",
+      "codelattice_workflow_presets",
+      "codelattice_workspace_graph",
+      "codelattice_cross_project_impact",
+      "codelattice_project",
+      "codelattice_symbol",
+      "codelattice_change_review",
+      "codelattice_cleanup",
+      "codelattice_workspace",
+      "codelattice_release_check",
+      "codelattice_cache",
+      "codelattice_workflow"
+    ]
+  },
+  {
+    "label": "codelattice-core",
+    "toolCount": 25,
+    "nativeToolsUtf8Bytes": 44617,
+    "openAIFunctionsUtf8Bytes": 30723,
+    "descriptionChars": 5638,
+    "parametersBytes": 22633,
+    "topToolsByBytes": [
+      {
+        "name": "codelattice_workflow",
+        "utf8Bytes": 2710,
+        "descriptionChars": 284,
+        "parametersBytes": 2333
+      },
+      {
+        "name": "codelattice_project",
+        "utf8Bytes": 2457,
+        "descriptionChars": 435,
+        "parametersBytes": 1930
+      },
+      {
+        "name": "codelattice_symbol",
+        "utf8Bytes": 2121,
+        "descriptionChars": 318,
+        "parametersBytes": 1712
+      },
+      {
+        "name": "codelattice_change_review",
+        "utf8Bytes": 1803,
+        "descriptionChars": 285,
+        "parametersBytes": 1420
+      },
+      {
+        "name": "codelattice_review_plan",
+        "utf8Bytes": 1752,
+        "descriptionChars": 408,
+        "parametersBytes": 1246
+      },
+      {
+        "name": "codelattice_changed_symbols",
+        "utf8Bytes": 1663,
+        "descriptionChars": 249,
+        "parametersBytes": 1314
+      },
+      {
+        "name": "codelattice_workspace",
+        "utf8Bytes": 1545,
+        "descriptionChars": 234,
+        "parametersBytes": 1217
+      },
+      {
+        "name": "codelattice_cross_project_impact",
+        "utf8Bytes": 1376,
+        "descriptionChars": 259,
+        "parametersBytes": 1010
+      }
+    ],
+    "toolNames": [
+      "codelattice_analyze",
+      "codelattice_quality",
+      "codelattice_summary",
+      "codelattice_graph_overview",
+      "codelattice_symbol_search",
+      "codelattice_symbol_context",
+      "codelattice_calls_from",
+      "codelattice_calls_to",
+      "codelattice_impact_preview",
+      "codelattice_project_overview",
+      "codelattice_cache_status",
+      "codelattice_cache_clear",
+      "codelattice_production_assist",
+      "codelattice_project_insights",
+      "codelattice_review_plan",
+      "codelattice_changed_symbols",
+      "codelattice_workflow_presets",
+      "codelattice_workspace_graph",
+      "codelattice_cross_project_impact",
+      "codelattice_project",
+      "codelattice_symbol",
+      "codelattice_change_review",
+      "codelattice_workspace",
+      "codelattice_cache",
+      "codelattice_workflow"
+    ]
+  },
+  {
+    "label": "codelattice-ai",
+    "toolCount": 6,
+    "nativeToolsUtf8Bytes": 14544,
+    "openAIFunctionsUtf8Bytes": 11198,
+    "descriptionChars": 1820,
+    "parametersBytes": 8811,
+    "topToolsByBytes": [
+      {
+        "name": "codelattice_workflow",
+        "utf8Bytes": 2710,
+        "descriptionChars": 284,
+        "parametersBytes": 2333
+      },
+      {
+        "name": "codelattice_project",
+        "utf8Bytes": 2457,
+        "descriptionChars": 435,
+        "parametersBytes": 1930
+      },
+      {
+        "name": "codelattice_symbol",
+        "utf8Bytes": 2121,
+        "descriptionChars": 318,
+        "parametersBytes": 1712
+      },
+      {
+        "name": "codelattice_change_review",
+        "utf8Bytes": 1803,
+        "descriptionChars": 285,
+        "parametersBytes": 1420
+      },
+      {
+        "name": "codelattice_workspace",
+        "utf8Bytes": 1545,
+        "descriptionChars": 234,
+        "parametersBytes": 1217
+      },
+      {
+        "name": "codelattice_cache",
+        "utf8Bytes": 555,
+        "descriptionChars": 264,
+        "parametersBytes": 199
+      }
+    ],
+    "toolNames": [
+      "codelattice_workflow",
+      "codelattice_project",
+      "codelattice_symbol",
+      "codelattice_change_review",
+      "codelattice_workspace",
+      "codelattice_cache"
+    ]
+  },
+  {
+    "label": "codegraph",
+    "toolCount": 1,
+    "nativeToolsUtf8Bytes": 1735,
+    "openAIFunctionsUtf8Bytes": 1623,
+    "descriptionChars": 582,
+    "parametersBytes": 943,
+    "topToolsByBytes": [
+      {
+        "name": "codegraph_explore",
+        "utf8Bytes": 1621,
+        "descriptionChars": 582,
+        "parametersBytes": 943
+      }
+    ],
+    "toolNames": [
+      "codegraph_explore"
+    ]
+  }
+]

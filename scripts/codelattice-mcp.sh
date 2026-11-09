@@ -20,7 +20,7 @@
 #   3. target/debug/codelattice if exists
 #   4. target/release/gitnexus-rust-core-cli if exists (compat)
 #   5. target/debug/gitnexus-rust-core-cli if exists (compat)
-#   6. cargo run --features tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python -p gitnexus-rust-core-cli --bin codelattice -- mcp
+#   6. cargo run --features tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python,tree-sitter-objc -p gitnexus-rust-core-cli --bin codelattice -- mcp
 #
 # The MCP server speaks newline-delimited JSON-RPC over stdio.
 # Logging goes to stderr only — stdout is pure JSON-RPC.
@@ -34,7 +34,7 @@ DEFAULT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CODELATTICE_ROOT="${CODELATTICE_ROOT:-$DEFAULT_ROOT}"
 CODELATTICE_MCP_BIN="${CODELATTICE_MCP_BIN:-}"
 CODELATTICE_LOG_LEVEL="${CODELATTICE_LOG_LEVEL:-}"
-ALL_LANGUAGE_FEATURES="tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python"
+ALL_LANGUAGE_FEATURES="tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python,tree-sitter-objc"
 MIN_EXPECTED_TOOLS=50
 
 # --- Helper: get profile info from binary via MCP initialize ---
@@ -177,7 +177,7 @@ Binary selection:
   3. target/debug/codelattice (if exists, prefer all-language build)
   4. target/release/gitnexus-rust-core-cli (compat)
   5. target/debug/gitnexus-rust-core-cli (compat)
-  6. cargo run --features tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python --bin codelattice (fallback)
+  6. cargo run --features tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python,tree-sitter-objc --bin codelattice (fallback)
 
 Profile:
   The wrapper detects Cangjie, ArkTS, TypeScript, JavaScript, C, C++, Python,

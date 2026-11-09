@@ -142,7 +142,7 @@ echo "Platform: $PLATFORM"
 echo "Dist:     $DIST_DIR"
 echo ""
 
-RELEASE_FEATURES="tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python"
+RELEASE_FEATURES="tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python,tree-sitter-objc"
 
 if [[ "$SKIP_BUILD" != "true" ]]; then
     echo "--- Build release binaries (all language adapters) ---"

@@ -1,0 +1,26 @@
+[
+  {
+    "label": "installed-before-fix",
+    "exitCode": 1,
+    "failedGates": [
+      {
+        "gateName": "duplicate_edges",
+        "passed": false,
+        "detail": "1 duplicate edge triples found"
+      }
+    ],
+    "summary": null
+  },
+  {
+    "label": "current-source",
+    "exitCode": 1,
+    "failedGates": [
+      {
+        "gateName": "duplicate_edges",
+        "passed": false,
+        "detail": "1 duplicate edge triples found"
+      }
+    ],
+    "summary": null
+  }
+]

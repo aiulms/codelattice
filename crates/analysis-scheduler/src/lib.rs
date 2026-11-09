@@ -530,6 +530,9 @@ fn is_source_extension(extension: Option<&str>) -> bool {
                 | "hpp"
                 | "py"
                 | "sh"
+                // Objective-C（Review5 R6）：共享调度器的 .m/.mm 源文件分类。
+                | "m"
+                | "mm"
         )
     )
 }

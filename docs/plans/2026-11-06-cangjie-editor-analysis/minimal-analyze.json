@@ -1,0 +1,187 @@
+{
+  "analyzedAt": "2026-11-06T02:34:47Z",
+  "graph": {
+    "analysis": {
+      "analyzedFiles": [
+        "src/main.cj"
+      ],
+      "complete": true,
+      "discoveredFiles": [
+        "src/main.cj"
+      ],
+      "failedFiles": [],
+      "reasons": []
+    },
+    "edges": [
+      {
+        "kind": "containsPackage",
+        "sourceId": "repo:cangjie",
+        "targetId": "pkg:call_repro"
+      },
+      {
+        "kind": "ownsSource",
+        "sourceId": "pkg:call_repro",
+        "targetId": "file:src/main.cj"
+      },
+      {
+        "kind": "defines",
+        "sourceId": "file:src/main.cj",
+        "targetId": "sym:src/main.cj:Function:caller#0"
+      },
+      {
+        "kind": "defines",
+        "sourceId": "file:src/main.cj",
+        "targetId": "sym:src/main.cj:Function:target#0"
+      },
+      {
+        "kind": "uses",
+        "sourceId": "sym:src/main.cj:Function:caller#0",
+        "targetId": "sym:src/main.cj:Function:target#0"
+      }
+    ],
+    "nodes": [
+      {
+        "id": "file:src/main.cj",
+        "kind": "sourceFile",
+        "label": "main.cj",
+        "properties": {
+          "path": "src/main.cj"
+        }
+      },
+      {
+        "id": "pkg:call_repro",
+        "kind": "package",
+        "label": "call_repro",
+        "properties": {
+          "cjcVersion": "1.1.3",
+          "moduleDir": "",
+          "name": "call_repro",
+          "outputType": "static",
+          "srcDir": "src",
+          "version": "0.1.0"
+        }
+      },
+      {
+        "id": "repo:cangjie",
+        "kind": "repository",
+        "label": "cangjie-repo",
+        "properties": {}
+      },
+      {
+        "id": "sym:src/main.cj:Function:caller#0",
+        "kind": "symbol",
+        "label": "caller",
+        "properties": {
+          "declaredVisibility": "internal",
+          "declaredVisibilitySource": "language-default",
+          "endLine": 9,
+          "kind": "Function",
+          "lineEnd": 9,
+          "lineStart": 7,
+          "name": "caller",
+          "ownerName": null,
+          "sourcePath": "src/main.cj",
+          "startLine": 7,
+          "symbolKind": "function",
+          "visibility": "internal",
+          "visibilitySource": "language-default"
+        }
+      },
+      {
+        "id": "sym:src/main.cj:Function:target#0",
+        "kind": "symbol",
+        "label": "target",
+        "properties": {
+          "declaredVisibility": "internal",
+          "declaredVisibilitySource": "language-default",
+          "endLine": 5,
+          "kind": "Function",
+          "lineEnd": 5,
+          "lineStart": 3,
+          "name": "target",
+          "ownerName": null,
+          "sourcePath": "src/main.cj",
+          "startLine": 3,
+          "symbolKind": "function",
+          "visibility": "internal",
+          "visibilitySource": "language-default"
+        }
+      }
+    ]
+  },
+  "language": "cangjie",
+  "qualityGates": [
+    {
+      "detail": "0 synthetic (CallableSource) nodes found",
+      "gateName": "synthetic_nodes",
+      "passed": true
+    },
+    {
+      "detail": "0 duplicate node IDs found",
+      "gateName": "duplicate_nodes",
+      "passed": true
+    },
+    {
+      "detail": "0 duplicate edge triples found",
+      "gateName": "duplicate_edges",
+      "passed": true
+    },
+    {
+      "detail": "0 dangling source references found",
+      "gateName": "dangling_source",
+      "passed": true
+    },
+    {
+      "detail": "0 dangling target references found",
+      "gateName": "dangling_target",
+      "passed": true
+    },
+    {
+      "detail": "not verified from single CLI run; verified by test suite",
+      "gateName": "deterministic",
+      "passed": true
+    }
+  ],
+  "root": "/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/repro/minimal",
+  "schemaVersion": "v1.0.0",
+  "scopeContract": {
+    "analysisScope": "project",
+    "excludedSourcePrefixes": [],
+    "note": "Full graph covers all discovered sources under the requested root, including nested independent projects. Project-scoped queries (analyze --profile symbols/modules, codelattice symbols, MCP symbol modes) apply the derived project source boundary.",
+    "projectIdentity": {
+      "language": "cangjie",
+      "manifestFile": "cjpm.toml",
+      "name": "call_repro",
+      "relativePath": "."
+    },
+    "queryScope": "single-project",
+    "scope": "single-project",
+    "scopeSelectionForProjectQueries": {
+      "basis": "single-project:project-identity",
+      "excludedSourcePrefixes": [],
+      "explanation": "Query projection is restricted to the derived project's source boundary; nested independent projects are excluded even when no workspace routing occurred.",
+      "kind": "project-source-boundary",
+      "projectIdentity": {
+        "language": "cangjie",
+        "manifestFile": "cjpm.toml",
+        "name": "call_repro",
+        "relativePath": "."
+      },
+      "scope": "single-project"
+    },
+    "sourceBoundary": {
+      "basis": "single-project:project-identity",
+      "excludedSourcePrefixes": [],
+      "kind": "project-source-boundary"
+    }
+  },
+  "summary": {
+    "callEdgeCount": 1,
+    "diagnosticCount": 0,
+    "edgeCount": 5,
+    "nodeCount": 5,
+    "packageCount": 1,
+    "sourceFileCount": 1,
+    "symbolCount": 2
+  }
+}

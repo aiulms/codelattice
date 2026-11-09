@@ -1,0 +1,732 @@
+{
+  "initialize": {
+    "capabilities": {
+      "tools": {}
+    },
+    "protocolVersion": "2024-11-05",
+    "serverInfo": {
+      "arktsSupport": true,
+      "cSupport": true,
+      "cangjieSupport": true,
+      "cppSupport": true,
+      "fullToolCount": 50,
+      "javascriptSupport": true,
+      "name": "codelattice",
+      "objcSupport": true,
+      "pythonSupport": true,
+      "recommendedEntryTools": [
+        "codelattice_workflow",
+        "codelattice_project",
+        "codelattice_symbol",
+        "codelattice_change_review",
+        "codelattice_workspace",
+        "codelattice_cache"
+      ],
+      "shellSupport": true,
+      "toolCount": 6,
+      "toolset": "ai",
+      "typescriptSupport": true,
+      "version": "0.17.0-beta.2"
+    }
+  },
+  "toolsList": {
+    "tools": [
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "AI intent router and orchestration layer. Use this FIRST when unsure which CodeLattice tool or root to call. Use ask for natural-language routing, explore for progressive project/workspace orientation, diagnose_issue for symptoms, and before_edit only once you have a concrete target.",
+        "inputSchema": {
+          "properties": {
+            "changedPath": {
+              "description": "Known changed or suspicious file path for diagnose_issue",
+              "type": "string"
+            },
+            "changedSymbols": {
+              "description": "Changed symbol names for after_edit flows",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "compact": {
+              "default": true,
+              "type": "boolean"
+            },
+            "depth": {
+              "default": 1,
+              "description": "Progressive exploration depth for explore mode",
+              "maximum": 3,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "errorText": {
+              "description": "Observed error text/log excerpt for diagnose_issue",
+              "type": "string"
+            },
+            "execute": {
+              "default": false,
+              "description": "When true, execute non-recursive nextActions and return completedActions, failedActions, evidence, and answerSummary",
+              "type": "boolean"
+            },
+            "focus": {
+              "description": "Optional component/file/symbol focus for explore mode",
+              "type": "string"
+            },
+            "intent": {
+              "description": "Optional natural intent alias; when present it is treated like mode",
+              "type": "string"
+            },
+            "language": {
+              "default": "auto",
+              "enum": [
+                "rust",
+                "cangjie",
+                "arkts",
+                "typescript",
+                "javascript",
+                "c",
+                "cpp",
+                "python",
+                "shell",
+                "objc",
+                "auto"
+              ],
+              "type": "string"
+            },
+            "mode": {
+              "default": "onboarding",
+              "description": "Workflow scenario / intent. ask routes a natural-language question; explore classifies root and recommends depth; before_edit routes to concrete review guidance.",
+              "enum": [
+                "ask",
+                "onboarding",
+                "explore",
+                "before_edit",
+                "after_edit",
+                "delete_code",
+                "release_check",
+                "legacy_cleanup",
+                "workspace_review",
+                "cross_project_impact",
+                "diagnose_issue",
+                "explain_symbol",
+                "root_cause",
+                "docs_tests_sync",
+                "config_examples_sync",
+                "public_api_change",
+                "framework_route_change"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "description": "Alias for symbol in explain_symbol flows",
+              "type": "string"
+            },
+            "query": {
+              "description": "Keyword query for diagnose_issue",
+              "type": "string"
+            },
+            "question": {
+              "description": "Natural-language question for ask mode",
+              "type": "string"
+            },
+            "root": {
+              "description": "Project or workspace root when a next action needs analysis",
+              "type": "string"
+            },
+            "symbol": {
+              "description": "Target symbol for before_edit, delete_code, explain_symbol, or impact flows",
+              "type": "string"
+            },
+            "symptom": {
+              "description": "Bug symptom or user report for diagnose_issue",
+              "type": "string"
+            },
+            "target": {
+              "description": "Workspace impact target for cross_project_impact",
+              "properties": {
+                "nodeId": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "projectId": {
+                  "type": "string"
+                },
+                "query": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "name": "codelattice_workflow",
+        "x-codelattice-permissionProfile": {
+          "executesCodeLatticeCommand": true,
+          "executesProjectCode": false,
+          "networkAccess": false,
+          "notes": [
+            "CodeLattice tools are local-only by default.",
+            "These hints describe CodeLattice's own behavior; the MCP client may still enforce its own approval policy."
+          ],
+          "projectWrites": false,
+          "reads": [
+            "project-files",
+            "git-metadata"
+          ],
+          "requiresAdditionalUserConfirmation": false,
+          "secretAccessExpected": false,
+          "sourceWrites": false,
+          "tier": "read-only-static",
+          "writes": []
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Project-level analysis for a SINGLE project root. Use this for structure, entry points, components, and static risk orientation after root selection. Prefer quick first, standard for module/risk review, deep for detailed static evidence, diagnose for issue localization, and job modes for large repos. For monorepo/workspace roots, use codelattice_workspace or workflow explore first, then switch to a manifest-backed sub-project root.",
+        "inputSchema": {
+          "properties": {
+            "changedPath": {
+              "description": "Known changed or suspicious file path for diagnose mode",
+              "type": "string"
+            },
+            "compact": {
+              "default": false,
+              "type": "boolean"
+            },
+            "detail": {
+              "default": "compact",
+              "description": "Output detail tier for compact project responses. medium adds bounded dependency/framework digest and top navigation hints without returning the full graph.",
+              "enum": [
+                "compact",
+                "medium",
+                "full"
+              ],
+              "type": "string"
+            },
+            "errorText": {
+              "description": "Observed error text/log excerpt for diagnose mode",
+              "type": "string"
+            },
+            "jobId": {
+              "description": "Required for job_status and job_detail; root is not required for these modes",
+              "type": "string"
+            },
+            "language": {
+              "default": "auto",
+              "enum": [
+                "rust",
+                "cangjie",
+                "arkts",
+                "typescript",
+                "javascript",
+                "c",
+                "cpp",
+                "python",
+                "shell",
+                "objc",
+                "auto"
+              ],
+              "type": "string"
+            },
+            "mode": {
+              "default": "overview",
+              "description": "Analysis mode. quick = orientation/read-first/top risks; standard = component and review-first map; deep = full static detail; diagnose = issue localization from symptom/error/query; job = non-blocking large project analysis.",
+              "enum": [
+                "overview",
+                "quick",
+                "standard",
+                "deep",
+                "quality",
+                "insights",
+                "diagnose",
+                "ai_context",
+                "snapshot",
+                "full",
+                "job",
+                "job_status",
+                "job_detail",
+                "job_cancel"
+              ],
+              "type": "string"
+            },
+            "page": {
+              "default": 0,
+              "description": "job_detail page index",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pageSize": {
+              "default": 50,
+              "description": "job_detail page size",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "parallel": {
+              "default": false,
+              "description": "Use parallel engine execution for job mode when available",
+              "type": "boolean"
+            },
+            "query": {
+              "description": "Keyword query for diagnose mode",
+              "type": "string"
+            },
+            "root": {
+              "description": "Absolute path to project root. Required for overview/quick/standard/deep/quality/insights/diagnose/ai_context/full/job; not needed for job_status/job_detail.",
+              "type": "string"
+            },
+            "symptom": {
+              "description": "Bug symptom or user report for diagnose mode",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "name": "codelattice_project",
+        "x-codelattice-permissionProfile": {
+          "executesCodeLatticeCommand": true,
+          "executesProjectCode": false,
+          "networkAccess": false,
+          "notes": [
+            "CodeLattice tools are local-only by default.",
+            "These hints describe CodeLattice's own behavior; the MCP client may still enforce its own approval policy."
+          ],
+          "projectWrites": false,
+          "reads": [
+            "project-files",
+            "git-metadata"
+          ],
+          "requiresAdditionalUserConfirmation": false,
+          "secretAccessExpected": false,
+          "sourceWrites": false,
+          "tier": "read-only-static",
+          "writes": []
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Symbol-level queries for a SINGLE project root after root selection. Use search/context when you know a symbol or name; use callers/callees/call_chains for relationships and flow. For large projects, use mode=job to submit an engine-backed analysis job with progress tracking, then mode=job_status and mode=job_detail.",
+        "inputSchema": {
+          "properties": {
+            "compact": {
+              "default": false,
+              "type": "boolean"
+            },
+            "depth": {
+              "default": 1,
+              "description": "Call depth for callers/callees",
+              "type": "integer"
+            },
+            "includeSnippet": {
+              "description": "For context/call modes: include source snippets. Defaults to false in compact mode and true in full mode.",
+              "type": "boolean"
+            },
+            "jobId": {
+              "description": "Required for job_status and job_detail; root is not required for these modes",
+              "type": "string"
+            },
+            "kind": {
+              "description": "Filter by symbol kind",
+              "type": "string"
+            },
+            "language": {
+              "default": "auto",
+              "enum": [
+                "rust",
+                "cangjie",
+                "arkts",
+                "typescript",
+                "javascript",
+                "c",
+                "cpp",
+                "python",
+                "shell",
+                "objc",
+                "auto"
+              ],
+              "type": "string"
+            },
+            "limit": {
+              "default": 20,
+              "description": "Max results",
+              "type": "integer"
+            },
+            "mode": {
+              "default": "search",
+              "description": "Query mode. call_chains returns readable static paths; job_status/job_detail use jobId only after a job response.",
+              "enum": [
+                "search",
+                "context",
+                "callers",
+                "callees",
+                "call_chains",
+                "graph",
+                "job",
+                "job_status",
+                "job_detail",
+                "job_cancel"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "description": "Symbol name (required for context, callers, callees modes)",
+              "type": "string"
+            },
+            "page": {
+              "default": 0,
+              "description": "job_detail page index",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pageSize": {
+              "default": 50,
+              "description": "job_detail page size",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "query": {
+              "description": "Search query (for search mode)",
+              "type": "string"
+            },
+            "root": {
+              "description": "Absolute path to project root. Required for search/context/callers/callees/graph/job; not needed for job_status/job_detail.",
+              "type": "string"
+            },
+            "snippetContext": {
+              "default": 3,
+              "description": "Lines of context around source snippets; compact mode caps this to 3.",
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "name": "codelattice_symbol",
+        "x-codelattice-permissionProfile": {
+          "executesCodeLatticeCommand": true,
+          "executesProjectCode": false,
+          "networkAccess": false,
+          "notes": [
+            "CodeLattice tools are local-only by default.",
+            "These hints describe CodeLattice's own behavior; the MCP client may still enforce its own approval policy."
+          ],
+          "projectWrites": false,
+          "reads": [
+            "project-files",
+            "git-metadata"
+          ],
+          "requiresAdditionalUserConfirmation": false,
+          "secretAccessExpected": false,
+          "sourceWrites": false,
+          "tier": "read-only-static",
+          "writes": []
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Concrete pre/post edit review for a SINGLE project root when the target is known. Use impact before editing a symbol/path, native_review after local diffs, breaking_change for public API concerns, and job modes for large repos. If the target is unclear, use codelattice_workflow first.",
+        "inputSchema": {
+          "properties": {
+            "changedSymbols": {
+              "description": "Changed symbol names",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "compact": {
+              "default": false,
+              "type": "boolean"
+            },
+            "direction": {
+              "default": "both",
+              "enum": [
+                "upstream",
+                "downstream",
+                "both"
+              ],
+              "type": "string"
+            },
+            "jobId": {
+              "description": "Required for job_status and job_detail; root is not required for these modes",
+              "type": "string"
+            },
+            "language": {
+              "default": "auto",
+              "enum": [
+                "rust",
+                "cangjie",
+                "arkts",
+                "typescript",
+                "javascript",
+                "c",
+                "cpp",
+                "python",
+                "shell",
+                "objc",
+                "auto"
+              ],
+              "type": "string"
+            },
+            "mode": {
+              "default": "impact",
+              "description": "Review mode. job_status/job_detail use jobId and do not need root.",
+              "enum": [
+                "changed_symbols",
+                "impact",
+                "production_assist",
+                "breaking_change",
+                "consistency",
+                "full_review",
+                "native_review",
+                "safe_cleanup_review",
+                "dead_code",
+                "reachability",
+                "external_api",
+                "framework_entries",
+                "release_check",
+                "docs_tests",
+                "config_examples",
+                "root_cause",
+                "job",
+                "job_status",
+                "job_detail",
+                "job_cancel"
+              ],
+              "type": "string"
+            },
+            "page": {
+              "default": 0,
+              "description": "job_detail page index",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pageSize": {
+              "default": 50,
+              "description": "job_detail page size",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "root": {
+              "description": "Absolute path to project root — must be a single project directory, not a workspace root. Required except for job_status/job_detail.",
+              "type": "string"
+            },
+            "symbol": {
+              "description": "Target symbol (for impact mode)",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "name": "codelattice_change_review",
+        "x-codelattice-permissionProfile": {
+          "executesCodeLatticeCommand": true,
+          "executesProjectCode": false,
+          "networkAccess": false,
+          "notes": [
+            "CodeLattice tools are local-only by default.",
+            "These hints describe CodeLattice's own behavior; the MCP client may still enforce its own approval policy."
+          ],
+          "projectWrites": false,
+          "reads": [
+            "project-files",
+            "git-metadata"
+          ],
+          "requiresAdditionalUserConfirmation": false,
+          "secretAccessExpected": false,
+          "sourceWrites": false,
+          "tier": "read-only-static",
+          "writes": []
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Workspace/monorepo analysis for project boundaries, dependency graph, cross-project impact, overview, or engine-backed job mode. Use this on workspace roots; use codelattice_project only after selecting a manifest-backed project root.",
+        "inputSchema": {
+          "properties": {
+            "compact": {
+              "default": false,
+              "type": "boolean"
+            },
+            "direction": {
+              "default": "both",
+              "enum": [
+                "upstream",
+                "downstream",
+                "both"
+              ],
+              "type": "string"
+            },
+            "jobId": {
+              "description": "Required for job_status and job_detail; root is not required for these modes",
+              "type": "string"
+            },
+            "maxDepth": {
+              "default": 3,
+              "maximum": 5,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "mode": {
+              "default": "graph",
+              "description": "Analysis mode. inspect = workspace inventory (codelattice.workspaceInspection.v1, same envelope as CLI inspect, milliseconds). Use job for large workspaces, then job_status/job_detail with jobId.",
+              "enum": [
+                "graph",
+                "impact",
+                "overview",
+                "inspect",
+                "full",
+                "job",
+                "job_status",
+                "job_detail",
+                "job_cancel"
+              ],
+              "type": "string"
+            },
+            "page": {
+              "default": 0,
+              "description": "job_detail page index",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pageSize": {
+              "default": 50,
+              "description": "job_detail page size",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "root": {
+              "description": "Absolute path to workspace root. Required except for job_status/job_detail.",
+              "type": "string"
+            },
+            "target": {
+              "description": "Target for impact mode",
+              "properties": {
+                "nodeId": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "projectId": {
+                  "type": "string"
+                },
+                "query": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "name": "codelattice_workspace",
+        "x-codelattice-permissionProfile": {
+          "executesCodeLatticeCommand": true,
+          "executesProjectCode": false,
+          "networkAccess": false,
+          "notes": [
+            "CodeLattice tools are local-only by default.",
+            "These hints describe CodeLattice's own behavior; the MCP client may still enforce its own approval policy."
+          ],
+          "projectWrites": false,
+          "reads": [
+            "project-files",
+            "git-metadata"
+          ],
+          "requiresAdditionalUserConfirmation": false,
+          "secretAccessExpected": false,
+          "sourceWrites": false,
+          "tier": "read-only-static",
+          "writes": []
+        }
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false
+        },
+        "description": "Cache management (optional performance layer, NOT availability gate): status, clear, explain, prewarm. Disabled persistent cache does NOT prevent fresh static analysis — CodeLattice works fine without it. Use mode=status to check memory and persistent cache state.",
+        "inputSchema": {
+          "properties": {
+            "compact": {
+              "default": false,
+              "type": "boolean"
+            },
+            "mode": {
+              "default": "status",
+              "description": "Cache operation",
+              "enum": [
+                "status",
+                "clear",
+                "explain",
+                "prewarm"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "codelattice_cache",
+        "x-codelattice-permissionProfile": {
+          "executesCodeLatticeCommand": false,
+          "executesProjectCode": false,
+          "networkAccess": false,
+          "notes": [
+            "CodeLattice tools are local-only by default.",
+            "These hints describe CodeLattice's own behavior; the MCP client may still enforce its own approval policy."
+          ],
+          "projectWrites": false,
+          "reads": [
+            "project-files",
+            "git-metadata"
+          ],
+          "requiresAdditionalUserConfirmation": false,
+          "secretAccessExpected": false,
+          "sourceWrites": false,
+          "tier": "cache-management",
+          "writes": [
+            "codelattice-cache"
+          ]
+        }
+      }
+    ]
+  }
+}

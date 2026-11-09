@@ -1,0 +1,404 @@
+   Compiling gitnexus-cangjie v0.17.0-beta.2 (/Users/jiangxuanyang/Desktop/codelattice/crates/cangjie)
+warning: gitnexus-cangjie@0.17.0-beta.2: vendor/tree-sitter-cangjie/src/scanner.c:21:29: warning: unused parameter 'lexer' [-Wunused-parameter]
+warning: gitnexus-cangjie@0.17.0-beta.2:    21 | static void logger(TSLexer* lexer, const char* msg) {
+warning: gitnexus-cangjie@0.17.0-beta.2:       |                             ^
+warning: gitnexus-cangjie@0.17.0-beta.2: vendor/tree-sitter-cangjie/src/scanner.c:21:13: warning: unused function 'logger' [-Wunused-function]
+warning: gitnexus-cangjie@0.17.0-beta.2:    21 | static void logger(TSLexer* lexer, const char* msg) {
+warning: gitnexus-cangjie@0.17.0-beta.2:       |             ^~~~~~
+warning: gitnexus-cangjie@0.17.0-beta.2: 2 warnings generated.
+warning: associated items `build` and `find_files_with_symbol_in_package` are never used
+   --> crates/cangjie/src/extractors/references.rs:224:8
+    |
+223 | impl CrossFileSymbolIndex {
+    | ------------------------- associated items in this implementation
+224 |     fn build(
+    |        ^^^^^
+...
+326 |     fn find_files_with_symbol_in_package(
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `gitnexus-cangjie` (lib) generated 1 warning
+warning: `gitnexus-cangjie` (lib test) generated 1 warning (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.36s
+     Running unittests src/lib.rs (target/debug/deps/gitnexus_cangjie-32aa2af8496cf82c)
+
+running 117 tests
+test diagnostics::runner::tests::is_executable_rejects_nonexistent_path ... ok
+test diagnostics::runner::tests::is_executable_rejects_directory ... ok
+test diagnostics::runner::tests::is_executable_detects_system_binary ... ok
+test diagnostics::runner::tests::parse_cjc_output_no_diags_field ... ok
+test diagnostics::runner::tests::parse_cjc_output_empty_input ... ok
+test diagnostics::runner::tests::parse_cjlint_output_invalid_json ... ok
+test diagnostics::runner::tests::parse_cjc_output_invalid_json ... ok
+test diagnostics::runner::tests::parse_cjc_output_fatal_treated_as_error ... ok
+test diagnostics::runner::tests::run_all_diagnostics_does_not_panic ... ok
+test diagnostics::types::tests::severity_serializes_camel_case ... ok
+test diagnostics::runner::tests::is_cangjie_sdk_available_without_sdk ... ok
+test diagnostics::runner::tests::parse_cjlint_output_empty_array ... ok
+test diagnostics::runner::tests::parse_cjc_output_single_warning ... ok
+test diagnostics::runner::tests::parse_cjlint_output_filters_non_project_files ... ok
+test extractors::imports::tests::external_package_core ... ok
+test diagnostics::runner::tests::parse_cjc_output_error_with_hint_range ... ok
+test diagnostics::runner::tests::run_cjc_diagnostics_returns_empty_when_sdk_absent ... ok
+test diagnostics::runner::tests::run_cjlint_diagnostics_returns_empty_when_sdk_absent ... ok
+test diagnostics::runner::tests::parse_cjlint_output_mandatory_defect ... ok
+test diagnostics::runner::tests::parse_cjlint_output_suggestion_defect ... ok
+test diagnostics::runner::tests::resolve_tool_returns_none_for_unknown_tool ... ok
+test extractors::imports::tests::external_package_normal ... ok
+test extractors::imports::tests::external_package_std ... ok
+test extractors::imports::tests::identifier_invalid ... ok
+test extractors::imports::tests::identifier_valid ... ok
+test extractors::imports::tests::named_candidates_empty ... ok
+test diagnostics::types::tests::diagnostic_serializes_to_json ... ok
+test extractors::imports::tests::named_candidates_public_prefix ... ok
+test extractors::imports::tests::named_candidates_simple ... ok
+test extractors::imports::tests::named_candidates_grouped ... ok
+test extractors::imports::tests::named_candidates_wildcard ... ok
+test extractors::imports::tests::package_name_grouped ... ok
+test extractors::imports::tests::package_name_simple ... ok
+test extractors::imports::tests::named_candidates_alias ... ok
+test extractors::imports::tests::package_name_wildcard ... ok
+test extractors::imports::tests::parse_targets_empty ... ok
+test extractors::imports::tests::parse_targets_grouped ... ok
+test extractors::imports::tests::parse_targets_single ... ok
+test extractors::imports::tests::parse_targets_wildcard ... ok
+test extractors::imports::tests::parse_targets_with_alias ... ok
+test extractors::imports::tests::split_nested_braces ... ok
+test extractors::imports::tests::split_simple ... ok
+test extractors::imports::tests::split_single ... ok
+test extractors::imports::tests::strip_alias_none ... ok
+test extractors::imports::tests::strip_alias_simple ... ok
+test extractors::references::tests::builtin_types_coverage ... ok
+test extractors::references::tests::import_accessibility_uses_package_module_and_visibility ... ok
+test extractors::references::tests::same_file_index_no_match ... ok
+test extractors::references::tests::same_file_index_ambiguous_multiple_matches ... ok
+test extractors::references::tests::same_file_index_unique_match ... ok
+test extractors::references::tests::same_file_index_kind_filter_excludes ... ok
+test extractors::references::tests::wildcard_binds_only_public_top_level_symbols_inside_package_boundary ... ok
+test extractors::symbol::tests::with_feature::member_with_missing_owner_visibility_is_unknown ... ok
+test graph::tests::function_source_id_maps_to_symbol_node_id ... ok
+test graph::tests::constructor_and_method_mapping_still_works ... ok
+test graph::tests::function_source_id_maps_without_arity_fallback ... ok
+test graph::tests::empty_project_produces_repo_and_package_nodes ... ok
+test graph::tests::graph_output_serializes_to_json ... ok
+test graph::tests::package_node_id_root_package ... ok
+test graph::tests::package_node_id_with_module_dir ... ok
+test manifest::tests::active_members_returns_all_when_build_members_empty ... ok
+test graph::tests::symbols_produce_defines_edges ... ok
+test manifest::tests::active_members_returns_build_members_when_present ... ok
+test manifest::tests::active_members_returns_all_when_no_build_members ... ok
+test graph::tests::output_is_deterministic ... ok
+test manifest::tests::parse_empty_workspace_returns_none ... ok
+test manifest::tests::parse_basic_package ... ok
+test manifest::tests::parse_empty_dependencies ... ok
+test manifest::tests::parse_basic_package_with_src_dir ... ok
+test manifest::tests::parse_full_package_like_cjgui ... ok
+test manifest::tests::parse_git_dependency ... ok
+test manifest::tests::parse_lock_basic ... ok
+test manifest::tests::parse_lock_multiple_requires ... ok
+test manifest::tests::parse_lock_malformed_returns_error ... ok
+test manifest::tests::parse_malformed_toml_returns_error ... ok
+test manifest::tests::parse_missing_package_name_yields_none ... ok
+test manifest::tests::parse_package_with_cjc_version ... ok
+test manifest::tests::parse_path_dependency ... ok
+test manifest::tests::parse_simple_version_dependency ... ok
+test manifest::tests::parse_workspace ... ok
+test manifest::tests::parse_workspace_with_build_members ... ok
+test manifest::tests::resolve_path_dependency_returns_absolute_path ... ok
+test manifest::tests::resolve_path_dependency_returns_none_for_version_only ... ok
+test project::tests::discover_source_files_reports_read_dir_error ... ok
+test project::tests::find_project_root_finds_workspace_fixture ... ok
+test project::tests::discover_source_files_readable_fixture_has_no_errors ... ok
+test project::tests::build_project_model_single_package ... ok
+test project::tests::find_project_root_from_subdirectory_finds_nearest ... ok
+test project::tests::find_project_root_returns_none_at_filesystem_root ... ok
+test project::tests::list_source_files_empty_for_nonexistent_dir ... ok
+test project::tests::list_source_files_finds_cj_files ... ok
+test project::tests::build_project_model_workspace ... ok
+test subprocess::cjpm_tree::tests::parse_empty_output ... ok
+test subprocess::cjpm_tree::tests::parse_lines_without_tree_markers ... ok
+test subprocess::cjpm_tree::tests::parse_multiple_roots ... ok
+test subprocess::cjpm_tree::tests::is_cjpm_available_does_not_panic ... ok
+test subprocess::cjpm_tree::tests::parse_realistic_cjpm_tree_output ... ok
+test subprocess::cjpm_tree::tests::parse_nested_children_depth_2 ... ok
+test subprocess::cjpm_tree::tests::parse_root_with_multiple_children ... ok
+test subprocess::cjpm_tree::tests::parse_root_with_one_child ... ok
+test subprocess::cjpm_tree::tests::parse_single_root_no_children ... ok
+test subprocess::cjpm_tree::tests::run_cjpm_tree_does_not_panic_on_nonexistent_dir ... ok
+test subprocess::cjpm_tree::tests::run_cjpm_tree_without_sdk ... ok
+test extractors::symbol::tests::with_feature::class_without_init ... ok
+test extractors::symbol::tests::with_feature::macro_not_supported_by_grammar ... ok
+test extractors::symbol::tests::with_feature::enum_definition ... ok
+test extractors::symbol::tests::with_feature::struct_definition ... ok
+test extractors::symbol::tests::with_feature::fixture_cjpm_basic_main ... ok
+test extractors::symbol::tests::with_feature::struct_init_extraction ... ok
+test extractors::symbol::tests::with_feature::class_definition ... ok
+test extractors::symbol::tests::with_feature::empty_source_returns_no_symbols ... ok
+test extractors::symbol::tests::with_feature::interface_definition ... ok
+test extractors::symbol::tests::with_feature::function_definition ... ok
+test extractors::symbol::tests::with_feature::class_init_extraction ... ok
+test extractors::symbol::tests::with_feature::type_alias ... ok
+test extractors::symbol::tests::with_feature::multiple_definitions ... ok
+test extractors::symbol::tests::with_feature::multiple_inits_in_same_class ... ok
+
+test result: ok. 117 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/alias_reference.rs (target/debug/deps/alias_reference-614f671eebda672d)
+
+running 11 tests
+test test_import_binding_exact_match_priority ... ok
+test test_simple_alias_still_works ... ok
+test test_import_binding_with_package_prefix ... ok
+test test_grouped_and_simple_alias_together ... ok
+test test_grouped_import_multiple_aliases ... ok
+test test_import_binding_no_ambiguous_resolution ... ok
+test test_wildcard_import_confidence_and_reason ... ok
+test test_grouped_import_no_alias ... ok
+test test_grouped_import_with_alias ... ok
+test test_package_alias_direct_confidence ... ok
+test test_nested_grouped_import_with_alias ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/call_edges.rs (target/debug/deps/call_edges-b32152326dcd65fc)
+
+running 2 tests
+test calls_are_distinct_from_type_uses_and_method_dispatch ... ok
+test call_edges_keep_resolution_evidence_and_existing_endpoints ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/constructor_extraction.rs (target/debug/deps/constructor_extraction-33ffae05a31aafa2)
+
+running 14 tests
+test test_synthetic_fallback_still_exists_for_unmapped_sources ... ok
+test test_constructor_basic_synthetic_nodes_reduced ... ok
+test test_multi_init_has_unique_node_ids ... ok
+test test_constructor_basic_reference_edges_use_init_symbol_as_source ... ok
+test test_constructor_basic_init_has_defines_edge ... ok
+test test_constructor_basic_endpoint_integrity ... ok
+test test_constructor_call_targets_class_symbol_not_init ... ok
+test test_constructor_basic_init_symbols_extracted ... ok
+test test_endpoint_integrity_zero_dangling_on_constructor_fixture ... ok
+test test_all_expected_init_symbols_present ... ok
+test test_constructor_source_mapping_not_merging_multi_init ... ok
+test test_init_symbols_defined_from_source_file ... ok
+test test_constructor_basic_no_duplicate_node_ids ... ok
+test test_constructor_cross_file_endpoint_integrity ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/cross_file_import_confidence.rs (target/debug/deps/cross_file_import_confidence-87b55ba3be8aa4d4)
+
+running 7 tests
+test test_explicit_import_confidence_and_reason ... ok
+test test_wildcard_import_confidence_and_reason ... ok
+test test_package_alias_confidence_and_reason ... ok
+test test_confidence_ranking_explicit_beats_wildcard ... ok
+test test_fixture_imports_basic_with_import_bindings ... ok
+test test_ambiguous_mixed_kinds_produces_no_edge ... ok
+test test_ambiguous_import_produces_no_edge ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/cross_file_reference.rs (target/debug/deps/cross_file_reference-74aa7b2984eb701e)
+
+running 3 tests
+test cross_file_reference::cross_file_reference_resolves_point_type_annotation ... ok
+test cross_file_reference::reference_targets_exist_in_graph ... ok
+test cross_file_reference::inspect_project_produces_graph_with_cross_file_references ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/discovery_errors.rs (target/debug/deps/discovery_errors-1313e1f21ca509b3)
+
+running 2 tests
+test readable_project_has_empty_discovery_errors_and_complete_analysis ... ok
+test discovery_errors_are_reported_and_reach_analysis_report ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/editor_syntax.rs (target/debug/deps/editor_syntax-81b6f1866513a1d8)
+
+running 9 tests
+test malformed_source_is_still_rejected ... ok
+test byte_characters_are_single_literals_in_every_expression_context ... ok
+test byte_character_return_control ... ok
+test byte_character_in_call ... ok
+test contextual_open_callee ... ok
+test qualified_enum_match ... ok
+test byte_character_in_array ... ok
+test multiline_return_type ... ok
+test contextual_sealed_identifier ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/endpoint_integrity.rs (target/debug/deps/endpoint_integrity-2c10e1fcdb47c088)
+
+running 12 tests
+test test_no_dangling_source_ids ... ok
+test test_no_dangling_target_ids ... ok
+test test_synthetic_nodes_are_marked ... ok
+test test_no_duplicate_node_ids ... ok
+test test_node_kind_coverage ... ok
+test test_init_symbols_have_owner_name ... ok
+test test_endpoint_integrity_on_constructor_fixture ... ok
+test test_constructor_synthetic_nodes_zero_on_constructor_fixture ... ok
+test test_no_duplicate_node_ids_on_constructor_fixture ... ok
+test test_node_id_determinism ... ok
+test test_endpoint_integrity_on_imports_fixture ... ok
+test test_graph_output_determinism ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/function_call_reference.rs (target/debug/deps/function_call_reference-535664e213c95d5c)
+
+running 10 tests
+test function_call_reference::basic_fixture_parses_cleanly ... ok
+test function_call_reference::basic_fixture_has_symbols ... ok
+test function_call_reference::builtin_constructor_no_edge ... ok
+test function_call_reference::constructor_call_produces_call_edge ... ok
+test function_call_reference::same_file_function_call_produces_call_edge ... ok
+test function_call_reference::method_call_no_edge ... ok
+test function_call_reference::function_call_reference_targets_exist_in_graph ... ok
+test function_call_reference::cross_file_function_call_via_import ... ok
+test function_call_reference::unresolved_function_call_no_edge ... ok
+test function_call_reference::cross_file_function_call_endpoint_integrity ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/graph_contract.rs (target/debug/deps/graph_contract-c7d43eaf13ec399d)
+
+running 24 tests
+test constructor_basic_quality_gates ... ok
+test constructor_basic_edge_kind_set ... ok
+test constructor_basic_node_kind_set ... ok
+test constructor_basic_no_synthetic_constructor ... ok
+test constructor_basic_known_init_symbols ... ok
+test constructor_basic_known_edges ... ok
+test imports_basic_known_edges ... ok
+test imports_basic_known_symbols ... ok
+test imports_basic_quality_gates ... ok
+test imports_basic_node_kind_set ... ok
+test imports_basic_edge_kind_set ... ok
+test portable_smoke_cross_file_uses_edges ... ok
+test reference_cross_file_edge_kind_set ... ok
+test reference_cross_file_node_kind_set ... ok
+test reference_cross_file_known_symbols ... ok
+test reference_cross_file_known_edges ... ok
+test reference_cross_file_quality_gates ... ok
+test portable_smoke_quality_gates ... ok
+test portable_smoke_init_arity ... ok
+test portable_smoke_imports_edge ... ok
+test portable_smoke_edge_kind_set ... ok
+test portable_smoke_known_symbol_kinds ... ok
+test portable_smoke_node_kind_set ... ok
+test portable_smoke_same_file_call_edges ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/graph_parity_smoke.rs (target/debug/deps/graph_parity_smoke-97c86c50d74afa45)
+
+running 6 tests
+test test_json_serialization ... ok
+test test_deterministic_output ... ok
+test test_node_type_coverage ... ok
+test test_edge_type_coverage ... ok
+test test_graph_output_basics ... ok
+test test_graph_structural_integrity ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/import_resolution.rs (target/debug/deps/import_resolution-96970f9f8ed89d80)
+
+running 10 tests
+test import_tests::fixture_main_parses_cleanly ... ok
+test import_tests::fixture_add_parses_cleanly ... ok
+test import_tests::single_import_has_correct_path ... ok
+test import_tests::imports_are_extracted ... ok
+test import_tests::wildcard_import_detected ... ok
+test import_tests::public_import_detected ... ok
+test import_tests::full_project_graph_contains_import_edges ... ok
+test import_tests::import_edges_have_valid_structure ... ok
+test import_tests::project_graph_contains_all_node_types ... ok
+test import_tests::output_is_deterministic ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/manifest_integration.rs (target/debug/deps/manifest_integration-aec5de8c73ae2aa7)
+
+running 5 tests
+test load_missing_file_returns_io_error ... ok
+test load_cjpm_lock_fixture ... ok
+test load_cjpm_basic_fixture ... ok
+test resolve_workspace_missing_member_is_skipped ... ok
+test resolve_workspace_loads_all_members ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/multi_project_smoke.rs (target/debug/deps/multi_project_smoke-1c75d761d00eb091)
+
+running 5 tests
+test test_production_smoke ... ignored
+test fixture_smoke_constructor_basic ... ok
+test fixture_smoke_reference_cross_file ... ok
+test fixture_smoke_imports_basic ... ok
+test fixture_smoke_portable ... ok
+
+test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/parse_recovery.rs (target/debug/deps/parse_recovery-ae440c294b87f4d3)
+
+running 2 tests
+test malformed_declaration_is_material_recovery_error ... ok
+test whitespace_only_recovery_error_does_not_fail_valid_file ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/reference_extraction.rs (target/debug/deps/reference_extraction-1949705efb14ecde)
+
+running 7 tests
+test reference_extraction::fixture_parses_cleanly ... ok
+test reference_extraction::fixture_has_symbols ... ok
+test reference_extraction::builtin_types_no_uses ... ok
+test reference_extraction::all_references_have_valid_kind ... ok
+test reference_extraction::references_are_produced ... ok
+test reference_extraction::type_annotation_uses_point ... ok
+test reference_extraction::type_annotation_uses_size ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/tree_sitter_smoke.rs (target/debug/deps/tree_sitter_smoke-db56fea6bffe75ea)
+
+running 3 tests
+test tree_sitter_smoke::parser_available_when_feature_enabled ... ok
+test tree_sitter_smoke::parse_cjpm_basic_main_no_error_nodes ... ok
+test tree_sitter_smoke::parse_cjpm_basic_cjpm_toml_no_error_nodes ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/visibility.rs (target/debug/deps/visibility-554382f95db933e0)
+
+running 10 tests
+test interface_members_default_public ... ok
+test extend_members_get_owner_and_effective_visibility ... ok
+test extend_of_unknown_owner_stays_unknown_not_public_top_level ... ok
+test same_file_extend_stays_stable_across_project_pass ... ok
+test explicit_modifiers_and_top_level_defaults ... ok
+test unknown_is_never_folded_into_public_or_private ... ok
+test members_default_internal_and_public_member_of_internal_type_is_internal ... ok
+test cross_file_public_extend_keeps_declared_fact_across_repeated_project_pass ... ok
+test non_public_owner_narrows_cross_file_extend_without_rewriting_declaration ... ok
+test ambiguous_same_name_owners_are_not_deduplicated_by_kind_and_visibility ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+   Doc-tests gitnexus_cangjie
+
+running 1 test
+test crates/cangjie/src/manifest.rs - manifest::parse_cjpm_toml (line 143) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.97s
+

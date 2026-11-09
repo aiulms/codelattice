@@ -1,0 +1,52 @@
+warning: gitnexus-cangjie@0.17.0-beta.2: vendor/tree-sitter-cangjie/src/scanner.c:21:29: warning: unused parameter 'lexer' [-Wunused-parameter]
+warning: gitnexus-cangjie@0.17.0-beta.2:    21 | static void logger(TSLexer* lexer, const char* msg) {
+warning: gitnexus-cangjie@0.17.0-beta.2:       |                             ^
+warning: gitnexus-cangjie@0.17.0-beta.2: vendor/tree-sitter-cangjie/src/scanner.c:21:13: warning: unused function 'logger' [-Wunused-function]
+warning: gitnexus-cangjie@0.17.0-beta.2:    21 | static void logger(TSLexer* lexer, const char* msg) {
+warning: gitnexus-cangjie@0.17.0-beta.2:       |             ^~~~~~
+warning: gitnexus-cangjie@0.17.0-beta.2: 2 warnings generated.
+   Compiling gitnexus-cangjie v0.17.0-beta.2 (/Users/jiangxuanyang/Desktop/codelattice/crates/cangjie)
+warning: associated items `build` and `find_files_with_symbol_in_package` are never used
+   --> crates/cangjie/src/extractors/references.rs:224:8
+    |
+223 | impl CrossFileSymbolIndex {
+    | ------------------------- associated items in this implementation
+224 |     fn build(
+    |        ^^^^^
+...
+326 |     fn find_files_with_symbol_in_package(
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `gitnexus-cangjie` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.02s
+     Running tests/constructor_extraction.rs (target/debug/deps/constructor_extraction-33ffae05a31aafa2)
+
+running 14 tests
+test test_constructor_basic_init_has_defines_edge ... ok
+test test_all_expected_init_symbols_present ... ok
+test test_constructor_basic_init_symbols_extracted ... ok
+test test_constructor_basic_endpoint_integrity ... ok
+test test_constructor_basic_no_duplicate_node_ids ... ok
+test test_constructor_basic_reference_edges_use_init_symbol_as_source ... ok
+test test_constructor_call_targets_class_symbol_not_init ... ok
+test test_constructor_basic_synthetic_nodes_reduced ... ok
+test test_init_symbols_defined_from_source_file ... ok
+test test_constructor_source_mapping_not_merging_multi_init ... ok
+test test_endpoint_integrity_zero_dangling_on_constructor_fixture ... ok
+test test_constructor_cross_file_endpoint_integrity ... ok
+test test_synthetic_fallback_still_exists_for_unmapped_sources ... ok
+test test_multi_init_has_unique_node_ids ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/cross_file_reference.rs (target/debug/deps/cross_file_reference-74aa7b2984eb701e)
+
+running 3 tests
+test cross_file_reference::cross_file_reference_resolves_point_type_annotation ... ok
+test cross_file_reference::inspect_project_produces_graph_with_cross_file_references ... ok
+test cross_file_reference::reference_targets_exist_in_graph ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+

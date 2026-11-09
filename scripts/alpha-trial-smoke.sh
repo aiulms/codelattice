@@ -189,12 +189,24 @@ if [[ ! -f "$TOOL" ]]; then
 fi
 pass "Tool CLI 存在"
 
+# 遗留 Tool 的 node_modules 依赖缺失是外部环境问题（本仓不管理它的依赖安装）。
+# 治理定位上 legacy Tool 只是 fallback/对比入口，不可用时 bridge 导入链
+# 按 SKIP 处理而不是 FAIL，避免外部目录损坏阻塞本仓 precommit 门。
+BRIDGE_IMPORT_AVAILABLE=true
+TOOL_PACKAGE_DIR="$(cd "$(dirname "$TOOL")/.." && pwd)"
+if [[ ! -d "$TOOL_PACKAGE_DIR/node_modules" ]]; then
+    echo "NOTE: 遗留 Tool 依赖未安装（$TOOL_PACKAGE_DIR/node_modules 缺失）；bridge 导入按 SKIP 处理。"
+    BRIDGE_IMPORT_AVAILABLE=false
+fi
+
 echo ""
 
 # --- Rust Bridge ---
 
 if [[ "$CANGJIE_ONLY" == "true" ]]; then
     skip "Rust bridge（--cangjie-only）"
+elif [[ "$BRIDGE_IMPORT_AVAILABLE" != "true" ]]; then
+    skip "Rust bridge → Tool 导入（legacy Tool 依赖缺失）"
 else
     echo "--- Rust Bridge → Tool 导入 ---"
 
@@ -219,6 +231,8 @@ echo ""
 
 if [[ "$RUST_ONLY" == "true" ]]; then
     skip "Cangjie bridge（--rust-only）"
+elif [[ "$BRIDGE_IMPORT_AVAILABLE" != "true" ]]; then
+    skip "Cangjie bridge → Tool 导入（legacy Tool 依赖缺失）"
 else
     echo "--- Cangjie Bridge → Tool 导入 ---"
 

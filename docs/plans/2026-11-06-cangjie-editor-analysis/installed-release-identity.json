@@ -1,0 +1,49 @@
+{
+  "name": "CodeLattice-Tool",
+  "layoutVersion": 1,
+  "sourceRepo": "/Users/jiangxuanyang/Desktop/codelattice",
+  "sourceRemote": "https://gitcode.com/aiulms/codelattice.git",
+  "sourceCommit": "72f36399",
+  "installedAt": "2026-11-06T04:22:45Z",
+  "binary": "bin/codelattice",
+  "legacyAliasBinary": "bin/codelattice-cli",
+  "compatBinary": "bin/gitnexus-rust-core-cli",
+  "binarySha256": "7e0d57da7088215440a705ac67122fe83433544bbfb6ce9d7a4ce2b6f53b5efc",
+  "wrapper": "codelattice-mcp.sh",
+  "paths": {
+    "binary": "bin/codelattice",
+    "legacyAliasBinary": "bin/codelattice-cli",
+    "compatBinary": "bin/gitnexus-rust-core-cli",
+    "wrapper": "codelattice-mcp.sh",
+    "manifest": "manifest.json"
+  },
+  "profile": {
+    "serverVersion": "0.17.0-beta.2",
+    "cangjieSupport": true,
+    "arktsSupport": true,
+    "typescriptSupport": true,
+    "javascriptSupport": true,
+    "cSupport": true,
+    "cppSupport": true,
+    "pythonSupport": true,
+    "shellSupport": true,
+    "objcSupport": true,
+    "toolCount": 50
+  },
+  "sourceDirty": true,
+  "sourceHeadFull": "72f36399df8580010ee9e6effdf54f8d433868d2",
+  "buildProfile": "release",
+  "localPatch": {
+    "name": "2026-11-06-cangjie-editor-analysis",
+    "evidenceDirectory": "/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis",
+    "keySourceHashes": {
+      "crates/cangjie/src/graph.rs": "579951fd3a88c3411233642993ed7fce87adf1ecd9fefc3a431d0ac35ecffb21",
+      "crates/cangjie/src/extractors/references.rs": "2783a85a9aa671e1eb3230c7a4ed494a78e4ab0a24be232a91e4731cbe02c2d5",
+      "crates/cangjie/vendor/tree-sitter-cangjie/src/parser.c": "4af57d2f9b9b325faccec91d935ec682da03811fbd6fd9da030c5464ca84cce4",
+      "crates/cli/src/mcp_server.rs": "e08247d568ecaeaf257967783abc94852e283f0724894f67d6c3c8bf9c1c4937",
+      "crates/cli/src/lib.rs": "076a48346546a1930728862f143b56c7ef85358f2ac2aaa9f28e2d4641be8f35",
+      "crates/cli/src/cangjie_bridge.rs": "fe48f4279f844505c2b6dfa4cdacbf44b01e22ac03e1b78688a2111fe225019f",
+      "crates/cli/src/engine_bridge.rs": "6db59da29da98fa04bfc0762e83bc0c0a3546d606a331b557352cf84faa7aa9b"
+    }
+  }
+}

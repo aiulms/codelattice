@@ -1,0 +1,21 @@
+{
+  "allToolsInHeader": 352,
+  "mcpGroups": [
+    {
+      "server": "codelattice",
+      "registeredInActualRequestHeader": 0,
+      "toolsJsonUtf8Bytes": 2,
+      "descriptionChars": 0,
+      "parametersUtf8Bytes": 0,
+      "repeatedParameterNames": {}
+    },
+    {
+      "server": "codegraph",
+      "registeredInActualRequestHeader": 0,
+      "toolsJsonUtf8Bytes": 2,
+      "descriptionChars": 0,
+      "parametersUtf8Bytes": 0,
+      "repeatedParameterNames": {}
+    }
+  ]
+}

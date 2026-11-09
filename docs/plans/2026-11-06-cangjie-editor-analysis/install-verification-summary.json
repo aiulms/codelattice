@@ -1,0 +1,24 @@
+{
+  "installedProfile": "release",
+  "installedSha256": "7e0d57da7088215440a705ac67122fe83433544bbfb6ce9d7a4ce2b6f53b5efc",
+  "restartPerformedBy": "user",
+  "oldCodexProcessExited": true,
+  "codexMcpPids": [
+    38730,
+    39609
+  ],
+  "bothMapInstalledBinaryInode": true,
+  "fixture": {
+    "files": 2,
+    "symbols": 8,
+    "calls": 2,
+    "callerCalleeEdges": 1
+  },
+  "editorCore": {
+    "sourceFileCount": 67,
+    "parsedFileCount": 67,
+    "parseErrorCount": 0,
+    "callEdgeCount": 740,
+    "facadeCacheReady": true
+  }
+}

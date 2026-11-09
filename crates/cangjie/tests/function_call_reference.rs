@@ -1,6 +1,6 @@
 //! Integration tests for function call reference extraction.
 //!
-//! Verifies that function calls and constructor calls produce USES edges
+//! Verifies that function calls and constructor calls produce CALLS edges
 //! for same-file and cross-file (via explicit import) cases.
 //!
 //! Requires the `tree-sitter-cangjie` feature.
@@ -95,14 +95,14 @@ mod function_call_reference {
     // ── Same-file function call ──
 
     #[test]
-    fn same_file_function_call_produces_uses_edge() {
+    fn same_file_function_call_produces_call_edge() {
         let refs = extract_basic_references();
 
         // add(x, y) inside compute → USES edge to add
         let add_calls: Vec<_> = refs
             .iter()
             .filter(|r| {
-                r.kind == ReferenceKind::Uses
+                r.kind == ReferenceKind::Calls
                     && r.target_name == "add"
                     && r.reason == "cangjie-function-call"
             })
@@ -147,14 +147,14 @@ mod function_call_reference {
     // ── Constructor call ──
 
     #[test]
-    fn constructor_call_produces_uses_edge() {
+    fn constructor_call_produces_call_edge() {
         let refs = extract_basic_references();
 
         // Point(0, 0) inside createOrigin → USES edge to Point
         let point_calls: Vec<_> = refs
             .iter()
             .filter(|r| {
-                r.kind == ReferenceKind::Uses
+                r.kind == ReferenceKind::Calls
                     && r.target_name == "Point"
                     && r.reason == "cangjie-function-call"
             })
@@ -197,7 +197,7 @@ mod function_call_reference {
             let matches: Vec<_> = refs
                 .iter()
                 .filter(|r| {
-                    r.kind == ReferenceKind::Uses
+                    r.kind == ReferenceKind::Calls
                         && r.target_name == *builtin
                         && r.reason == "cangjie-function-call"
                 })
@@ -222,7 +222,7 @@ mod function_call_reference {
         let get_value_refs: Vec<_> = refs
             .iter()
             .filter(|r| {
-                r.kind == ReferenceKind::Uses
+                r.kind == ReferenceKind::Calls
                     && r.target_name == "getValue"
                     && r.reason == "cangjie-function-call"
             })
@@ -430,7 +430,8 @@ mod function_call_reference {
             .filter(|e| {
                 matches!(
                     e.kind,
-                    gitnexus_cangjie::graph::EdgeKind::Uses
+                    gitnexus_cangjie::graph::EdgeKind::Calls
+                        | gitnexus_cangjie::graph::EdgeKind::Uses
                         | gitnexus_cangjie::graph::EdgeKind::Accesses
                         | gitnexus_cangjie::graph::EdgeKind::Modifies
                 )
@@ -474,7 +475,8 @@ mod function_call_reference {
             .filter(|e| {
                 matches!(
                     e.kind,
-                    gitnexus_cangjie::graph::EdgeKind::Uses
+                    gitnexus_cangjie::graph::EdgeKind::Calls
+                        | gitnexus_cangjie::graph::EdgeKind::Uses
                         | gitnexus_cangjie::graph::EdgeKind::Accesses
                         | gitnexus_cangjie::graph::EdgeKind::Modifies
                 )

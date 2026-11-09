@@ -1,0 +1,284 @@
+warning: gitnexus-cangjie@0.17.0-beta.2: vendor/tree-sitter-cangjie/src/scanner.c:21:29: warning: unused parameter 'lexer' [-Wunused-parameter]
+warning: gitnexus-cangjie@0.17.0-beta.2:    21 | static void logger(TSLexer* lexer, const char* msg) {
+warning: gitnexus-cangjie@0.17.0-beta.2:       |                             ^
+warning: gitnexus-cangjie@0.17.0-beta.2: vendor/tree-sitter-cangjie/src/scanner.c:21:13: warning: unused function 'logger' [-Wunused-function]
+warning: gitnexus-cangjie@0.17.0-beta.2:    21 | static void logger(TSLexer* lexer, const char* msg) {
+warning: gitnexus-cangjie@0.17.0-beta.2:       |             ^~~~~~
+warning: gitnexus-cangjie@0.17.0-beta.2: 2 warnings generated.
+warning: associated items `build` and `find_files_with_symbol_in_package` are never used
+   --> crates/cangjie/src/extractors/references.rs:224:8
+    |
+223 | impl CrossFileSymbolIndex {
+    | ------------------------- associated items in this implementation
+224 |     fn build(
+    |        ^^^^^
+...
+326 |     fn find_files_with_symbol_in_package(
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `gitnexus-cangjie` (lib) generated 1 warning
+warning: unused imports: `AtomicBool` and `Ordering`
+ --> crates/analysis-engine/src/job.rs:8:25
+  |
+8 | use std::sync::atomic::{AtomicBool, Ordering};
+  |                         ^^^^^^^^^^  ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `Duration` and `Instant`
+  --> crates/analysis-engine/src/job.rs:10:17
+   |
+10 | use std::time::{Duration, Instant};
+   |                 ^^^^^^^^  ^^^^^^^
+
+warning: unused import: `ProgressEvent`
+  --> crates/analysis-engine/src/job.rs:12:23
+   |
+12 | use crate::executor::{ProgressEvent, SerializableResult};
+   |                       ^^^^^^^^^^^^^
+
+warning: unused variable: `unit_id`
+   --> crates/analysis-engine/src/cache.rs:218:9
+    |
+218 |         unit_id: &str,
+    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_unit_id`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `t_start`
+   --> crates/analysis-engine/src/executor.rs:238:29
+    |
+238 |                         let t_start = Instant::now();
+    |                             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_t_start`
+
+warning: field `results` is never read
+  --> crates/analysis-engine/src/job.rs:88:5
+   |
+86 | pub struct JobRuntime {
+   |            ---------- field in this struct
+87 |     jobs: Arc<Mutex<HashMap<String, AnalysisJob>>>,
+88 |     results: Arc<Mutex<HashMap<String, SerializableResult>>>,
+   |     ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `gitnexus-analysis-engine` (lib) generated 6 warnings (run `cargo fix --lib -p gitnexus-analysis-engine` to apply 5 suggestions)
+   Compiling gitnexus-rust-core-cli v0.17.0-beta.2 (/Users/jiangxuanyang/Desktop/codelattice/crates/cli)
+warning: unused import: `crate::cpp_bridge::convert_cpp_graph`
+  --> crates/cli/src/bridge_format.rs:18:9
+   |
+18 | pub use crate::cpp_bridge::convert_cpp_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::python_bridge::convert_python_graph`
+  --> crates/cli/src/bridge_format.rs:19:9
+   |
+19 | pub use crate::python_bridge::convert_python_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::shell_bridge::convert_shell_graph`
+  --> crates/cli/src/bridge_format.rs:21:9
+   |
+21 | pub use crate::shell_bridge::convert_shell_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0608]: cannot index into a value of type `std::option::Option<serde_json::Value>`
+   --> crates/cli/src/mcp_job.rs:846:59
+    |
+846 |         let source_file_count = project_run.analysis_trace["sourceFileCount"]
+    |                                                           ^^^^^^^^^^^^^^^^^^^
+
+warning: unused variable: `label`
+  --> crates/cli/src/c_bridge.rs:97:13
+   |
+97 |         let label = node
+   |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `e`
+   --> crates/cli/src/engine_bridge.rs:347:17
+    |
+347 |             Err(e) => Ok(SymbolOutput {
+    |                 ^ help: if this is intentional, prefix it with an underscore: `_e`
+
+warning: unused variable: `baseline_symbols`
+    --> crates/cli/src/mcp_server.rs:4379:29
+     |
+4379 |                         let baseline_symbols: Vec<gitnexus_project_model::model::Symbol> = {
+     |                             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_baseline_symbols`
+
+warning: unused variable: `language`
+    --> crates/cli/src/mcp_server.rs:6441:5
+     |
+6441 |     language: &str,
+     |     ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_language`
+
+warning: unused variable: `is_tsx`
+    --> crates/cli/src/mcp_server.rs:6457:17
+     |
+6457 |             let is_tsx = rel_path.ends_with(".tsx");
+     |                 ^^^^^^ help: if this is intentional, prefix it with an underscore: `_is_tsx`
+
+warning: unused variable: `is_js`
+    --> crates/cli/src/mcp_server.rs:6459:17
+     |
+6459 |             let is_js = rel_path.ends_with(".js") || is_jsx;
+     |                 ^^^^^ help: if this is intentional, prefix it with an underscore: `_is_js`
+
+warning: unused variable: `label`
+    --> crates/cli/src/mcp_server.rs:7071:21
+     |
+7071 |                 let label = node["label"].as_str().unwrap_or("");
+     |                     ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+
+warning: unused variable: `command_count`
+    --> crates/cli/src/mcp_server.rs:8623:25
+     |
+8623 |                         command_count,
+     |                         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_command_count`
+
+warning: unused variable: `start_pos`
+    --> crates/cli/src/mcp_server.rs:9012:17
+     |
+9012 |             let start_pos = pos;
+     |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_start_pos`
+
+warning: unused variable: `label`
+    --> crates/cli/src/mcp_server.rs:9093:25
+     |
+9093 |                     let label = &line[label_start..i + bracket_end];
+     |                         ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+
+warning: variable `nodes_with_callers` is assigned to, but never used
+    --> crates/cli/src/mcp_server.rs:9132:9
+     |
+9132 |     let mut nodes_with_callers: u64 = 0;
+     |         ^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: consider using `_nodes_with_callers` instead
+
+warning: value assigned to `nodes_with_callers` is never read
+    --> crates/cli/src/mcp_server.rs:9163:17
+     |
+9163 |                 nodes_with_callers += 1;
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `score`
+     --> crates/cli/src/mcp_server.rs:12437:20
+      |
+12437 |         .map(|(sm, score, reasons)| {
+      |                    ^^^^^ help: if this is intentional, prefix it with an underscore: `_score`
+
+warning: unused variable: `include_package_metadata`
+     --> crates/cli/src/mcp_server.rs:20226:5
+      |
+20226 |     include_package_metadata: bool,
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_include_package_metadata`
+
+warning: unused variable: `reasons`
+     --> crates/cli/src/mcp_server.rs:20774:32
+      |
+20774 | fn build_external_verification(reasons: &[String], language: &str) -> Vec<String> {
+      |                                ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_reasons`
+
+warning: unused variable: `kind`
+     --> crates/cli/src/mcp_server.rs:21233:5
+      |
+21233 |     kind: &str,
+      |     ^^^^ help: if this is intentional, prefix it with an underscore: `_kind`
+
+warning: variable `framework` is assigned to, but never used
+     --> crates/cli/src/mcp_server.rs:21863:9
+      |
+21863 |     let mut framework = String::new();
+      |         ^^^^^^^^^^^^^
+      |
+      = note: consider using `_framework` instead
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21888:17
+      |
+21888 |                 framework = "python-cli".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21883:17
+      |
+21883 |                 framework = "python-web".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21909:17
+      |
+21909 |                 framework = "express/nextjs".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21927:17
+      |
+21927 |                 framework = "react".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21900:17
+      |
+21900 |                 framework = "nextjs".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21935:17
+      |
+21935 |                 framework = "generic".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: unused variable: `a`
+     --> crates/cli/src/mcp_server.rs:24616:9
+      |
+24616 |     let a = json!({"language": lang, "compact": true});
+      |         ^ help: if this is intentional, prefix it with an underscore: `_a`
+
+warning: variable does not need to be mutable
+  --> crates/cli/src/webui_snapshot.rs:82:9
+   |
+82 |     let mut limitation_notes = vec![
+   |         ----^^^^^^^^^^^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `module_graph`
+  --> crates/cli/src/webui_snapshot.rs:61:9
+   |
+61 |     let module_graph = build_module_graph(&graph_section, &language);
+   |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_module_graph`
+
+warning: unused variable: `boundary_excluded`
+   --> crates/cli/src/lib.rs:917:17
+    |
+917 |             let boundary_excluded =
+    |                 ^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_boundary_excluded`
+
+For more information about this error, try `rustc --explain E0608`.
+warning: `gitnexus-rust-core-cli` (lib) generated 30 warnings
+error: could not compile `gitnexus-rust-core-cli` (lib) due to 1 previous error; 30 warnings emitted

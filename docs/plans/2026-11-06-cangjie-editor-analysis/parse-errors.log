@@ -1,0 +1,74 @@
+FILE	/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/repro/minimal/src/main.cj
+TOTAL	material=0	whitespace=0
+FILE	/Users/jiangxuanyang/Desktop/编辑器核心/packages/document_core/src/retained_history_generation_test.cj
+ERROR	54:17	kind=ERROR	missing=false	parent=block	text="let sealed ="
+TOTAL	material=1	whitespace=0
+FILE	/Users/jiangxuanyang/Desktop/编辑器核心/packages/document_core/src/composition.cj
+ERROR	224:5	kind=ERROR	missing=false	parent=block	text="match (outcome) {\n        case PharosCompositionCommitOutcome.RefusedClaimActive => \"refused_claim_active\"\n        case PharosCompositionCommitOutcome.RefusedNo"
+ERROR	225:14	kind=ERROR	missing=false	parent=ERROR	text="PharosCompositionCommitOutcome.RefusedClaimActive => \"refused_claim_active\"\n        case PharosCompositionCommitOutcome.RefusedNoClaim => \"refused_no_claim\"\n   "
+TOTAL	material=2	whitespace=0
+FILE	/Users/jiangxuanyang/Desktop/编辑器核心/packages/document_core/src/owned_private_open_test.cj
+ERROR	37:30	kind=ERROR	missing=false	parent=block	text="open"
+TOTAL	material=1	whitespace=0
+FILE	/Users/jiangxuanyang/Desktop/编辑器核心/packages/document_core/src/snapshot_staging.cj
+ERROR	70:39	kind=ERROR	missing=false	parent=block	text="open"
+TOTAL	material=1	whitespace=0
+FILE	/Users/jiangxuanyang/Desktop/编辑器核心/packages/document_core/src/snapshot_retention_test.cj
+ERROR	27:45	kind=ERROR	missing=false	parent=arrayLiteral	text="b"
+ERROR	34:40	kind=ERROR	missing=false	parent=callSuffix	text="b"
+ERROR	63:40	kind=ERROR	missing=false	parent=callSuffix	text="b"
+ERROR	92:63	kind=ERROR	missing=false	parent=callSuffix	text="b"
+ERROR	94:74	kind=ERROR	missing=false	parent=callSuffix	text="b"
+ERROR	100:101	kind=ERROR	missing=false	parent=callSuffix	text="b"
+ERROR	102:100	kind=ERROR	missing=false	parent=callSuffix	text="b"
+TOTAL	material=7	whitespace=0
+FILE	/Users/jiangxuanyang/Desktop/编辑器核心/packages/document_core/src/transaction.cj
+ERROR	22:43	kind=ERROR	missing=false	parent=functionDefinition	text=": String {\n    match (origin) {\n        case EditOrigin.Human => \"human\"\n        case EditOrigin.Agent => \"agent\"\n        case EditOrigin.Structure => \"structur"
+ERROR	24:14	kind=ERROR	missing=false	parent=ERROR	text="EditOrigin.Human => \"human\"\n        case EditOrigin.Agent => \"agent\"\n        case EditOrigin.Structure => \"structure\"\n        case EditOrigin.Undo => \"undo\"\n   "
+ERROR	40:18	kind=ERROR	missing=false	parent=scoped_identifier	text="= end\n        this.inserted = inserted\n    }\n\n    public func removedLength(): Int64 {\n        return this"
+ERROR	41:14	kind=ERROR	missing=false	parent=ERROR	text="inserted = inserted\n    }\n\n    public func"
+ERROR	45:25	kind=ERROR	missing=false	parent=scoped_identifier	text="- this.start\n    }\n\n    public func isNoop(): Bool {\n        return this"
+ERROR	46:5	kind=ERROR	missing=false	parent=ERROR	text="}\n\n    public func isNoop"
+ERROR	49:27	kind=ERROR	missing=false	parent=scoped_identifier	text="== this"
+ERROR	49:39	kind=ERROR	missing=false	parent=scoped_identifier	text="&& this"
+ERROR	49:56	kind=ERROR	missing=false	parent=enumPattern	text="size == 0\n    }\n}\n\n/// Optional source-choice precondition for a human replacement whose endpoints may\n/// leave the current presentation window. Checked at act"
+ERROR	59:25	kind=ERROR	missing=false	parent=enumPattern	text=": Int64\n    public init"
+ERROR	81:39	kind=ERROR	missing=false	parent=typePattern	text="!"
+ERROR	81:49	kind=ERROR	missing=false	parent=tuplePattern	text="= \"\""
+ERROR	81:70	kind=ERROR	missing=false	parent=typePattern	text="!"
+ERROR	81:88	kind=ERROR	missing=false	parent=tuplePattern	text="= None"
+ERROR	82:23	kind=ERROR	missing=false	parent=typePattern	text="!"
+ERROR	82:41	kind=ERROR	missing=false	parent=tuplePattern	text="= None"
+ERROR	82:62	kind=ERROR	missing=false	parent=typePattern	text="!"
+ERROR	82:93	kind=ERROR	missing=false	parent=tuplePattern	text="= None"
+ERROR	83:26	kind=ERROR	missing=false	parent=typePattern	text="!"
+ERROR	83:56	kind=ERROR	missing=false	parent=tuplePattern	text="= None"
+TOTAL	material=31	whitespace=0
+FILE	/Users/jiangxuanyang/Desktop/编辑器核心/packages/document_core/src/store_compaction_reclamation_test.cj
+ERROR	33:46	kind=ERROR	missing=false	parent=callSuffix	text="b"
+TOTAL	material=1	whitespace=0
+FILE	/Users/jiangxuanyang/Desktop/编辑器核心/packages/document_core/src/session.cj
+ERROR	2885:13	kind=ERROR	missing=false	parent=matchExpression	text="case EditOrigin.Undo => 1\n            case EditOrigin.Redo => 2"
+TOTAL	material=1	whitespace=0
+FILE	/Users/jiangxuanyang/Desktop/编辑器核心/packages/document_core/src/persistence.cj
+ERROR	740:5	kind=ERROR	missing=false	parent=block	text="match (state) {\n        case ExternalChangeState.Unchanged => \"unchanged\"\n        case ExternalChangeState.Modified => \"modified\"\n        case ExternalChangeSta"
+ERROR	741:14	kind=ERROR	missing=false	parent=ERROR	text="ExternalChangeState.Unchanged => \"unchanged\"\n        case ExternalChangeState.Modified => \"modified\"\n        case ExternalChangeState.Missing => \"missing\"\n    }"
+ERROR	755:62	kind=ERROR	missing=false	parent=tuplePattern	text="-"
+ERROR	761:38	kind=ERROR	missing=false	parent=ERROR	text=")\n    private var durableHistory: ?PharosDurableHistory = None\n    private var durableHistoryLease: ?PharosHistoryGenerationLease = None\n    private let retaine"
+ERROR	787:22	kind=ERROR	missing=false	parent=scoped_identifier	text="= session\n        this"
+ERROR	788:26	kind=ERROR	missing=false	parent=scoped_identifier	text="= journalPath\n        this"
+ERROR	789:38	kind=ERROR	missing=false	parent=scoped_identifier	text="= binding"
+ERROR	1616:9	kind=ERROR	missing=false	parent=translationUnit	text=": (String, Int64, UInt64, FileFingerprint) {"
+ERROR	1624:9	kind=ERROR	missing=false	parent=translationUnit	text="if (!registered) {\n            return (\"ticket_identity_mismatch\", 0, 0, FileFingerprint(0, 0))\n        }"
+ERROR	1634:9	kind=ERROR	missing=false	parent=translationUnit	text="try {\n            if (failure != \"\") {\n                // Named preflight refusals still pass through this finalizer so their task lease is\n                // r"
+ERROR	1646:17	kind=ERROR	missing=false	parent=translationUnit	text="openHandle = Some(handle)\n                ticket.cancelToken.markCandidateOwned()"
+ERROR	1650:17	kind=ERROR	missing=false	parent=translationUnit	text="snapshot.forEachChunkCancellable(0, snapshot.byteLength, sink, ticket.cancelToken)\n                pharosLastSaveTimingValue.writeUs = (MonoTime.now() - writeSt"
+ERROR	1656:17	kind=ERROR	missing=false	parent=translationUnit	text="savedExactHash = sink.exactHash()\n                pharosLastSaveTimingValue.hashUs = (MonoTime.now() - hashStarted).toMicroseconds()\n                sink.flushP"
+ERROR	1661:17	kind=ERROR	missing=false	parent=translationUnit	text="if (needsHistoryWitness) {"
+ERROR	1663:21	kind=ERROR	missing=false	parent=translationUnit	text="if (!pharosCreateHistoryWitness(tempPath, witness) ||\n                        !pharosHistoryWitnessMatchesWriter(Int32(handle.fileDescriptor.fileHandle), witnes"
+ERROR	1681:21	kind=ERROR	missing=false	parent=translationUnit	text="pharosLastSaveTimingValue.syncUs += (MonoTime.now() - syncStarted).toMicroseconds()\n                    pharosLastSaveTimingValue.syncCalls += 1\n               "
+ERROR	1697:21	kind=ERROR	missing=false	parent=variableDeclaration	text="Some(handle) <- openHandle) {\n                try {"
+ERROR	1698:36	kind=ERROR	missing=false	parent=tuplePattern	text=") } catch (closeError: Exception) { failure += \"; candidate_close_failed:${closeError.message}\" }"
+ERROR	1699:27	kind=)	missing=true	parent=tuplePattern	text=""
+ERROR	1700:13	kind=ERROR	missing=false	parent=ERROR	text="}\n        }\n        if (ticket.cancelToken.claimSnapshotRelease()) {\n            snapshot.release()\n            ticket.historyWork.releaseCapture()\n        }\n  "
+TOTAL	material=46	whitespace=0

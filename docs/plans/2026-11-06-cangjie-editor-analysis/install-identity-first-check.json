@@ -1,0 +1,7 @@
+{
+  "check": "Initial comparison used target/release/codelattice while native promoter installs compatibility binary and aliases.",
+  "installedSha256": "7e0d57da7088215440a705ac67122fe83433544bbfb6ce9d7a4ce2b6f53b5efc",
+  "releaseCodelatticeSha256": "11136d2b7af4537707ac724688d7357187526c4306da94d042492516fd0b64ab",
+  "releaseCompatSha256": "7e0d57da7088215440a705ac67122fe83433544bbfb6ce9d7a4ce2b6f53b5efc",
+  "correctedComparisonMatches": true
+}

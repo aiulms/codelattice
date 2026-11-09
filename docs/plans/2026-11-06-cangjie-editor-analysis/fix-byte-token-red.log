@@ -1,0 +1,45 @@
+warning: gitnexus-cangjie@0.17.0-beta.2: vendor/tree-sitter-cangjie/src/scanner.c:21:29: warning: unused parameter 'lexer' [-Wunused-parameter]
+warning: gitnexus-cangjie@0.17.0-beta.2:    21 | static void logger(TSLexer* lexer, const char* msg) {
+warning: gitnexus-cangjie@0.17.0-beta.2:       |                             ^
+warning: gitnexus-cangjie@0.17.0-beta.2: vendor/tree-sitter-cangjie/src/scanner.c:21:13: warning: unused function 'logger' [-Wunused-function]
+warning: gitnexus-cangjie@0.17.0-beta.2:    21 | static void logger(TSLexer* lexer, const char* msg) {
+warning: gitnexus-cangjie@0.17.0-beta.2:       |             ^~~~~~
+warning: gitnexus-cangjie@0.17.0-beta.2: 2 warnings generated.
+warning: associated items `build` and `find_files_with_symbol_in_package` are never used
+   --> crates/cangjie/src/extractors/references.rs:224:8
+    |
+223 | impl CrossFileSymbolIndex {
+    | ------------------------- associated items in this implementation
+224 |     fn build(
+    |        ^^^^^
+...
+326 |     fn find_files_with_symbol_in_package(
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `gitnexus-cangjie` (lib) generated 1 warning
+   Compiling gitnexus-cangjie v0.17.0-beta.2 (/Users/jiangxuanyang/Desktop/codelattice/crates/cangjie)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s
+     Running tests/editor_syntax.rs (target/debug/deps/editor_syntax-81b6f1866513a1d8)
+
+running 1 test
+test byte_characters_are_single_literals_in_every_expression_context ... FAILED
+
+failures:
+
+---- byte_characters_are_single_literals_in_every_expression_context stdout ----
+
+thread 'byte_characters_are_single_literals_in_every_expression_context' (45888895) panicked at crates/cangjie/tests/editor_syntax.rs:60:9:
+assertion `left == right` failed: (translationUnit (packageDeclaration packageName: (identifier)) (functionDefinition (funcName) (parameterList) (returnType (UInt8)) (block (jumpExpression (atomicVariable (varBindingPattern))) (stringLiteral))))
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    byte_characters_are_single_literals_in_every_expression_context
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p gitnexus-cangjie --test editor_syntax`

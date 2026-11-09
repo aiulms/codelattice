@@ -1,0 +1,594 @@
+warning: gitnexus-cangjie@0.17.0-beta.2: vendor/tree-sitter-cangjie/src/scanner.c:21:29: warning: unused parameter 'lexer' [-Wunused-parameter]
+warning: gitnexus-cangjie@0.17.0-beta.2:    21 | static void logger(TSLexer* lexer, const char* msg) {
+warning: gitnexus-cangjie@0.17.0-beta.2:       |                             ^
+warning: gitnexus-cangjie@0.17.0-beta.2: vendor/tree-sitter-cangjie/src/scanner.c:21:13: warning: unused function 'logger' [-Wunused-function]
+warning: gitnexus-cangjie@0.17.0-beta.2:    21 | static void logger(TSLexer* lexer, const char* msg) {
+warning: gitnexus-cangjie@0.17.0-beta.2:       |             ^~~~~~
+warning: gitnexus-cangjie@0.17.0-beta.2: 2 warnings generated.
+   Compiling gitnexus-cangjie v0.17.0-beta.2 (/Users/jiangxuanyang/Desktop/codelattice/crates/cangjie)
+warning: unused imports: `AtomicBool` and `Ordering`
+ --> crates/analysis-engine/src/job.rs:8:25
+  |
+8 | use std::sync::atomic::{AtomicBool, Ordering};
+  |                         ^^^^^^^^^^  ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `Duration` and `Instant`
+  --> crates/analysis-engine/src/job.rs:10:17
+   |
+10 | use std::time::{Duration, Instant};
+   |                 ^^^^^^^^  ^^^^^^^
+
+warning: unused import: `ProgressEvent`
+  --> crates/analysis-engine/src/job.rs:12:23
+   |
+12 | use crate::executor::{ProgressEvent, SerializableResult};
+   |                       ^^^^^^^^^^^^^
+
+warning: unused variable: `unit_id`
+   --> crates/analysis-engine/src/cache.rs:218:9
+    |
+218 |         unit_id: &str,
+    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_unit_id`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `t_start`
+   --> crates/analysis-engine/src/executor.rs:238:29
+    |
+238 |                         let t_start = Instant::now();
+    |                             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_t_start`
+
+warning: field `results` is never read
+  --> crates/analysis-engine/src/job.rs:88:5
+   |
+86 | pub struct JobRuntime {
+   |            ---------- field in this struct
+87 |     jobs: Arc<Mutex<HashMap<String, AnalysisJob>>>,
+88 |     results: Arc<Mutex<HashMap<String, SerializableResult>>>,
+   |     ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `gitnexus-analysis-engine` (lib) generated 6 warnings (run `cargo fix --lib -p gitnexus-analysis-engine` to apply 5 suggestions)
+warning: associated items `build` and `find_files_with_symbol_in_package` are never used
+   --> crates/cangjie/src/extractors/references.rs:224:8
+    |
+223 | impl CrossFileSymbolIndex {
+    | ------------------------- associated items in this implementation
+224 |     fn build(
+    |        ^^^^^
+...
+326 |     fn find_files_with_symbol_in_package(
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling gitnexus-rust-core-cli v0.17.0-beta.2 (/Users/jiangxuanyang/Desktop/codelattice/crates/cli)
+warning: `gitnexus-cangjie` (lib) generated 1 warning
+warning: unused import: `crate::cpp_bridge::convert_cpp_graph`
+  --> crates/cli/src/bridge_format.rs:18:9
+   |
+18 | pub use crate::cpp_bridge::convert_cpp_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::python_bridge::convert_python_graph`
+  --> crates/cli/src/bridge_format.rs:19:9
+   |
+19 | pub use crate::python_bridge::convert_python_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::shell_bridge::convert_shell_graph`
+  --> crates/cli/src/bridge_format.rs:21:9
+   |
+21 | pub use crate::shell_bridge::convert_shell_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused variable: `label`
+  --> crates/cli/src/c_bridge.rs:97:13
+   |
+97 |         let label = node
+   |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `e`
+   --> crates/cli/src/engine_bridge.rs:347:17
+    |
+347 |             Err(e) => Ok(SymbolOutput {
+    |                 ^ help: if this is intentional, prefix it with an underscore: `_e`
+
+warning: unused variable: `baseline_symbols`
+    --> crates/cli/src/mcp_server.rs:4389:29
+     |
+4389 |                         let baseline_symbols: Vec<gitnexus_project_model::model::Symbol> = {
+     |                             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_baseline_symbols`
+
+warning: unused variable: `language`
+    --> crates/cli/src/mcp_server.rs:6451:5
+     |
+6451 |     language: &str,
+     |     ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_language`
+
+warning: unused variable: `is_tsx`
+    --> crates/cli/src/mcp_server.rs:6467:17
+     |
+6467 |             let is_tsx = rel_path.ends_with(".tsx");
+     |                 ^^^^^^ help: if this is intentional, prefix it with an underscore: `_is_tsx`
+
+warning: unused variable: `is_js`
+    --> crates/cli/src/mcp_server.rs:6469:17
+     |
+6469 |             let is_js = rel_path.ends_with(".js") || is_jsx;
+     |                 ^^^^^ help: if this is intentional, prefix it with an underscore: `_is_js`
+
+warning: unused variable: `label`
+    --> crates/cli/src/mcp_server.rs:7081:21
+     |
+7081 |                 let label = node["label"].as_str().unwrap_or("");
+     |                     ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+
+warning: unused variable: `command_count`
+    --> crates/cli/src/mcp_server.rs:8633:25
+     |
+8633 |                         command_count,
+     |                         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_command_count`
+
+warning: unused variable: `start_pos`
+    --> crates/cli/src/mcp_server.rs:9022:17
+     |
+9022 |             let start_pos = pos;
+     |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_start_pos`
+
+warning: unused variable: `label`
+    --> crates/cli/src/mcp_server.rs:9103:25
+     |
+9103 |                     let label = &line[label_start..i + bracket_end];
+     |                         ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+
+warning: variable `nodes_with_callers` is assigned to, but never used
+    --> crates/cli/src/mcp_server.rs:9142:9
+     |
+9142 |     let mut nodes_with_callers: u64 = 0;
+     |         ^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: consider using `_nodes_with_callers` instead
+
+warning: value assigned to `nodes_with_callers` is never read
+    --> crates/cli/src/mcp_server.rs:9173:17
+     |
+9173 |                 nodes_with_callers += 1;
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `score`
+     --> crates/cli/src/mcp_server.rs:12447:20
+      |
+12447 |         .map(|(sm, score, reasons)| {
+      |                    ^^^^^ help: if this is intentional, prefix it with an underscore: `_score`
+
+warning: unused variable: `include_package_metadata`
+     --> crates/cli/src/mcp_server.rs:20236:5
+      |
+20236 |     include_package_metadata: bool,
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_include_package_metadata`
+
+warning: unused variable: `reasons`
+     --> crates/cli/src/mcp_server.rs:20784:32
+      |
+20784 | fn build_external_verification(reasons: &[String], language: &str) -> Vec<String> {
+      |                                ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_reasons`
+
+warning: unused variable: `kind`
+     --> crates/cli/src/mcp_server.rs:21243:5
+      |
+21243 |     kind: &str,
+      |     ^^^^ help: if this is intentional, prefix it with an underscore: `_kind`
+
+warning: variable `framework` is assigned to, but never used
+     --> crates/cli/src/mcp_server.rs:21873:9
+      |
+21873 |     let mut framework = String::new();
+      |         ^^^^^^^^^^^^^
+      |
+      = note: consider using `_framework` instead
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21898:17
+      |
+21898 |                 framework = "python-cli".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21893:17
+      |
+21893 |                 framework = "python-web".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21919:17
+      |
+21919 |                 framework = "express/nextjs".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21937:17
+      |
+21937 |                 framework = "react".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21910:17
+      |
+21910 |                 framework = "nextjs".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21945:17
+      |
+21945 |                 framework = "generic".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: unused variable: `a`
+     --> crates/cli/src/mcp_server.rs:24626:9
+      |
+24626 |     let a = json!({"language": lang, "compact": true});
+      |         ^ help: if this is intentional, prefix it with an underscore: `_a`
+
+warning: variable does not need to be mutable
+  --> crates/cli/src/webui_snapshot.rs:82:9
+   |
+82 |     let mut limitation_notes = vec![
+   |         ----^^^^^^^^^^^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `module_graph`
+  --> crates/cli/src/webui_snapshot.rs:61:9
+   |
+61 |     let module_graph = build_module_graph(&graph_section, &language);
+   |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_module_graph`
+
+warning: unused variable: `boundary_excluded`
+   --> crates/cli/src/lib.rs:917:17
+    |
+917 |             let boundary_excluded =
+    |                 ^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_boundary_excluded`
+
+warning: function `analyze_scope_contract` is never used
+   --> crates/cli/src/lib.rs:423:4
+    |
+423 | fn analyze_scope_contract(root: &str) -> Value {
+    |    ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `is_public_visibility` is never used
+  --> crates/cli/src/graph_projection.rs:80:15
+   |
+80 | pub(crate) fn is_public_visibility(raw: &str) -> bool {
+   |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `count_public` is never used
+   --> crates/cli/src/graph_projection.rs:596:15
+    |
+596 | pub(crate) fn count_public(symbols: &[Value]) -> u64 {
+    |               ^^^^^^^^^^^^
+
+warning: fields `mode` and `elapsed_ms` are never read
+   --> crates/cli/src/mcp_job.rs:125:9
+    |
+121 | pub struct RunningJobInfo {
+    |            -------------- fields in this struct
+...
+125 |     pub mode: String,
+    |         ^^^^
+126 |     pub elapsed_ms: u64,
+    |         ^^^^^^^^^^
+    |
+    = note: `RunningJobInfo` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `results` is never read
+   --> crates/cli/src/mcp_job.rs:132:5
+    |
+130 | pub struct McpJobRegistry {
+    |            -------------- field in this struct
+131 |     jobs: Mutex<HashMap<String, McpJobHandle>>,
+132 |     results: Mutex<HashMap<String, SerializableResult>>,
+    |     ^^^^^^^
+
+warning: methods `queue_position` and `submit_queue` are never used
+   --> crates/cli/src/mcp_job.rs:200:12
+    |
+164 | impl McpJobRegistry {
+    | ------------------- methods in this implementation
+...
+200 |     pub fn queue_position(&self, job_id: &str) -> Option<usize> {
+    |            ^^^^^^^^^^^^^^
+...
+379 |     pub fn submit_queue(&self, root: &str, language: &str, mode: &str) -> Value {
+    |            ^^^^^^^^^^^^
+
+warning: function `is_large_project` is never used
+    --> crates/cli/src/mcp_job.rs:1563:8
+     |
+1563 | pub fn is_large_project(root: &str, language: &str) -> bool {
+     |        ^^^^^^^^^^^^^^^^
+
+warning: enum `Freshness` is never used
+   --> crates/cli/src/mcp_server.rs:147:10
+    |
+147 | pub enum Freshness {
+    |          ^^^^^^^^^
+
+warning: function `insert_delta_symbol_values` is never used
+    --> crates/cli/src/mcp_server.rs:1471:4
+     |
+1471 | fn insert_delta_symbol_values(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: variants `VersionChanged`, `CacheMissing`, and `CacheCorrupted` are never constructed
+    --> crates/cli/src/mcp_server.rs:2306:5
+     |
+2299 | enum StaleReason {
+     |      ----------- variants in this enum
+...
+2306 |     VersionChanged,
+     |     ^^^^^^^^^^^^^^
+2307 |     CacheMissing,
+     |     ^^^^^^^^^^^^
+2308 |     CacheCorrupted(String),
+     |     ^^^^^^^^^^^^^^
+     |
+     = note: `StaleReason` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: method `to_json` is never used
+    --> crates/cli/src/mcp_server.rs:2312:8
+     |
+2311 | impl StaleReason {
+     | ---------------- method in this implementation
+2312 |     fn to_json(&self) -> Value {
+     |        ^^^^^^^
+
+warning: fields `language`, `graph_view`, and `created_at` are never read
+    --> crates/cli/src/mcp_server.rs:2680:5
+     |
+2672 | struct PersistentCacheEntry {
+     |        -------------------- fields in this struct
+...
+2680 |     language: String,
+     |     ^^^^^^^^
+...
+2690 |     graph_view: Option<serde::de::IgnoredAny>,
+     |     ^^^^^^^^^^
+...
+2703 |     created_at: String,
+     |     ^^^^^^^^^^
+
+warning: field `0` is never read
+    --> crates/cli/src/mcp_server.rs:2772:15
+     |
+2772 |     Corrupted(String),
+     |     --------- ^^^^^^
+     |     |
+     |     field in this variant
+     |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+     |
+2772 -     Corrupted(String),
+2772 +     Corrupted(()),
+     |
+
+warning: function `delete_persistent` is never used
+    --> crates/cli/src/mcp_server.rs:3045:4
+     |
+3045 | fn delete_persistent(root: &str, language: &str) -> bool {
+     |    ^^^^^^^^^^^^^^^^^
+
+warning: variants `SymbolSearch` and `ConversationContext` are never constructed
+    --> crates/cli/src/mcp_server.rs:3228:5
+     |
+3224 | enum ContextSource {
+     |      ------------- variants in this enum
+...
+3228 |     SymbolSearch,
+     |     ^^^^^^^^^^^^
+3229 |     AskResult,
+3230 |     ConversationContext,
+     |     ^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `ContextSource` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `last_resolved_project_root`, `last_page`, `last_page_size`, and `freshness` are never read
+    --> crates/cli/src/mcp_server.rs:3252:5
+     |
+3248 | struct ConversationContext {
+     |        ------------------- fields in this struct
+...
+3252 |     last_resolved_project_root: Option<String>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+3258 |     last_page: Option<u64>,
+     |     ^^^^^^^^^
+3259 |     last_page_size: Option<u64>,
+     |     ^^^^^^^^^^^^^^
+3260 |     best_pick: Option<Value>,
+3261 |     freshness: Option<String>,
+     |     ^^^^^^^^^
+     |
+     = note: `ConversationContext` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: method `find_symbols_multi_token_enabled` is never used
+    --> crates/cli/src/mcp_server.rs:7230:8
+     |
+7026 | impl GraphView {
+     | -------------- method in this implementation
+...
+7230 |     fn find_symbols_multi_token_enabled(
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: fields `heading`, `heading_level`, `start_line`, and `end_line` are never read
+    --> crates/cli/src/mcp_server.rs:8574:5
+     |
+8573 | struct DocSection {
+     |        ---------- fields in this struct
+8574 |     heading: String,
+     |     ^^^^^^^
+8575 |     heading_level: u8,
+     |     ^^^^^^^^^^^^^
+8576 |     start_line: usize,
+     |     ^^^^^^^^^^
+8577 |     end_line: usize,
+     |     ^^^^^^^^
+     |
+     = note: `DocSection` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `path` is never read
+    --> crates/cli/src/mcp_server.rs:8583:5
+     |
+8582 | struct DocRef {
+     |        ------ field in this struct
+8583 |     path: String,         // repo-relative doc path
+     |     ^^^^
+     |
+     = note: `DocRef` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: `gitnexus-rust-core-cli` (lib) generated 49 warnings (run `cargo fix --lib -p gitnexus-rust-core-cli` to apply 21 suggestions)
+warning: `gitnexus-rust-core-cli` (lib test) generated 47 warnings (47 duplicates)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.30s
+     Running unittests src/lib.rs (target/debug/deps/gitnexus_rust_core_cli-8d3e3e137c183b8b)
+
+running 70 tests
+test bridge_format::tests::bridge_stats_match_node_counts ... ok
+test bridge_format::tests::bridge_edges_normalize_endpoint_fields ... ok
+test bridge_format::tests::cangjie_diagnostic_not_counted_as_symbol ... ok
+test bridge_format::tests::cangjie_callable_source_as_symbol ... ok
+test bridge_format::tests::convert_cangjie_graph_produces_bridge_output ... ok
+test bridge_format::tests::convert_rust_graph_produces_bridge_output ... ok
+test bridge_format::tests::missing_nodes_field_returns_error ... ok
+test graph_projection::tests::kind_normalization_covers_pascal_case_and_kebab_case ... ok
+test bridge_format::tests::rust_source_file_gets_package_id_from_edges ... ok
+test graph_projection::tests::unknown_visibility_is_never_public ... ok
+test graph_projection::tests::cangjie_projection_uses_kind_and_defines_edges ... ok
+test graph_projection::tests::query_matching_is_multi_token_and_deterministic ... ok
+test graph_projection::tests::rust_style_label_symbol_is_recognized_and_visibility_normalized ... ok
+test language_detect::tests::detect_both_as_ambiguous ... ok
+test language_detect::tests::detect_cjpm_project_as_cangjie ... ok
+test language_detect::tests::detect_neither_as_unknown ... ok
+test language_detect::tests::detect_cargo_project_as_rust ... ok
+test language_detect::tests::detect_tsconfig_as_typescript ... ok
+test language_detect::tests::detect_oh_package_as_arkts ... ok
+test language_detect::tests::shell_scripts_do_not_make_rust_project_ambiguous ... ok
+test language_detect::tests::detect_shell_only_project_as_shell ... ok
+test mcp_job::tests::running_detail_page_returns_partial_without_items ... ok
+test mcp_job::tests::wait_for_job_returns_immediately_on_terminal ... ok
+test mcp_job::tests::cancelled_job_ignores_late_worker_updates ... ok
+test mcp_job::tests::wait_for_job_returns_none_for_unknown_job ... ok
+test mcp_server::tests::extract_symbol_prefers_handler_in_question ... ok
+test mcp_server::tests::extract_symbol_prefers_route_over_last_word ... ok
+test mcp_server::tests::graph_view_secondary_indexes_share_node_and_edge_allocations ... ok
+test mcp_server::tests::graph_view_clone_shallow_shares_json_allocations ... ok
+test mcp_server::tests::mcp_build_schedule_summary_truncates_fingerprint ... ok
+test mcp_server::tests::mcp_compact_schedule_recursive_in_result ... ok
+test mcp_server::tests::mcp_compact_schedule_strips_phases ... ok
+test mcp_server::tests::mcp_change_review_job_cancel_control_plane_allowed ... ok
+test mcp_server::tests::mcp_workflow_ask_approval_prefers_approval_query_not_flow ... ok
+test mcp_server::tests::cache_stale_scan_ignores_generated_output_directories ... ok
+test mcp_server::tests::mcp_workflow_ask_approval_returns_evidence_and_confidence ... ok
+test mcp_server::tests::mcp_workflow_ask_no_cache_returns_empty_evidence_and_low_confidence ... ok
+test mcp_server::tests::project_boundary_scopes_candidates_edges_and_diagnostics ... ok
+test mcp_server::tests::resume_call_preserves_project_source_boundary ... ok
+test symbol_query_contract_tests::complete_requires_both_scan_and_analysis_complete ... ok
+test symbol_query_contract_tests::missing_analyzer_report_is_unknown_not_complete ... ok
+test mcp_server::tests::memory_cache_hits_share_graph_and_analyze_allocations ... ok
+test webui_snapshot::tests::converts_to_webui_snapshot_schema_with_self_describing_meta ... ok
+test webui_snapshot::tests::cleanup_counts_uncalled_symbols_from_call_edges ... ok
+test webui_snapshot::tests::drops_edges_whose_endpoints_are_not_selected ... ok
+test webui_snapshot::tests::enriched_envelope_carries_all_contract_top_keys ... ok
+test webui_snapshot::tests::file_and_symbol_nodes_carry_language_identity ... ok
+test webui_snapshot::tests::explore_section_lists_symbols_with_identity_and_source_files ... ok
+test webui_snapshot::tests::flat_project_module_graph_adds_limitation_note ... ok
+test webui_snapshot::tests::graph_summary_counts_are_computed_never_hardcoded ... ok
+test webui_snapshot::tests::h_extension_mislabel_limitation_is_documented ... ok
+test webui_snapshot::tests::insights_marks_public_uncalled_function_as_entry_point ... ok
+test webui_snapshot::tests::insights_review_first_lists_top_hotspot_files ... ok
+test webui_snapshot::tests::maps_node_and_edge_kinds_and_lifts_confidence_reason ... ok
+test webui_snapshot::tests::module_graph_aggregates_only_cross_module_edges_with_weakest_confidence ... ok
+test webui_snapshot::tests::module_graph_count_sum_equals_aggregatable_edge_count ... ok
+test webui_snapshot::tests::module_id_rules_freeze_placeholder_strip_and_module_path_fallback ... ok
+test webui_snapshot::tests::module_graph_languages_are_sorted_deduped_and_omitted_when_all_unknown ... ok
+test webui_snapshot::tests::no_node_writes_empty_string_language ... ok
+test webui_snapshot::tests::quality_section_computes_overall_and_gate_counts_from_passed_field ... ok
+test webui_snapshot::tests::relation_key_matches_contract_sha256_rule ... ok
+test webui_snapshot::tests::redact_root_replaces_paths_and_recomputes_relation_keys_afterwards ... ok
+test webui_snapshot::tests::release_review_counts_public_surface_and_risk_level ... ok
+test workspace_analyze::tests::absolute_source_paths_are_normalized_to_repo_relative ... ok
+test workspace_analyze::tests::all_candidates_failing_is_err ... ok
+test webui_snapshot::tests::workflow_presets_carry_ten_frozen_entries ... ok
+test workspace_analyze::tests::partial_failure_merges_successes_and_names_skips ... ok
+test workspace_analyze::tests::root_level_project_uses_root_namespace ... ok
+test mcp_server::tests::mcp_job_wait_timeout_returns_job_id ... ok
+test mcp_job::tests::wait_for_job_timeout_on_running_job ... ok
+
+test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/analyze_projection_contract.rs (target/debug/deps/analyze_projection_contract-aa3c193b1b3d4bef)
+
+running 8 tests
+test cangjie_modules_group_by_file_and_account_for_every_symbol ... ok
+test cangjie_public_only_is_exact_effective_visibility_set ... ok
+test file_scope_reports_gitignored_file_as_only_in_analysis ... ok
+test real_empty_project_distinguishes_supported_zero_match ... ok
+test cangjie_symbols_profile_matches_full_graph_exactly ... ok
+test inspect_and_analyze_file_lists_are_explained_by_diff ... ok
+test rust_projection_remains_compatible ... ok
+test cangjie_pagination_union_equals_full_set_and_empty_page_is_distinct ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.50s
+
+     Running tests/cangjie_editor_regressions.rs (target/debug/deps/cangjie_editor_regressions-f6c89e7b77a3f056)
+
+running 5 tests
+test cangjie_job_digest_counts_symbols_and_files_without_symbols ... ok
+test cangjie_cli_call_counts_exclude_type_references_in_json_and_bridge ... ok
+test cangjie_snapshot_does_not_turn_type_uses_into_calls ... ok
+test cangjie_persistent_cache_with_old_edge_semantics_is_rebuilt ... ok
+test cangjie_mcp_direct_calls_are_queryable_without_type_reference_pollution ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/review_regressions.rs (target/debug/deps/review_regressions-a1fd3f2809a72af5)
+
+running 10 tests
+test cangjie_syntax_error_recovery_is_parse_failure_not_analyzed ... ok
+test cross_file_public_extend_keeps_declared_and_effective_public ... ok
+test cross_module_protected_import_requires_same_cjpm_module ... ok
+test ambiguous_cross_package_owner_keeps_declared_but_unknown_effective_visibility ... ok
+test protected_explicit_import_keeps_reference_edge ... ok
+test invalid_utf8_file_is_discovered_but_not_analyzed ... ok
+test cli_query_matches_call_syntax_qualified_name_id_and_normalizes_trait ... ok
+test rust_non_utf8_file_is_discovered_but_not_analyzed ... ok
+test same_module_protected_wildcard_import_still_resolves ... ok
+test wildcard_import_does_not_reach_subpackage_members ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+

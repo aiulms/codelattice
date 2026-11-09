@@ -1,0 +1,30 @@
+[
+  {
+    "path": "crates/cangjie/src/graph.rs",
+    "sha256": "c7e941f4dfe1e02ffe21c0793de1ccf10e8cb4aa8f5d82995727eb3041fadfde"
+  },
+  {
+    "path": "crates/cangjie/src/extractors/references.rs",
+    "sha256": "040ca4dba8ccff13e87186d0f277c748275db9b7fafe5054bb0efd5eef3cb833"
+  },
+  {
+    "path": "crates/cangjie/vendor/tree-sitter-cangjie/src/parser.c",
+    "sha256": "f0424ef8568f70101edc56324eeb4ccc3a1cdf9a97fa698071d8ba08fe80bdef"
+  },
+  {
+    "path": "crates/cangjie/vendor/tree-sitter-cangjie/src/scanner.c",
+    "sha256": "3c95a48b6ad0c3f9964329e1e5c8cc78a742a1b7f86883c6a68b8f999122ef08"
+  },
+  {
+    "path": "crates/cli/src/mcp_server.rs",
+    "sha256": "5ad704e046e612ac22a33968d072825f03fdd98987fe1eafd1c0c5502a6fe064"
+  },
+  {
+    "path": "crates/cli/src/lib.rs",
+    "sha256": "6003c6d04cc63ebbea79891c91b529f64980bc03966b459c56174a0edaf3bf3d"
+  },
+  {
+    "path": "crates/cli/src/cangjie_bridge.rs",
+    "sha256": "40f78e87f46895fbcea7d0c1a4a8b0137314544fc7e583cc4a4f0fc3dc8b1581"
+  }
+]

@@ -1,0 +1,38 @@
+{
+  "byte-character": {
+    "source": "/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/repro/syntax/byte-character.cj",
+    "parser": "FILE\t/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/repro/syntax/byte-character.cj\nTOTAL\tmaterial=0\twhitespace=0\n",
+    "cjcExitCode": 0,
+    "cjcOutput": ""
+  },
+  "contextual-sealed": {
+    "source": "/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/repro/syntax/contextual-sealed.cj",
+    "parser": "FILE\t/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/repro/syntax/contextual-sealed.cj\nERROR\t3:5\tkind=ERROR\tmissing=false\tparent=block\ttext=\"let sealed =\"\nERROR\t4:12\tkind=ERROR\tmissing=false\tparent=block\ttext=\"sealed\"\nTOTAL\tmaterial=2\twhitespace=0\n",
+    "cjcExitCode": 0,
+    "cjcOutput": ""
+  },
+  "open-call": {
+    "source": "/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/repro/syntax/open-call.cj",
+    "parser": "FILE\t/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/repro/syntax/open-call.cj\nERROR\t6:21\tkind=ERROR\tmissing=false\tparent=block\ttext=\"open\"\nTOTAL\tmaterial=1\twhitespace=0\n",
+    "cjcExitCode": 0,
+    "cjcOutput": ""
+  },
+  "qualified-enum-match": {
+    "source": "/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/repro/syntax/qualified-enum-match.cj",
+    "parser": "FILE\t/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/repro/syntax/qualified-enum-match.cj\nERROR\t7:5\tkind=ERROR\tmissing=false\tparent=block\ttext=\"match (mode) {\\n        case Mode.First => \\\"first\\\"\\n        case Mode.Second => \\\"second\\\"\\n    }\"\nERROR\t8:14\tkind=ERROR\tmissing=false\tparent=ERROR\ttext=\"Mode.First => \\\"first\\\"\\n        case Mode.Second =>\"\nTOTAL\tmaterial=2\twhitespace=0\n",
+    "cjcExitCode": 0,
+    "cjcOutput": ""
+  },
+  "byte-character-in-call": {
+    "source": "/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/repro/syntax/byte-character-in-call.cj",
+    "parser": "FILE\t/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/repro/syntax/byte-character-in-call.cj\nERROR\t3:42\tkind=ERROR\tmissing=false\tparent=callSuffix\ttext=\"b\"\nTOTAL\tmaterial=1\twhitespace=0\n",
+    "cjcExitCode": 0,
+    "cjcOutput": ""
+  },
+  "byte-character-in-array": {
+    "source": "/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/repro/syntax/byte-character-in-array.cj",
+    "parser": "FILE\t/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/repro/syntax/byte-character-in-array.cj\nERROR\t2:43\tkind=ERROR\tmissing=false\tparent=arrayLiteral\ttext=\"b\"\nTOTAL\tmaterial=1\twhitespace=0\n",
+    "cjcExitCode": 0,
+    "cjcOutput": ""
+  }
+}

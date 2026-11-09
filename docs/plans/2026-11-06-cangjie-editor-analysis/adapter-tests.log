@@ -1,0 +1,46 @@
+warning: gitnexus-cangjie@0.17.0-beta.2: vendor/tree-sitter-cangjie/src/scanner.c:21:29: warning: unused parameter 'lexer' [-Wunused-parameter]
+warning: gitnexus-cangjie@0.17.0-beta.2:    21 | static void logger(TSLexer* lexer, const char* msg) {
+warning: gitnexus-cangjie@0.17.0-beta.2:       |                             ^
+warning: gitnexus-cangjie@0.17.0-beta.2: vendor/tree-sitter-cangjie/src/scanner.c:21:13: warning: unused function 'logger' [-Wunused-function]
+warning: gitnexus-cangjie@0.17.0-beta.2:    21 | static void logger(TSLexer* lexer, const char* msg) {
+warning: gitnexus-cangjie@0.17.0-beta.2:       |             ^~~~~~
+warning: gitnexus-cangjie@0.17.0-beta.2: 2 warnings generated.
+warning: associated items `build` and `find_files_with_symbol_in_package` are never used
+   --> crates/cangjie/src/extractors/references.rs:222:8
+    |
+221 | impl CrossFileSymbolIndex {
+    | ------------------------- associated items in this implementation
+222 |     fn build(
+    |        ^^^^^
+...
+324 |     fn find_files_with_symbol_in_package(
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `gitnexus-cangjie` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.27s
+     Running tests/function_call_reference.rs (target/debug/deps/function_call_reference-535664e213c95d5c)
+
+running 10 tests
+test function_call_reference::basic_fixture_parses_cleanly ... ok
+test function_call_reference::basic_fixture_has_symbols ... ok
+test function_call_reference::method_call_no_edge ... ok
+test function_call_reference::builtin_constructor_no_edge ... ok
+test function_call_reference::same_file_function_call_produces_uses_edge ... ok
+test function_call_reference::constructor_call_produces_uses_edge ... ok
+test function_call_reference::function_call_reference_targets_exist_in_graph ... ok
+test function_call_reference::cross_file_function_call_via_import ... ok
+test function_call_reference::unresolved_function_call_no_edge ... ok
+test function_call_reference::cross_file_function_call_endpoint_integrity ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/parse_recovery.rs (target/debug/deps/parse_recovery-ae440c294b87f4d3)
+
+running 2 tests
+test malformed_declaration_is_material_recovery_error ... ok
+test whitespace_only_recovery_error_does_not_fail_valid_file ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

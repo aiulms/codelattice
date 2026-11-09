@@ -1,0 +1,14 @@
+{
+  "fullToCodegraphFunctionsJsonRatio": 37.63401109057301,
+  "aiToCodegraphFunctionsJsonRatio": 6.899568699938386,
+  "fullToAiFunctionsJsonReduction": 0.8166666666666667,
+  "sampleRequestCount": 4,
+  "sampleUncachedInputTokens": 17522,
+  "sampleCacheReadTokens": 735360,
+  "sampleCacheReadInputFraction": 0.9767267646191568,
+  "fullParameterBytesShare": 0.7403732809430256,
+  "userReportedCodelatticeTokensPerRequest": 17504.579686545898,
+  "userReportedCodegraphTokensPerRequest": 520.3996669442132,
+  "monthlyTotalsRecomputed": false,
+  "exactModelTokenizerAvailable": false
+}

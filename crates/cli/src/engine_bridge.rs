@@ -44,7 +44,9 @@ fn graph_counts(
     let call_edge_count = edges
         .iter()
         .filter(|e| {
+            // 仓颉原始图以 kind=calls 序列化；类型引用 uses 仍不计入调用。
             e.get("type").and_then(|v| v.as_str()) == Some("CALLS")
+                || e.get("kind").and_then(|v| v.as_str()) == Some("calls")
                 || e.get("properties")
                     .and_then(|p| p.get("callKind"))
                     .is_some()
@@ -131,6 +133,7 @@ pub fn run_project_analysis_once(
         "python" | "py" => "python",
         "c" => "c",
         "cpp" | "c++" => "cpp",
+        "objc" | "objective-c" | "objectivec" => "objc",
         "shell" | "sh" | "bash" | "zsh" => "shell",
         "arkts" | "ets" => "arkts",
         "cangjie" | "cj" => "cangjie",
@@ -165,6 +168,10 @@ pub fn run_project_analysis_once(
         }
         "cpp" => {
             let (graph, nodes, edges, trace) = crate::run_cpp_analysis_with_trace(root)?;
+            (graph, nodes, edges, Some(trace))
+        }
+        "objc" => {
+            let (graph, nodes, edges, trace) = crate::run_objc_analysis_with_trace(root)?;
             (graph, nodes, edges, Some(trace))
         }
         "shell" => {
@@ -936,6 +943,14 @@ pub fn get_adapter_for_language(language: &str) -> Option<Box<dyn LanguageAdapte
             supports_calls: true,
             notes: "Project-level via run_cpp_analysis",
         })),
+        "objc" | "objective-c" | "objectivec" => Some(Box::new(ProjectOnceBridgeAdapter {
+            language: "objc",
+            file_prefix: "objc",
+            parser_version: "tree-sitter-objc",
+            extensions: &["m", "mm", "h"],
+            supports_calls: true,
+            notes: "Project-level via run_objc_analysis; Objective-C++ (.mm) unsupported",
+        })),
         "shell" | "sh" | "bash" | "zsh" => Some(Box::new(ProjectOnceBridgeAdapter {
             language: "shell",
             file_prefix: "shell",
@@ -1052,4 +1067,28 @@ pub fn run_engine_analysis(
         "static_analysis_only": true,
         "target_code_executed": false,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::graph_counts;
+    use serde_json::json;
+
+    #[test]
+    fn graph_counts_supports_adapter_call_formats_without_counting_uses() {
+        let nodes = vec![
+            json!({"label": "symbol"}),
+            json!({"kind": "symbol", "label": "target"}),
+            json!({"kind": "sourceFile"}),
+        ];
+        let edges = vec![
+            json!({"type": "CALLS"}),
+            json!({"kind": "calls"}),
+            json!({"properties": {"callKind": "direct"}}),
+            json!({"kind": "uses"}),
+            json!({"type": "USES"}),
+            json!({"type": "REFERENCES"}),
+        ];
+        assert_eq!(graph_counts(&nodes, &edges), (3, 6, 2, 3));
+    }
 }

@@ -1,6 +1,6 @@
 # CodeLattice Plans Index
 
-最后更新：2026-10-06（CALLS 第四刀拆分 + Ambiguous 消歧 A1 + 治理收敛）
+最后更新：2026-10-23（项目边界与查询输出正确性修复包 + 语义关系后续包 preflight）
 
 ## 用途
 
@@ -18,6 +18,34 @@
 - [GitNexus-RC GOVERNANCE](https://gitcode.com/aiulms/gitnexus-rc) (`docs/language-support/GOVERNANCE.md`)
 
 ## 当前状态总结
+
+**2026-10-23 Objective-C 接入（已完成，未提交）：**
+- ✅ [preflight](2026-10-23-objective-c-integration-preflight.md) /
+  [execution-card](2026-10-23-objective-c-integration-execution-card.md) —
+  新增 `crates/objc`（`gitnexus-objc`，grammar `=3.0.2`，ABI 14/13–15）、
+  `.m` + 项目相关 `.h` 符号/selector/声明-定义配对、ERROR+MISSING 双计数、
+  C 调用与 ObjC 消息（未解析保留 selector/receiver/reason 且不产边）、
+  `unresolvedCalls`、`.mm` unsupported、public-only unsupported；
+  CLI/MCP/workspace-model/增量/feature 开关全链路接入。未提交。
+- 收口记录见 [closure §9](2026-10-23-project-boundary-query-correctness-closure-review.md#9-objective-c-接入收口2026-10-23测试计数为最终一轮)。
+
+**2026-10-23 项目边界与查询输出正确性（已完成，未提交）：**
+- ✅ [preflight](2026-10-23-project-boundary-query-correctness-preflight.md) /
+  [execution-card](2026-10-23-project-boundary-query-correctness-execution-card.md) /
+  [closure](2026-10-23-project-boundary-query-correctness-closure-review.md) —
+  修复 Cangjie symbols/modules 投影、单项目/workspace 根语义、有效可见性链、
+  ignore-aware 扫描完整性、能力/结果契约和 CLI symbols 查询。审查反例追加
+  Slice G–L：执行完整性、成员/extend 可见性、import 可访问性、workspace
+  members/exclude 候选、CLI/MCP 查询一致性与 `.gitignore` 双范围说明。
+- 📝 [语义关系后续包 preflight](2026-10-23-semantic-relation-index-followup-preflight.md) —
+  字面量索引、kind 注册关系、Cangjie→C ABI→Python 跨语言关系；先冻结用例、
+  证据类型和 fixture，本包不实现。
+- ✅ Review4 追加收口（Slice T–W）：项目边界不再依赖 workspace 路由
+  （CLI symbols/MCP 全 mode/建议/异步恢复共用派生边界）；Rust 分析报告拆分为
+  discovered/read/parsed/extracted/analyzed/failed/skipped（readable 但未提取
+  不得计入 analyzed）；仓颉发现错误（read_dir/DirEntry）进入共享完整性契约；
+  增量投影改为替换/删除/失败记账（稳定 owner-qualified ID、mixed snapshot 声明、
+  不再用旧 complete 支撑当前否定）。见 [closure §8](2026-10-23-project-boundary-query-correctness-closure-review.md#8-review4-收口2026-10-23slice-tw)。
 
 **2026-10-06 CALLS 治理收敛（已完成，已推送）：**
 - ✅ calls.rs 第四刀：resolution 子系统迁入 `calls_resolve.rs`（1730→850 行），行为等价。

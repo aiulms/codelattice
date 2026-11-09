@@ -685,6 +685,7 @@ mod tests {
             },
             cautions: vec![],
             generated_from: serde_json::json!({}),
+            scan: crate::ScanCompleteness::default(),
         }
     }
 

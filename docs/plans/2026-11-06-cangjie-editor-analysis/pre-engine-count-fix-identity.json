@@ -1,0 +1,5 @@
+{
+  "file": "crates/cli/src/engine_bridge.rs",
+  "sha256": "defdd93db0e5243bd01f81c8bfd6a4c5b51880c50ff64f5210bc03bac9339b5d",
+  "note": "Existing concurrent modifications preserved before task increment."
+}

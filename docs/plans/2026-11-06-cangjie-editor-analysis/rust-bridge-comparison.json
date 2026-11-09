@@ -1,0 +1,32 @@
+[
+  {
+    "label": "installed-before-fix",
+    "exitCode": 0,
+    "stderr": "",
+    "stats": {
+      "nodeCount": 16,
+      "edgeCount": 25,
+      "symbolCount": 10,
+      "sourceFileCount": 2,
+      "packageCount": 3,
+      "diagnosticCount": 1,
+      "callEdgeCount": 5
+    },
+    "schemaVersion": "0.3.0"
+  },
+  {
+    "label": "current-source",
+    "exitCode": 0,
+    "stderr": "分析中... language=rust, root=/Users/jiangxuanyang/Desktop/codelattice/fixtures/rust/portable-smoke\n",
+    "stats": {
+      "nodeCount": 16,
+      "edgeCount": 25,
+      "symbolCount": 10,
+      "sourceFileCount": 2,
+      "packageCount": 3,
+      "diagnosticCount": 1,
+      "callEdgeCount": 5
+    },
+    "schemaVersion": "0.3.0"
+  }
+]

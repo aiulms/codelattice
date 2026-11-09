@@ -1,0 +1,800 @@
+{
+  "sym:src/immutable_base.cj:Function:pharosAttemptClone#3": [
+    {
+      "id": "sym:src/immutable_base.cj:Function:pharosAttemptClone#3",
+      "kind": "symbol",
+      "label": "pharosAttemptClone",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 94,
+        "kind": "Function",
+        "lineEnd": 94,
+        "lineStart": 92,
+        "name": "pharosAttemptClone",
+        "ownerName": null,
+        "sourcePath": "src/immutable_base.cj",
+        "startLine": 92,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/immutable_base.cj:Function:pharosAttemptClone#3",
+      "kind": "symbol",
+      "label": "pharosAttemptClone",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 107,
+        "kind": "Function",
+        "lineEnd": 107,
+        "lineStart": 102,
+        "name": "pharosAttemptClone",
+        "ownerName": null,
+        "sourcePath": "src/immutable_base.cj",
+        "startLine": 102,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/immutable_base.cj:Function:pharosCloneUnavailableReason#1": [
+    {
+      "id": "sym:src/immutable_base.cj:Function:pharosCloneUnavailableReason#1",
+      "kind": "symbol",
+      "label": "pharosCloneUnavailableReason",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 113,
+        "kind": "Function",
+        "lineEnd": 113,
+        "lineStart": 111,
+        "name": "pharosCloneUnavailableReason",
+        "ownerName": null,
+        "sourcePath": "src/immutable_base.cj",
+        "startLine": 111,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/immutable_base.cj:Function:pharosCloneUnavailableReason#1",
+      "kind": "symbol",
+      "label": "pharosCloneUnavailableReason",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 117,
+        "kind": "Function",
+        "lineEnd": 117,
+        "lineStart": 115,
+        "name": "pharosCloneUnavailableReason",
+        "ownerName": null,
+        "sourcePath": "src/immutable_base.cj",
+        "startLine": 115,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/immutable_base.cj:Function:pharosRunCopyFallback#7": [
+    {
+      "id": "sym:src/immutable_base.cj:Function:pharosRunCopyFallback#7",
+      "kind": "symbol",
+      "label": "pharosRunCopyFallback",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 632,
+        "kind": "Function",
+        "lineEnd": 632,
+        "lineStart": 543,
+        "name": "pharosRunCopyFallback",
+        "ownerName": null,
+        "sourcePath": "src/immutable_base.cj",
+        "startLine": 543,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/immutable_base.cj:Function:pharosRunCopyFallback#7",
+      "kind": "symbol",
+      "label": "pharosRunCopyFallback",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 721,
+        "kind": "Function",
+        "lineEnd": 721,
+        "lineStart": 637,
+        "name": "pharosRunCopyFallback",
+        "ownerName": null,
+        "sourcePath": "src/immutable_base.cj",
+        "startLine": 637,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/immutable_base.cj:Function:pharosSameFile#2": [
+    {
+      "id": "sym:src/immutable_base.cj:Function:pharosSameFile#2",
+      "kind": "symbol",
+      "label": "pharosSameFile",
+      "properties": {
+        "declaredVisibility": "public",
+        "declaredVisibilitySource": "explicit",
+        "endLine": 219,
+        "kind": "Function",
+        "lineEnd": 219,
+        "lineStart": 212,
+        "name": "pharosSameFile",
+        "ownerName": null,
+        "sourcePath": "src/immutable_base.cj",
+        "startLine": 212,
+        "symbolKind": "function",
+        "visibility": "public",
+        "visibilitySource": "explicit"
+      }
+    },
+    {
+      "id": "sym:src/immutable_base.cj:Function:pharosSameFile#2",
+      "kind": "symbol",
+      "label": "pharosSameFile",
+      "properties": {
+        "declaredVisibility": "public",
+        "declaredVisibilitySource": "explicit",
+        "endLine": 228,
+        "kind": "Function",
+        "lineEnd": 228,
+        "lineStart": 224,
+        "name": "pharosSameFile",
+        "ownerName": null,
+        "sourcePath": "src/immutable_base.cj",
+        "startLine": 224,
+        "symbolKind": "function",
+        "visibility": "public",
+        "visibilitySource": "explicit"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosAcquireHistoryGenerationLease#2": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosAcquireHistoryGenerationLease#2",
+      "kind": "symbol",
+      "label": "pharosAcquireHistoryGenerationLease",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1158,
+        "kind": "Function",
+        "lineEnd": 1158,
+        "lineStart": 1143,
+        "name": "pharosAcquireHistoryGenerationLease",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1143,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosAcquireHistoryGenerationLease#2",
+      "kind": "symbol",
+      "label": "pharosAcquireHistoryGenerationLease",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1163,
+        "kind": "Function",
+        "lineEnd": 1163,
+        "lineStart": 1161,
+        "name": "pharosAcquireHistoryGenerationLease",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1161,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosAcquireHistoryMetadataLock#1": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosAcquireHistoryMetadataLock#1",
+      "kind": "symbol",
+      "label": "pharosAcquireHistoryMetadataLock",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1084,
+        "kind": "Function",
+        "lineEnd": 1084,
+        "lineStart": 1058,
+        "name": "pharosAcquireHistoryMetadataLock",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1058,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosAcquireHistoryMetadataLock#1",
+      "kind": "symbol",
+      "label": "pharosAcquireHistoryMetadataLock",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1089,
+        "kind": "Function",
+        "lineEnd": 1089,
+        "lineStart": 1087,
+        "name": "pharosAcquireHistoryMetadataLock",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1087,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosCreateHistoryGenerationLease#3": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosCreateHistoryGenerationLease#3",
+      "kind": "symbol",
+      "label": "pharosCreateHistoryGenerationLease",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1135,
+        "kind": "Function",
+        "lineEnd": 1135,
+        "lineStart": 1101,
+        "name": "pharosCreateHistoryGenerationLease",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1101,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosCreateHistoryGenerationLease#3",
+      "kind": "symbol",
+      "label": "pharosCreateHistoryGenerationLease",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1140,
+        "kind": "Function",
+        "lineEnd": 1140,
+        "lineStart": 1138,
+        "name": "pharosCreateHistoryGenerationLease",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1138,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosHistoryHashFileObject#2": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistoryHashFileObject#2",
+      "kind": "symbol",
+      "label": "pharosHistoryHashFileObject",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1506,
+        "kind": "Function",
+        "lineEnd": 1506,
+        "lineStart": 1484,
+        "name": "pharosHistoryHashFileObject",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1484,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistoryHashFileObject#2",
+      "kind": "symbol",
+      "label": "pharosHistoryHashFileObject",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1513,
+        "kind": "Function",
+        "lineEnd": 1513,
+        "lineStart": 1509,
+        "name": "pharosHistoryHashFileObject",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1509,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosHistoryHashOpenFd#2": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistoryHashOpenFd#2",
+      "kind": "symbol",
+      "label": "pharosHistoryHashOpenFd",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1455,
+        "kind": "Function",
+        "lineEnd": 1455,
+        "lineStart": 1398,
+        "name": "pharosHistoryHashOpenFd",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1398,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistoryHashOpenFd#2",
+      "kind": "symbol",
+      "label": "pharosHistoryHashOpenFd",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1462,
+        "kind": "Function",
+        "lineEnd": 1462,
+        "lineStart": 1458,
+        "name": "pharosHistoryHashOpenFd",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1458,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosHistoryObjectIdentity#1": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistoryObjectIdentity#1",
+      "kind": "symbol",
+      "label": "pharosHistoryObjectIdentity",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1199,
+        "kind": "Function",
+        "lineEnd": 1199,
+        "lineStart": 1169,
+        "name": "pharosHistoryObjectIdentity",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1169,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistoryObjectIdentity#1",
+      "kind": "symbol",
+      "label": "pharosHistoryObjectIdentity",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1230,
+        "kind": "Function",
+        "lineEnd": 1230,
+        "lineStart": 1227,
+        "name": "pharosHistoryObjectIdentity",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1227,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosHistoryObjectIdentityAtPath#2": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistoryObjectIdentityAtPath#2",
+      "kind": "symbol",
+      "label": "pharosHistoryObjectIdentityAtPath",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1217,
+        "kind": "Function",
+        "lineEnd": 1217,
+        "lineStart": 1202,
+        "name": "pharosHistoryObjectIdentityAtPath",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1202,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistoryObjectIdentityAtPath#2",
+      "kind": "symbol",
+      "label": "pharosHistoryObjectIdentityAtPath",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1224,
+        "kind": "Function",
+        "lineEnd": 1224,
+        "lineStart": 1220,
+        "name": "pharosHistoryObjectIdentityAtPath",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1220,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosHistorySameLiveObject#2": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistorySameLiveObject#2",
+      "kind": "symbol",
+      "label": "pharosHistorySameLiveObject",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1317,
+        "kind": "Function",
+        "lineEnd": 1317,
+        "lineStart": 1252,
+        "name": "pharosHistorySameLiveObject",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1252,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistorySameLiveObject#2",
+      "kind": "symbol",
+      "label": "pharosHistorySameLiveObject",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1324,
+        "kind": "Function",
+        "lineEnd": 1324,
+        "lineStart": 1320,
+        "name": "pharosHistorySameLiveObject",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1320,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosHistorySameOpenObject#2": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistorySameOpenObject#2",
+      "kind": "symbol",
+      "label": "pharosHistorySameOpenObject",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1242,
+        "kind": "Function",
+        "lineEnd": 1242,
+        "lineStart": 1233,
+        "name": "pharosHistorySameOpenObject",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1233,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistorySameOpenObject#2",
+      "kind": "symbol",
+      "label": "pharosHistorySameOpenObject",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1249,
+        "kind": "Function",
+        "lineEnd": 1249,
+        "lineStart": 1245,
+        "name": "pharosHistorySameOpenObject",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1245,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosHistoryWitnessMatchesWriter#2": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistoryWitnessMatchesWriter#2",
+      "kind": "symbol",
+      "label": "pharosHistoryWitnessMatchesWriter",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1370,
+        "kind": "Function",
+        "lineEnd": 1370,
+        "lineStart": 1355,
+        "name": "pharosHistoryWitnessMatchesWriter",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1355,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistoryWitnessMatchesWriter#2",
+      "kind": "symbol",
+      "label": "pharosHistoryWitnessMatchesWriter",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1377,
+        "kind": "Function",
+        "lineEnd": 1377,
+        "lineStart": 1373,
+        "name": "pharosHistoryWitnessMatchesWriter",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1373,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosHistoryWitnessTargetFingerprint#3": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistoryWitnessTargetFingerprint#3",
+      "kind": "symbol",
+      "label": "pharosHistoryWitnessTargetFingerprint",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1564,
+        "kind": "Function",
+        "lineEnd": 1564,
+        "lineStart": 1518,
+        "name": "pharosHistoryWitnessTargetFingerprint",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1518,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosHistoryWitnessTargetFingerprint#3",
+      "kind": "symbol",
+      "label": "pharosHistoryWitnessTargetFingerprint",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 1574,
+        "kind": "Function",
+        "lineEnd": 1574,
+        "lineStart": 1567,
+        "name": "pharosHistoryWitnessTargetFingerprint",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 1567,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosNewSaveIdentity#0": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosNewSaveIdentity#0",
+      "kind": "symbol",
+      "label": "pharosNewSaveIdentity",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 967,
+        "kind": "Function",
+        "lineEnd": 967,
+        "lineStart": 955,
+        "name": "pharosNewSaveIdentity",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 955,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosNewSaveIdentity#0",
+      "kind": "symbol",
+      "label": "pharosNewSaveIdentity",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 972,
+        "kind": "Function",
+        "lineEnd": 972,
+        "lineStart": 970,
+        "name": "pharosNewSaveIdentity",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 970,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosProcessHistoryRetirementLocator#1": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosProcessHistoryRetirementLocator#1",
+      "kind": "symbol",
+      "label": "pharosProcessHistoryRetirementLocator",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 518,
+        "kind": "Function",
+        "lineEnd": 518,
+        "lineStart": 469,
+        "name": "pharosProcessHistoryRetirementLocator",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 469,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosProcessHistoryRetirementLocator#1",
+      "kind": "symbol",
+      "label": "pharosProcessHistoryRetirementLocator",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 524,
+        "kind": "Function",
+        "lineEnd": 524,
+        "lineStart": 521,
+        "name": "pharosProcessHistoryRetirementLocator",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 521,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosProcessHistoryRetirementQueue#0": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosProcessHistoryRetirementQueue#0",
+      "kind": "symbol",
+      "label": "pharosProcessHistoryRetirementQueue",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 558,
+        "kind": "Function",
+        "lineEnd": 558,
+        "lineStart": 527,
+        "name": "pharosProcessHistoryRetirementQueue",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 527,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosProcessHistoryRetirementQueue#0",
+      "kind": "symbol",
+      "label": "pharosProcessHistoryRetirementQueue",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 561,
+        "kind": "Function",
+        "lineEnd": 561,
+        "lineStart": 561,
+        "name": "pharosProcessHistoryRetirementQueue",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 561,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ],
+  "sym:src/retained_history_persistence.cj:Function:pharosRunHistoryRetirementCleanup#1": [
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosRunHistoryRetirementCleanup#1",
+      "kind": "symbol",
+      "label": "pharosRunHistoryRetirementCleanup",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 658,
+        "kind": "Function",
+        "lineEnd": 658,
+        "lineStart": 653,
+        "name": "pharosRunHistoryRetirementCleanup",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 653,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    },
+    {
+      "id": "sym:src/retained_history_persistence.cj:Function:pharosRunHistoryRetirementCleanup#1",
+      "kind": "symbol",
+      "label": "pharosRunHistoryRetirementCleanup",
+      "properties": {
+        "declaredVisibility": "internal",
+        "declaredVisibilitySource": "language-default",
+        "endLine": 841,
+        "kind": "Function",
+        "lineEnd": 841,
+        "lineStart": 838,
+        "name": "pharosRunHistoryRetirementCleanup",
+        "ownerName": null,
+        "sourcePath": "src/retained_history_persistence.cj",
+        "startLine": 838,
+        "symbolKind": "function",
+        "visibility": "internal",
+        "visibilitySource": "language-default"
+      }
+    }
+  ]
+}

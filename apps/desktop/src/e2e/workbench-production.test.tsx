@@ -336,7 +336,7 @@ describe("Workbench production behavior", () => {
     expect(start.textContent).toMatch(/main/);
     const tree = screen.getByTestId("tree");
     expect(tree.textContent).toMatch(/文件/);
-    expect(tree.textContent).toMatch(/文件夹/);
+    expect(tree.textContent).toMatch(/项目结构/);
     expect(tree.textContent).not.toMatch(/\bpackage\b/);
     expect(tree.querySelector(".tree-kind")?.textContent).not.toBe("symbol");
     expect(screen.queryByTestId("tree-node-package:Cargo.toml")).toBeNull();
@@ -420,7 +420,7 @@ describe("Workbench production behavior", () => {
     });
     render(<WorkbenchApp transport={transport} />);
     await screen.findByTestId("dashboard");
-    expect(screen.getByTestId("settings-toggle").textContent).toBe("设置");
+    expect(screen.getByTestId("settings-toggle").getAttribute("aria-label")).toBe("设置");
     fireEvent.click(screen.getByTestId("settings-toggle"));
     expect(await screen.findByTestId("explain-style-switch")).toBeTruthy();
     fireEvent.click(screen.getByTestId("explain-style-plain"));

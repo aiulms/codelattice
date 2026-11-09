@@ -1,0 +1,18 @@
+{
+  "binarySha256": "9327e231f949cfbfdd0e812f6cb4ed419f4c3db49dd3e4f1759dd397e107cf00",
+  "root": "/Users/jiangxuanyang/Desktop/编辑器核心/packages/document_core",
+  "summary": {
+    "callEdgeCount": 728,
+    "diagnosticCount": 0,
+    "edgeCount": 2310,
+    "nodeCount": 1357,
+    "packageCount": 1,
+    "sourceFileCount": 63,
+    "symbolCount": 1292
+  },
+  "complete": true,
+  "discoveredFileCount": 63,
+  "analyzedFileCount": 63,
+  "failedFiles": [],
+  "danglingEdgeCount": 0
+}

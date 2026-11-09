@@ -1,0 +1,166 @@
+{
+  "ambiguousChangedSymbols": [],
+  "analysisDurationMs": 5,
+  "cacheHit": false,
+  "cacheKey": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/typescript/consistency-review:typescript:false",
+  "cacheLayer": "none",
+  "freshness": "fresh_snapshot",
+  "generatedFrom": {
+    "coverageVerified": false,
+    "docScannerBased": true,
+    "graphBased": true,
+    "heuristic": true,
+    "runtimeVerified": false,
+    "testNameHeuristic": true
+  },
+  "language": "typescript",
+  "missingDocUpdateCandidates": [],
+  "missingTestCandidates": [],
+  "relatedTests": [
+    {
+      "confidence": "medium",
+      "path": "src/__tests__/stale-api.test.ts",
+      "relatedSymbols": [
+        "testOldClient"
+      ],
+      "score": 0.65
+    }
+  ],
+  "reviewChecklist": [],
+  "root": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/typescript/consistency-review",
+  "schedule": {
+    "decision": {
+      "action": "fresh",
+      "cacheIntent": "reusePreferred",
+      "previousFingerprint": null,
+      "reason": "no-previous-fingerprint"
+    },
+    "fingerprint": {
+      "fingerprint": "54ba7451ef57f5b7",
+      "latestModifiedMs": 1778916952125,
+      "totalBytes": 1491,
+      "trackedExtensions": [
+        "json",
+        "md",
+        "ts"
+      ],
+      "trackedFileCount": 10
+    },
+    "generatedAtMs": 1793937075361,
+    "incrementalPlan": {
+      "affectedPhases": [],
+      "available": false,
+      "dirtyFileCount": 0,
+      "dirtyFiles": [],
+      "omittedDirtyFileCount": 0,
+      "partialGraphEligible": false,
+      "planOnly": true,
+      "reason": "no-previous-file-snapshot",
+      "strategy": "fullAnalysis",
+      "summary": {
+        "added": 0,
+        "modified": 0,
+        "removed": 0
+      }
+    },
+    "phaseCount": 8,
+    "phases": [
+      {
+        "cacheable": true,
+        "inputKinds": [
+          "manifest",
+          "source-tree"
+        ],
+        "name": "discover",
+        "ordinal": 1
+      },
+      {
+        "cacheable": true,
+        "inputKinds": [
+          "source-metadata"
+        ],
+        "name": "fingerprint",
+        "ordinal": 2
+      },
+      {
+        "cacheable": true,
+        "inputKinds": [
+          "source"
+        ],
+        "name": "parse",
+        "ordinal": 3
+      },
+      {
+        "cacheable": true,
+        "inputKinds": [
+          "ast"
+        ],
+        "name": "symbols",
+        "ordinal": 4
+      },
+      {
+        "cacheable": true,
+        "inputKinds": [
+          "ast",
+          "manifest"
+        ],
+        "name": "imports",
+        "ordinal": 5
+      },
+      {
+        "cacheable": true,
+        "inputKinds": [
+          "ast",
+          "symbols"
+        ],
+        "name": "calls",
+        "ordinal": 6
+      },
+      {
+        "cacheable": false,
+        "inputKinds": [
+          "graph-facts"
+        ],
+        "name": "diagnostics",
+        "ordinal": 7
+      },
+      {
+        "cacheable": true,
+        "inputKinds": [
+          "nodes",
+          "edges",
+          "quality-metrics"
+        ],
+        "name": "graph",
+        "ordinal": 8
+      }
+    ],
+    "request": {
+      "cacheIntent": "reusePreferred",
+      "generatedAtMs": null,
+      "language": "typescript",
+      "previousFingerprint": null,
+      "root": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/typescript/consistency-review",
+      "scope": "graph",
+      "strict": false
+    },
+    "runtimeExecuted": false,
+    "scriptsExecuted": false
+  },
+  "staleDocCandidates": [],
+  "staleTestCandidates": [],
+  "summary": {
+    "ambiguousCount": 0,
+    "assessmentStatus": "assessed",
+    "changedSymbolCount": 1,
+    "consistencyRisk": "low",
+    "missingDocUpdateCandidateCount": 0,
+    "missingTestCandidateCount": 0,
+    "relatedTestCount": 1,
+    "staleDocCandidateCount": 0,
+    "staleTestCandidateCount": 0,
+    "unknownCount": 0
+  },
+  "unknownChangedSymbols": [],
+  "warnings": []
+}

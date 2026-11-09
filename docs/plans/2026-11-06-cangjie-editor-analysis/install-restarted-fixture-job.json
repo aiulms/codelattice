@@ -1,0 +1,423 @@
+{
+  "analysisSemantics": {
+    "coverageProof": false,
+    "explanation": "CodeLattice executed static analysis only. It did NOT run target project code.",
+    "runtimeProof": false,
+    "staticAnalysisExecuted": true,
+    "targetCodeExecuted": false,
+    "targetScriptsExecuted": false
+  },
+  "cacheStats": {
+    "analysisAvailableWithoutPersistentCache": true,
+    "cacheDir": "/Users/jiangxuanyang/.cache/codelattice",
+    "enabled": true,
+    "hits": 0,
+    "misses": 0,
+    "persistent": true,
+    "rebuilt": 0,
+    "stale": 0,
+    "totalArtifacts": 0
+  },
+  "compactResult": true,
+  "completedAtMs": 1793939174818,
+  "createdAtMs": 1793939174812,
+  "detailPageHint": "Call mode=job_detail with jobId=job_engine_00000001, page=0, pageSize=50; root is not required.",
+  "error": null,
+  "generatedFrom": {
+    "coverageVerified": false,
+    "runtimeVerified": false,
+    "staticAnalysis": true,
+    "targetCodeExecuted": false
+  },
+  "jobId": "job_engine_00000001",
+  "language": "cangjie",
+  "mode": "serial",
+  "nextActions": [
+    "Use mode=job_detail with this jobId and page/pageSize to fetch paged details; root is not required."
+  ],
+  "omitted": [
+    {
+      "field": "verboseEvidence",
+      "reason": "compact facade response keeps the decision surface and omits bulky raw evidence"
+    }
+  ],
+  "progress": {
+    "cacheHits": 0,
+    "cacheMisses": 0,
+    "completedUnits": 1,
+    "elapsedMs": 6,
+    "engineElapsedMs": 6,
+    "executorMode": "project-once",
+    "failedUnits": 0,
+    "stage": "facade_cache_ready",
+    "totalUnits": 1,
+    "wallClockMs": 6
+  },
+  "requestContext": {
+    "cacheKeyScope": {
+      "language": "cangjie",
+      "root": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression"
+    },
+    "canonicalEffectiveRoot": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+    "compact": true,
+    "effectiveLanguage": "cangjie",
+    "effectiveRoot": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+    "mode": "job_status",
+    "originalRoot": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+    "requestedLanguage": "auto",
+    "rootRouter": {
+      "confidence": "n/a",
+      "mode": "job_status",
+      "originalRoot": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+      "reason": "job control-plane response uses the submitted job root/language",
+      "routed": false,
+      "schemaVersion": "codelattice.rootRouter.v1",
+      "selectedLanguage": "cangjie",
+      "selectedRoot": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+      "tool": "codelattice_project"
+    },
+    "schemaVersion": "codelattice.facadeRequest.v1",
+    "tool": "codelattice_project"
+  },
+  "reusedExistingJob": false,
+  "root": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+  "runtimeCapabilities": {
+    "cliFallbackUsed": false,
+    "inProcessAnalysis": true,
+    "language": "cangjie",
+    "schemaVersion": "codelattice.languageRuntimeCapabilities.v1",
+    "staticOnly": true,
+    "supportsCallEdges": true,
+    "supportsDeltaOverlay": false,
+    "supportsPersistentCache": true,
+    "traceAvailable": true,
+    "traceGranularity": "stage"
+  },
+  "schemaVersion": "codelattice.mcpJob.v1",
+  "status": "succeeded",
+  "summary": {
+    "aiDigest": {
+      "callEdgeCount": 2,
+      "edgeCount": 16,
+      "facadeCacheReady": true,
+      "facadeSymbolCount": 8,
+      "generatedFrom": "facade-graph-view",
+      "language": "cangjie",
+      "nodeCount": 12,
+      "root": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+      "sourceFileCount": 2,
+      "symbolCount": 8,
+      "symbolKinds": {
+        "class": 1,
+        "function": 5,
+        "init": 1,
+        "method": 1
+      },
+      "timing": {
+        "analysisMs": 0,
+        "docScanMs": 0,
+        "graphBuildMs": 0,
+        "metadataMs": 0,
+        "totalWarmMs": 0
+      },
+      "topFiles": [
+        {
+          "file": "src/main.cj",
+          "symbolCount": 8
+        }
+      ],
+      "topSymbolsPreview": [
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Class:Value",
+          "kind": "class",
+          "line": 3,
+          "name": "Value"
+        },
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Init:Value.init#0",
+          "kind": "init",
+          "line": 4,
+          "name": "Value.init"
+        },
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Function:Value.method#0",
+          "kind": "method",
+          "line": 5,
+          "name": "Value.method"
+        },
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Function:target#0",
+          "kind": "function",
+          "line": 8,
+          "name": "target"
+        },
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Function:caller#0",
+          "kind": "function",
+          "line": 9,
+          "name": "caller"
+        },
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Function:typed#1",
+          "kind": "function",
+          "line": 10,
+          "name": "typed"
+        },
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Function:make#0",
+          "kind": "function",
+          "line": 11,
+          "name": "make"
+        },
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Function:methodOnly#1",
+          "kind": "function",
+          "line": 12,
+          "name": "methodOnly"
+        }
+      ],
+      "usedCliFallback": false,
+      "warmDurationMs": 0
+    },
+    "analysisTrace": {
+      "callEdgeCount": 2,
+      "edgeCount": 16,
+      "generatedFrom": {
+        "diagnosticsExecuted": false,
+        "projectOnceAnalyzer": true,
+        "runtimeVerified": false,
+        "scriptsExecuted": false,
+        "staticAnalysis": true,
+        "targetCodeExecuted": false
+      },
+      "granularity": "stage",
+      "language": "cangjie",
+      "nodeCount": 12,
+      "notes": [
+        "Stage trace measures the static-only project-once Cangjie analyzer used by MCP jobs.",
+        "The MCP job path reads each Cangjie source once, parses it once, and skips optional SDK diagnostics."
+      ],
+      "root": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+      "schemaVersion": "codelattice.languageAnalysisTrace.v1",
+      "sourceFileCount": 2,
+      "stages": {
+        "diagnosticsExecuted": false,
+        "fileParseMs": 3,
+        "graphBuildMs": 1,
+        "importBindingMs": 1,
+        "importExtractionMs": 1,
+        "parseErrorCount": 0,
+        "parsePassesPerFile": 1,
+        "parsedFileCount": 2,
+        "projectModelMs": 1,
+        "readErrorCount": 0,
+        "referenceErrorCount": 0,
+        "referenceExtractionMs": 1,
+        "serializationMs": 1,
+        "sourceReadPasses": 1,
+        "symbolErrorCount": 0
+      },
+      "symbolCount": 8,
+      "totalMs": 3
+    },
+    "completed": 1,
+    "duration_ms": 4,
+    "engine": "1.3",
+    "engineDigest": {
+      "callEdgeCount": 2,
+      "edgeCount": 16,
+      "executorMode": "project-once",
+      "failedUnits": 0,
+      "nodeCount": 12,
+      "sourceFileCount": 2,
+      "symbolCount": 8
+    },
+    "executor_mode": "project-once",
+    "facadeCacheReady": true,
+    "facadeCacheWarmStatus": "ready",
+    "facadeDigest": {
+      "callEdgeCount": 2,
+      "edgeCount": 16,
+      "facadeCacheReady": true,
+      "facadeSymbolCount": 8,
+      "generatedFrom": "facade-graph-view",
+      "language": "cangjie",
+      "nodeCount": 12,
+      "root": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+      "sourceFileCount": 2,
+      "symbolCount": 8,
+      "symbolKinds": {
+        "class": 1,
+        "function": 5,
+        "init": 1,
+        "method": 1
+      },
+      "timing": {
+        "analysisMs": 0,
+        "docScanMs": 0,
+        "graphBuildMs": 0,
+        "metadataMs": 0,
+        "totalWarmMs": 0
+      },
+      "topFiles": [
+        {
+          "file": "src/main.cj",
+          "symbolCount": 8
+        }
+      ],
+      "topSymbolsPreview": [
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Class:Value",
+          "kind": "class",
+          "line": 3,
+          "name": "Value"
+        },
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Init:Value.init#0",
+          "kind": "init",
+          "line": 4,
+          "name": "Value.init"
+        },
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Function:Value.method#0",
+          "kind": "method",
+          "line": 5,
+          "name": "Value.method"
+        },
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Function:target#0",
+          "kind": "function",
+          "line": 8,
+          "name": "target"
+        },
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Function:caller#0",
+          "kind": "function",
+          "line": 9,
+          "name": "caller"
+        },
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Function:typed#1",
+          "kind": "function",
+          "line": 10,
+          "name": "typed"
+        },
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Function:make#0",
+          "kind": "function",
+          "line": 11,
+          "name": "make"
+        },
+        {
+          "file": "src/main.cj",
+          "id": "sym:src/main.cj:Function:methodOnly#1",
+          "kind": "function",
+          "line": 12,
+          "name": "methodOnly"
+        }
+      ],
+      "usedCliFallback": false,
+      "warmDurationMs": 0
+    },
+    "facadeWarmDurationMs": 0,
+    "failed": 0,
+    "file_count": 2,
+    "language": "cangjie",
+    "mode": "serial",
+    "root": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+    "runtimeCapabilities": {
+      "cliFallbackUsed": false,
+      "inProcessAnalysis": true,
+      "language": "cangjie",
+      "schemaVersion": "codelattice.languageRuntimeCapabilities.v1",
+      "staticOnly": true,
+      "supportsCallEdges": true,
+      "supportsDeltaOverlay": false,
+      "supportsPersistentCache": true,
+      "traceAvailable": true,
+      "traceGranularity": "stage"
+    },
+    "stage_times": {
+      "project": 4
+    },
+    "static_analysis_only": true,
+    "target_code_executed": false,
+    "total_tasks": 1,
+    "wallClockMs": 6,
+    "warmTrace": {
+      "analysisTrace": {
+        "callEdgeCount": 2,
+        "edgeCount": 16,
+        "generatedFrom": {
+          "diagnosticsExecuted": false,
+          "projectOnceAnalyzer": true,
+          "runtimeVerified": false,
+          "scriptsExecuted": false,
+          "staticAnalysis": true,
+          "targetCodeExecuted": false
+        },
+        "granularity": "stage",
+        "language": "cangjie",
+        "nodeCount": 12,
+        "notes": [
+          "Stage trace measures the static-only project-once Cangjie analyzer used by MCP jobs.",
+          "The MCP job path reads each Cangjie source once, parses it once, and skips optional SDK diagnostics."
+        ],
+        "root": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+        "schemaVersion": "codelattice.languageAnalysisTrace.v1",
+        "sourceFileCount": 2,
+        "stages": {
+          "diagnosticsExecuted": false,
+          "fileParseMs": 3,
+          "graphBuildMs": 1,
+          "importBindingMs": 1,
+          "importExtractionMs": 1,
+          "parseErrorCount": 0,
+          "parsePassesPerFile": 1,
+          "parsedFileCount": 2,
+          "projectModelMs": 1,
+          "readErrorCount": 0,
+          "referenceErrorCount": 0,
+          "referenceExtractionMs": 1,
+          "serializationMs": 1,
+          "sourceReadPasses": 1,
+          "symbolErrorCount": 0
+        },
+        "symbolCount": 8,
+        "totalMs": 3
+      },
+      "analyzeValueBuildMs": null,
+      "cacheInsertMs": 0,
+      "docScannerMs": 0,
+      "graphViewBuildMs": 0,
+      "language": "cangjie",
+      "languageAnalysisMs": 0,
+      "rustAnalysisMs": null,
+      "schedulerMetadataMs": 0,
+      "usedCliFallback": false,
+      "usedInProcessRustAnalysis": false,
+      "warmTotalWallMs": 0
+    }
+  },
+  "tokenBudget": {
+    "estimated": true,
+    "max": 16384,
+    "policy": "compact facade responses should stay below the 16KB AI decision budget",
+    "used": 8885
+  }
+}

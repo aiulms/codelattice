@@ -1,0 +1,12 @@
+[
+  {
+    "command": "cargo fmt --check",
+    "exitCode": 0,
+    "output": ""
+  },
+  {
+    "command": "git diff --check",
+    "exitCode": 0,
+    "output": ""
+  }
+]

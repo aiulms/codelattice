@@ -1,0 +1,21 @@
+{
+  "selection": "Matching public tool names in recorded request headers from editor/TTS workspaces. Dates kept; not a fresh 30-day audit.",
+  "mcpGroups": [
+    {
+      "server": "codelattice",
+      "headerTime": 1793689102883,
+      "registeredInActualRequestHeader": 50,
+      "toolsJsonUtf8Bytes": 60430,
+      "descriptionChars": 10850,
+      "parametersUtf8Bytes": 45222
+    },
+    {
+      "server": "codegraph",
+      "headerTime": 1793689102883,
+      "registeredInActualRequestHeader": 1,
+      "toolsJsonUtf8Bytes": 1622,
+      "descriptionChars": 582,
+      "parametersUtf8Bytes": 957
+    }
+  ]
+}

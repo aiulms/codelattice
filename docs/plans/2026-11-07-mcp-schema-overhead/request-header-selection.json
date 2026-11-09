@@ -1,0 +1,138 @@
+[
+  {
+    "sessionCreated": 1792750353031,
+    "headerCount": 1,
+    "headers": [
+      {
+        "time": 1792750361475,
+        "toolCount": 352,
+        "mcpCounts": {
+          "codelattice": 0,
+          "codegraph": 0,
+          "rea": 187,
+          "mt5": 87
+        }
+      }
+    ]
+  },
+  {
+    "sessionCreated": 1792750587546,
+    "headerCount": 2,
+    "headers": [
+      {
+        "time": 1792750587623,
+        "toolCount": 352,
+        "mcpCounts": {
+          "codelattice": 0,
+          "codegraph": 0,
+          "rea": 187,
+          "mt5": 87
+        }
+      },
+      {
+        "time": 1792751720776,
+        "toolCount": 352,
+        "mcpCounts": {
+          "codelattice": 0,
+          "codegraph": 0,
+          "rea": 187,
+          "mt5": 87
+        }
+      }
+    ]
+  },
+  {
+    "sessionCreated": 1792750587810,
+    "headerCount": 1,
+    "headers": [
+      {
+        "time": 1792750587853,
+        "toolCount": 352,
+        "mcpCounts": {
+          "codelattice": 0,
+          "codegraph": 0,
+          "rea": 187,
+          "mt5": 87
+        }
+      }
+    ]
+  },
+  {
+    "sessionCreated": 1792750587683,
+    "headerCount": 1,
+    "headers": [
+      {
+        "time": 1792750587724,
+        "toolCount": 352,
+        "mcpCounts": {
+          "codelattice": 0,
+          "codegraph": 0,
+          "rea": 187,
+          "mt5": 87
+        }
+      }
+    ]
+  },
+  {
+    "sessionCreated": 1789713196006,
+    "headerCount": 4,
+    "headers": [
+      {
+        "time": 1789713212879,
+        "toolCount": 81,
+        "mcpCounts": {
+          "codelattice": 50,
+          "codegraph": 0,
+          "rea": 6,
+          "mt5": 0
+        }
+      },
+      {
+        "time": 1789713511319,
+        "toolCount": 80,
+        "mcpCounts": {
+          "codelattice": 50,
+          "codegraph": 0,
+          "rea": 6,
+          "mt5": 0
+        }
+      },
+      {
+        "time": 1789713810964,
+        "toolCount": 80,
+        "mcpCounts": {
+          "codelattice": 50,
+          "codegraph": 0,
+          "rea": 6,
+          "mt5": 0
+        }
+      },
+      {
+        "time": 1789722859976,
+        "toolCount": 86,
+        "mcpCounts": {
+          "codelattice": 50,
+          "codegraph": 0,
+          "rea": 7,
+          "mt5": 0
+        }
+      }
+    ]
+  },
+  {
+    "sessionCreated": 1787740506210,
+    "headerCount": 1,
+    "headers": [
+      {
+        "time": 1787747513841,
+        "toolCount": 78,
+        "mcpCounts": {
+          "codelattice": 50,
+          "codegraph": 0,
+          "rea": 6,
+          "mt5": 0
+        }
+      }
+    ]
+  }
+]

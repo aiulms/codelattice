@@ -135,7 +135,7 @@ fn create_workspace_root_router_fixture() -> tempfile::TempDir {
 
     std::fs::write(
         root.join("pyproject.toml"),
-        "[project]\nname = \"mixed-root\"\n",
+        "[project]\nname = \"mixed-root\"\n\n[tool.uv.workspace]\nmembers = [\"backend\"]\n",
     )
     .unwrap();
     std::fs::write(
@@ -159,13 +159,35 @@ fn create_workspace_root_router_fixture() -> tempfile::TempDir {
     dir
 }
 
+fn create_ambiguous_workspace_fixture() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("ambiguous workspace fixture");
+    let root = dir.path();
+
+    for name in ["backend", "backend-legacy-copy"] {
+        let src = root.join(name).join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            root.join(name).join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("lib.rs"),
+            "pub fn shared_target() {}\npub fn only_in_this_project() {}\n",
+        )
+        .unwrap();
+    }
+
+    dir
+}
+
 fn create_large_workspace_root_router_fixture() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("large workspace root router fixture");
     let root = dir.path();
 
     std::fs::write(
         root.join("pyproject.toml"),
-        "[project]\nname = \"mixed-root\"\n",
+        "[project]\nname = \"mixed-root\"\n\n[tool.uv.workspace]\nmembers = [\"backend\", \"frontend\"]\n",
     )
     .unwrap();
     std::fs::write(
@@ -594,7 +616,9 @@ impl McpSession {
             .env("CODELATTICE_CACHE", "off")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            // McpSession 不读取 stderr；若用 pipe，长任务日志会填满缓冲并
+            // 阻塞 server，形成测试侧死锁。
+            .stderr(Stdio::null());
         let mut child = cmd.spawn().expect("Failed to start MCP server");
 
         let stdin = child.stdin.take().expect("Failed to get stdin");
@@ -615,7 +639,9 @@ impl McpSession {
             .env("CODELATTICE_CACHE", "off")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            // McpSession 不读取 stderr；若用 pipe，长任务日志会填满缓冲并
+            // 阻塞 server，形成测试侧死锁。
+            .stderr(Stdio::null());
         let mut child = cmd.spawn().expect("Failed to start MCP server");
 
         let stdin = child.stdin.take().expect("Failed to get stdin");
@@ -638,7 +664,9 @@ impl McpSession {
             .env("CODELATTICE_MCP_TEST_JOB_DELAY_MS", "500")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            // McpSession 不读取 stderr；若用 pipe，长任务日志会填满缓冲并
+            // 阻塞 server，形成测试侧死锁。
+            .stderr(Stdio::null());
         let mut child = cmd.spawn().expect("Failed to start MCP server");
 
         let stdin = child.stdin.take().expect("Failed to get stdin");
@@ -657,7 +685,9 @@ impl McpSession {
         cmd.arg("mcp")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            // McpSession 不读取 stderr；若用 pipe，长任务日志会填满缓冲并
+            // 阻塞 server，形成测试侧死锁。
+            .stderr(Stdio::null());
         if let Some(dir) = cache_dir {
             cmd.env("CODELATTICE_CACHE_DIR", dir);
         }
@@ -15457,6 +15487,104 @@ fn mcp_external_api_surface_auto_language() {
     );
 }
 
+#[cfg(feature = "tree-sitter-cangjie")]
+#[test]
+fn mcp_external_api_surface_cangjie_keeps_complete_public_declarations() {
+    let mut session = McpSession::start();
+    session.initialize();
+    session.send_notification_initialized();
+
+    let root = workspace_root()
+        .join("fixtures")
+        .join("cangjie")
+        .join("portable-smoke");
+    session.send(&serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 31009,
+        "method": "tools/call",
+        "params": {
+            "name": "codelattice_external_api_surface",
+            "arguments": {
+                "root": root.to_str().unwrap(),
+                "language": "cangjie",
+                "compact": false
+            }
+        }
+    }));
+
+    let resp = session.recv();
+    let data = extract_tool_data(&resp);
+    let empty = Vec::new();
+    let declarations = data["publicDeclarations"].as_array().unwrap_or(&empty);
+
+    // 完整公开声明清单不受 0.35 评分阈值影响：portable-smoke 有 18 条
+    // 有效 public 声明（App/helper/main 为 internal，不在清单内）。
+    assert_eq!(
+        declarations.len(),
+        18,
+        "complete public declaration list must not be threshold-filtered: {declarations:?}"
+    );
+    assert!(declarations.iter().all(|d| {
+        d["visibility"].as_str() == Some("public")
+            && d["file"].as_str().is_some_and(|f| !f.is_empty())
+    }));
+    let names: std::collections::HashSet<&str> = declarations
+        .iter()
+        .filter_map(|d| d["name"].as_str())
+        .collect();
+    for expected in [
+        "add",
+        "multiply",
+        "Calculator",
+        "Calculator.init",
+        "Calculator.compute",
+        "Calculator.scale",
+        "Status",
+        "Measurable",
+        "Measurable.measure",
+        "UserId",
+        "Point",
+        "Point.init",
+        "Point.distance",
+        "Size",
+        "Size.init",
+        "MultiInitClass",
+        "MultiInitClass.init",
+    ] {
+        assert!(
+            names.contains(expected),
+            "missing public declaration {expected}"
+        );
+    }
+    for hidden in ["App", "helper", "main"] {
+        assert!(
+            !names.contains(hidden),
+            "{hidden} must not be listed as public"
+        );
+    }
+
+    let surface = data["externalSurfaceSymbols"].as_array().unwrap_or(&empty);
+    let surface_names: std::collections::HashSet<&str> =
+        surface.iter().filter_map(|s| s["name"].as_str()).collect();
+    for name in &names {
+        assert!(
+            surface_names.contains(name),
+            "confirmed public declaration {name} was dropped by candidate scoring"
+        );
+    }
+
+    assert_eq!(data["resultContract"]["capability"]["status"], "supported");
+    assert_eq!(data["resultContract"]["match"]["status"], "matches");
+    assert_eq!(
+        data["summary"]["confirmedPublicDeclarationCount"].as_u64(),
+        Some(18)
+    );
+    assert_eq!(
+        data["generatedFrom"]["publicDeclarationsGraphDerived"].as_bool(),
+        Some(true)
+    );
+}
+
 #[cfg(feature = "tree-sitter-typescript")]
 #[test]
 fn mcp_external_api_surface_no_proof_language() {
@@ -21072,6 +21200,58 @@ fn mcp_symbol_workspace_root_auto_routes_to_matching_project() {
 }
 
 #[test]
+fn mcp_symbol_workspace_root_same_name_tie_asks_for_explicit_project() {
+    let workspace = create_ambiguous_workspace_fixture();
+    let root = workspace.path();
+    let mut session = McpSession::start();
+    session.initialize();
+    session.send_notification_initialized();
+
+    let data = call_tool_json(
+        &mut session,
+        92197,
+        "codelattice_symbol",
+        serde_json::json!({
+            "mode": "search",
+            "root": root.to_str().unwrap(),
+            "language": "auto",
+            "query": "shared_target",
+            "compact": true
+        }),
+    );
+
+    assert_eq!(
+        data["status"].as_str(),
+        Some("needs_project_selection"),
+        "equal-evidence same-name matches must not silently pick a project: {data:?}"
+    );
+    assert_eq!(data["rootRouter"]["routed"].as_bool(), Some(false));
+    assert_eq!(
+        data["ambiguity"]["detected"].as_bool(),
+        Some(true),
+        "ambiguity must be explicit: {data:?}"
+    );
+    assert!(
+        data["ambiguity"]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("multiple projects")),
+        "ambiguity reason should explain the tie: {data:?}"
+    );
+    let empty_candidates = Vec::new();
+    let candidates = data["ambiguity"]["candidates"]
+        .as_array()
+        .unwrap_or(&empty_candidates);
+    assert!(
+        candidates.len() >= 2,
+        "both tied projects should be listed: {data:?}"
+    );
+    assert!(
+        data.get("selectedRoot").is_none() || data["selectedRoot"].is_null(),
+        "no project may be preselected on ambiguity: {data:?}"
+    );
+}
+
+#[test]
 fn mcp_symbol_workspace_root_large_project_routes_by_lightweight_source_scan() {
     let workspace = create_large_workspace_root_router_fixture();
     let root = workspace.path();
@@ -22176,8 +22356,8 @@ fn mcp_workflow_ask_workspace_root_inspect_uses_workspace_digest_not_python_root
     assert_ne!(data["effectiveLanguage"].as_str(), Some("python"));
     assert_eq!(
         data["projectDigest"]["recommendedProjectCount"].as_u64(),
-        Some(2),
-        "workspace digest should include backend/frontend project choices: {data:?}"
+        Some(3),
+        "workspace digest should include backend/frontend plus the real root [project] package: {data:?}"
     );
     assert!(
         data["recommendedNextCalls"]
@@ -24909,4 +25089,498 @@ fn mcp_project_snapshot_mode_returns_webui_snapshot_v1() {
     );
     assert_eq!(auto["result"]["schemaVersion"], "webui.snapshot.v1");
     assert_eq!(auto["result"]["language"], "rust");
+}
+
+// ============================================================
+// 2026-10-23 审查反例：查询/完整性/workspace 候选
+// ============================================================
+
+fn review_rust_query_project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname=\"query\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("src/lib.rs"),
+        "pub fn foo() {}\npub trait Drawable { fn draw(&self); }\n",
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn mcp_symbol_search_and_cli_share_query_and_kind_contract() {
+    let dir = review_rust_query_project();
+    let root = dir.path().to_string_lossy().to_string();
+    let mut session = McpSession::start();
+    session.initialize();
+    session.send_notification_initialized();
+
+    let call = call_tool_json(
+        &mut session,
+        4101,
+        "codelattice_symbol_search",
+        serde_json::json!({"root": root, "language": "rust", "query": "foo()"}),
+    );
+    assert_eq!(call["matchCount"], 1, "foo() must match like foo: {call}");
+    let mcp_id = call["matches"][0]["id"].as_str().unwrap().to_string();
+
+    let cli = Command::new(env!("CARGO_BIN_EXE_codelattice"))
+        .args([
+            "symbols",
+            "--root",
+            &root,
+            "--language",
+            "rust",
+            "--query",
+            "foo()",
+        ])
+        .output()
+        .expect("run CLI symbols");
+    assert!(cli.status.success());
+    let cli_json: serde_json::Value = serde_json::from_slice(&cli.stdout).expect("CLI JSON");
+    assert_eq!(cli_json["counts"]["afterFilters"], 1);
+    assert_eq!(cli_json["symbols"][0]["id"], mcp_id.as_str());
+
+    let trait_call = call_tool_json(
+        &mut session,
+        4102,
+        "codelattice_symbol_search",
+        serde_json::json!({"root": root, "language": "rust", "query": "Drawable"}),
+    );
+    assert_eq!(trait_call["matchCount"], 1);
+    assert_eq!(trait_call["matches"][0]["kind"], "interface");
+
+    let by_id = call_tool_json(
+        &mut session,
+        4103,
+        "codelattice_symbol_search",
+        serde_json::json!({"root": root, "language": "rust", "query": "symbol:query::crate::foo"}),
+    );
+    assert_eq!(by_id["matchCount"], 1);
+    assert_eq!(by_id["matches"][0]["id"], "symbol:query::crate::foo");
+}
+
+#[test]
+#[cfg(feature = "tree-sitter-cangjie")]
+fn mcp_invalid_utf8_reports_partial_analysis_not_complete_absence() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("cjpm.toml"),
+        "[package]\nname=\"basic\"\nversion=\"0.1.0\"\nsrc-dir=\"src\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("src/main.cj"),
+        "package demo\npublic func present(): Int64 { 1 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("src/broken.cj"),
+        b"public func Lost() {}\n\xff\xfe\n",
+    )
+    .unwrap();
+    let root = dir.path().to_string_lossy().to_string();
+    let mut session = McpSession::start();
+    session.initialize();
+    session.send_notification_initialized();
+
+    let call = call_tool_json(
+        &mut session,
+        4111,
+        "codelattice_symbol_search",
+        serde_json::json!({"root": root, "language": "cangjie", "query": "Lost"}),
+    );
+    assert_eq!(call["matchCount"], 0);
+    let contract = &call["resultContract"];
+    assert_eq!(
+        contract["completeness"]["analysisComplete"], false,
+        "{call}"
+    );
+    assert_eq!(
+        contract["match"]["status"], "no_matches_incomplete_analysis",
+        "{call}"
+    );
+    assert!(
+        contract["completeness"]["failedFiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|failure| failure["file"] == "src/broken.cj" && failure["stage"] == "read"),
+        "{call}"
+    );
+}
+
+#[test]
+fn mcp_workspace_candidates_use_members_exclude_and_root_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname=\"root-package\"\nversion=\"0.1.0\"\nedition=\"2021\"\n[workspace]\nmembers=[\"member\"]\nexclude=[\"artifacts\"]\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn rootEntry() {}\n").unwrap();
+    for (name, body) in [
+        ("member", "pub fn memberEntry() {}\n"),
+        (
+            "artifacts",
+            "pub fn rootEntry() {}\npub fn ghostOnly() {}\n",
+        ),
+    ] {
+        std::fs::create_dir_all(root.join(name).join("src")).unwrap();
+        std::fs::write(
+            root.join(name).join("Cargo.toml"),
+            format!("[package]\nname=\"{name}\"\nversion=\"0.1.0\"\nedition=\"2021\"\n"),
+        )
+        .unwrap();
+        std::fs::write(root.join(name).join("src/lib.rs"), body).unwrap();
+    }
+    let root_string = root.to_string_lossy().to_string();
+    let mut session = McpSession::start();
+    session.initialize();
+    session.send_notification_initialized();
+
+    let excluded = call_tool_json(
+        &mut session,
+        4121,
+        "codelattice_symbol",
+        serde_json::json!({"mode": "search", "root": root_string, "query": "ghostOnly"}),
+    );
+    let candidates = excluded["rootRouter"]["candidates"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let paths: Vec<&str> = candidates
+        .iter()
+        .filter_map(|candidate| {
+            candidate["project"]["relativePath"]
+                .as_str()
+                .or_else(|| candidate["relativePath"].as_str())
+        })
+        .collect();
+    assert_eq!(excluded["status"], "needs_project_selection", "{excluded}");
+    assert!(
+        paths.contains(&"."),
+        "root package must stay a candidate: {paths:?}"
+    );
+    assert!(paths.contains(&"member"), "{paths:?}");
+    assert!(
+        !paths.contains(&"artifacts"),
+        "excluded project must not be a candidate: {paths:?}"
+    );
+
+    let root_package = call_tool_json(
+        &mut session,
+        4122,
+        "codelattice_symbol",
+        serde_json::json!({"mode": "search", "root": root_string, "query": "rootEntry"}),
+    );
+    assert_eq!(root_package["result"]["matchCount"], 1, "{root_package}");
+    let matches = root_package["result"]["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 1, "{root_package}");
+    assert_eq!(matches[0]["name"], "rootEntry");
+    assert_eq!(
+        matches[0]["file"], "src/lib.rs",
+        "excluded project same-name symbol leaked: {root_package}"
+    );
+    let boundary = &root_package["result"]["resultContract"]["scopeSelection"];
+    assert_eq!(
+        boundary["kind"], "project-source-boundary",
+        "{root_package}"
+    );
+    let excluded_prefixes = boundary["excludedSourcePrefixes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|prefix| prefix.as_str())
+        .collect::<Vec<_>>();
+    assert!(excluded_prefixes.contains(&"artifacts"), "{boundary}");
+    assert!(excluded_prefixes.contains(&"member"), "{boundary}");
+    let identity = &root_package["rootRouter"]["selectedProjectIdentity"];
+    assert_eq!(identity["relativePath"], ".", "{identity}");
+    assert_eq!(identity["manifestFile"], "Cargo.toml", "{identity}");
+    assert_eq!(
+        root_package["rootRouter"]["sourceBoundary"]["excludedSourcePrefixes"],
+        boundary["excludedSourcePrefixes"],
+        "router and result boundary must agree: {root_package}"
+    );
+}
+
+#[test]
+fn mcp_symbol_all_modes_respect_selected_project_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    // 目录名参与 workspace 路由文本匹配；用 rootpkg 让拼写错误查询
+    // （无符号命中）仍能凭项目名 token 路由到根 package。
+    let root = dir.path().join("rootpkg");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname=\"root-package\"\nversion=\"0.1.0\"\nedition=\"2021\"\n[workspace]\nmembers=[\"member\"]\nexclude=[\"artifacts\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn rootEntry() { rootHelper(); }\nfn rootHelper() {}\n",
+    )
+    .unwrap();
+    for (name, body) in [
+        ("member", "pub fn childEntry() {}\n"),
+        (
+            "artifacts",
+            "pub fn rootEntry() {}\npub fn ghostOnly() {}\npub fn artifactHelper() {}\n",
+        ),
+    ] {
+        std::fs::create_dir_all(root.join(name).join("src")).unwrap();
+        std::fs::write(
+            root.join(name).join("Cargo.toml"),
+            format!("[package]\nname=\"{name}\"\nversion=\"0.1.0\"\nedition=\"2021\"\n"),
+        )
+        .unwrap();
+        std::fs::write(root.join(name).join("src/lib.rs"), body).unwrap();
+    }
+    let root_string = root.to_string_lossy().to_string();
+    let mut session = McpSession::start();
+    session.initialize();
+    session.send_notification_initialized();
+
+    let search = call_tool_json(
+        &mut session,
+        4201,
+        "codelattice_symbol",
+        serde_json::json!({"mode": "search", "root": root_string, "query": "rootEntry"}),
+    );
+    assert_eq!(search["result"]["matchCount"], 1, "{search}");
+    assert_eq!(search["result"]["matches"][0]["file"], "src/lib.rs");
+
+    let context = call_tool_json(
+        &mut session,
+        4202,
+        "codelattice_symbol",
+        serde_json::json!({"mode": "context", "root": root_string, "name": "rootEntry"}),
+    );
+    assert_eq!(context["result"]["matchCount"], 1, "{context}");
+    let candidates = context["result"]["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 1, "{context}");
+    assert_eq!(candidates[0]["file"], "src/lib.rs", "{context}");
+    assert!(
+        !serde_json::to_string(&context["result"]["disambiguation"])
+            .unwrap_or_default()
+            .contains("artifacts"),
+        "context recommendations leaked excluded project: {context}"
+    );
+
+    let callees = call_tool_json(
+        &mut session,
+        4203,
+        "codelattice_symbol",
+        serde_json::json!({"mode": "callees", "root": root_string, "symbol": "rootEntry"}),
+    );
+    let source_candidates = callees["result"]["sourceCandidates"].as_array().unwrap();
+    assert_eq!(source_candidates.len(), 1, "{callees}");
+    assert_eq!(source_candidates[0]["file"], "src/lib.rs", "{callees}");
+    let callee_edges = callees["result"]["edges"].as_array().unwrap();
+    assert!(
+        !callee_edges.is_empty(),
+        "rootEntry should have an in-scope callee: {callees}"
+    );
+    for edge in callee_edges {
+        assert_eq!(
+            edge["targetFile"], "src/lib.rs",
+            "callee target escaped boundary: {callees}"
+        );
+    }
+
+    let callers = call_tool_json(
+        &mut session,
+        4204,
+        "codelattice_symbol",
+        serde_json::json!({"mode": "callers", "root": root_string, "symbol": "rootHelper"}),
+    );
+    let target_candidates = callers["result"]["targetCandidates"].as_array().unwrap();
+    assert_eq!(target_candidates.len(), 1, "{callers}");
+    assert_eq!(target_candidates[0]["file"], "src/lib.rs", "{callers}");
+    for edge in callers["result"]["edges"].as_array().unwrap() {
+        assert_eq!(
+            edge["sourceFile"], "src/lib.rs",
+            "caller source escaped boundary: {callers}"
+        );
+    }
+
+    let graph = call_tool_json(
+        &mut session,
+        4205,
+        "codelattice_symbol",
+        serde_json::json!({"mode": "graph", "root": root_string, "query": "rootEntry", "nodeKind": "function", "edgeKind": "CALLS", "compact": false}),
+    );
+    let nodes = graph["result"]["matchedNodes"].as_array().unwrap();
+    assert!(
+        !nodes.is_empty(),
+        "graph should emit in-boundary nodes: {graph}"
+    );
+    let node_ids: std::collections::BTreeSet<&str> = nodes
+        .iter()
+        .filter_map(|node| node["id"].as_str())
+        .collect();
+    assert!(
+        nodes.iter().all(|node| {
+            node["file"]
+                .as_str()
+                .is_none_or(|file| !file.starts_with("artifacts/") && !file.starts_with("member/"))
+        }),
+        "graph nodes escaped boundary: {graph}"
+    );
+    assert!(
+        !nodes.iter().any(|node| node["name"] == "ghostOnly"),
+        "excluded symbol leaked into graph: {graph}"
+    );
+    for edge in graph["result"]["matchedEdges"].as_array().unwrap() {
+        assert!(
+            edge["source"]
+                .as_str()
+                .is_some_and(|id| node_ids.contains(id))
+                && edge["target"]
+                    .as_str()
+                    .is_some_and(|id| node_ids.contains(id)),
+            "graph edge has dangling endpoint after boundary filter: {graph}"
+        );
+    }
+
+    let chains = call_tool_json(
+        &mut session,
+        4206,
+        "codelattice_symbol",
+        serde_json::json!({"mode": "call_chains", "root": root_string, "query": "rootEntry"}),
+    );
+    let chains_body = chains.get("result").unwrap_or(&chains);
+    for candidate in chains_body["candidates"].as_array().unwrap() {
+        assert_eq!(candidate["file"], "src/lib.rs", "{chains}");
+    }
+    for chain in chains_body["callChains"].as_array().unwrap() {
+        assert_eq!(chain["exitFile"], "src/lib.rs", "{chains}");
+    }
+
+    let suggestions = call_tool_json(
+        &mut session,
+        4207,
+        "codelattice_symbol",
+        serde_json::json!({"mode": "search", "root": root_string, "query": "root enty"}),
+    );
+    assert_eq!(suggestions["result"]["matchCount"], 0, "{suggestions}");
+    let suggestion_files: Vec<&str> = suggestions["result"]["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|suggestion| suggestion["file"].as_str())
+        .collect();
+    assert_eq!(suggestion_files, vec!["src/lib.rs"], "{suggestions}");
+}
+
+#[test]
+fn mcp_rust_non_utf8_reports_partial_analysis_not_complete_absence() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname=\"rust-read-error\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("src/lib.rs"),
+        "pub fn present() {}\nmod broken;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("src/broken.rs"),
+        b"pub fn Lost() {}\n\xff\xfe\n",
+    )
+    .unwrap();
+    let root = dir.path().to_string_lossy().to_string();
+    let mut session = McpSession::start();
+    session.initialize();
+    session.send_notification_initialized();
+
+    let call = call_tool_json(
+        &mut session,
+        4112,
+        "codelattice_symbol_search",
+        serde_json::json!({"root": root, "language": "rust", "query": "Lost"}),
+    );
+    assert_eq!(call["matchCount"], 0);
+    let completeness = &call["resultContract"]["completeness"];
+    assert_eq!(completeness["analysisComplete"], false, "{call}");
+    assert_eq!(completeness["analysisStatus"], "partial", "{call}");
+    assert!(
+        completeness["failedFiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|failure| failure["file"] == "src/broken.rs" && failure["stage"] == "read"),
+        "{call}"
+    );
+    assert_eq!(
+        call["resultContract"]["match"]["status"], "no_matches_incomplete_analysis",
+        "{call}"
+    );
+    assert!(
+        !call["resultContract"]["conclusionScope"]
+            .as_str()
+            .unwrap_or("")
+            .contains("complete supported analysis graph"),
+        "{call}"
+    );
+}
+
+#[test]
+#[cfg(feature = "tree-sitter-cangjie")]
+fn mcp_cangjie_syntax_error_recovery_is_partial_analysis() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("cjpm.toml"),
+        "[package]\nname=\"demo\"\nversion=\"0.1.0\"\nsrc-dir=\"src\"\noutput-type=\"static\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("src/main.cj"),
+        "package demo\npublic func present(): Int64 { 1 }\npublic func Lost( { @@@\n",
+    )
+    .unwrap();
+    let root = dir.path().to_string_lossy().to_string();
+    let mut session = McpSession::start();
+    session.initialize();
+    session.send_notification_initialized();
+
+    let call = call_tool_json(
+        &mut session,
+        4113,
+        "codelattice_symbol_search",
+        serde_json::json!({"root": root, "language": "cangjie", "query": "Lost"}),
+    );
+    assert_eq!(call["matchCount"], 0, "{call}");
+    let completeness = &call["resultContract"]["completeness"];
+    assert_eq!(completeness["analysisComplete"], false, "{call}");
+    assert_eq!(completeness["analysisStatus"], "partial", "{call}");
+    assert_eq!(
+        completeness["analyzedFiles"],
+        serde_json::json!([]),
+        "{call}"
+    );
+    assert!(
+        completeness["failedFiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|failure| failure["file"] == "src/main.cj" && failure["stage"] == "parse"),
+        "{call}"
+    );
+    assert_eq!(
+        call["resultContract"]["match"]["status"], "no_matches_incomplete_analysis",
+        "{call}"
+    );
 }

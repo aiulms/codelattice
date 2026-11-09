@@ -1,0 +1,59 @@
+--- upstream/grammar.js
++++ codelattice/grammar.js
+@@ -78,6 +78,8 @@
+         [$.callSuffix, $.parenthesizedExpression],
+         [$.arrayLiteral, $.indexAccess],
+         [$.functionDefinition],
++        // operator 声明同样可能在换行后接返回类型，保留到下个 token 再判定。
++        [$.operatorFunctionDefinition],
+         [$.trailingLambdaExpression, $.lambdaExpression],
+         [$._memberDeclarations],
+         [$._topObjects],
+@@ -218,10 +220,12 @@
+         ),
+         wildcardPattern: _ => token('_'),                                   //通配模式
+         _constantPattern: $ => alias($._literal, $.constantPattern),        //字面量模式
+-        _varBindingPattern: $ => alias($.identifier, $.varBindingPattern),  //变量绑定模式
++        _varBindingPattern: $ => alias(choice($.identifier, $._reserved_identifier), $.varBindingPattern),  //变量绑定模式
+         tuplePattern: $ => seq('(', commaSep1($._pattern), ')'),                                        //元组模式
+-        enumPattern: $ => seq(                                                                          //枚举模式
+-            optional(seq($._name, optional($.typeArguments), '.')), $._varBindingPattern, $.tuplePattern
++        enumPattern: $ => choice(                                                                          //枚举模式
++            // 限定名枚举分支允许无 payload；裸名仍需 tuple，避免吞掉变量模式。
++            seq($._name, optional($.typeArguments), '.', $._varBindingPattern, optional($.tuplePattern)),
++            seq($._varBindingPattern, $.tuplePattern)
+         ),
+         typePattern: $ => seq(choice($.wildcardPattern, $._varBindingPattern), ':', $._type),            //类型模式
+ 
+@@ -320,7 +324,8 @@
+             field('type', $._type),
+             optional(seq('=', field('defaultValue', $._expression)))
+         ),
+-        returnType: $ => seq(':', $._type),
++        // 方法/函数允许在参数列表与返回类型的冒号之间换行，不能提前结束声明。
++        returnType: $ => seq(repeat(newline), ':', $._type),
+ 
+         genericConstraints: $ => seq(TOKENS.WHERE, commaSep1($.genericConstraint)),
+         genericConstraint: $ => seq(
+--- upstream/grammar_literal.js
++++ codelattice/grammar_literal.js
+@@ -58,6 +58,7 @@
+             $.integerLiteral,
+             $.floatLiteral,
+             $.runeLiteral,
++            $.byteLiteral,
+             $.booleanLiteral,
+             $.stringLiteral,
+             $.unitLiteral
+@@ -68,6 +69,11 @@
+         //浮点数
+         floatLiteral: _ => token(floatLiteral),
+         runeLiteral: _ => token(runeLiteral),
++        // 字节字符必须是单 token；拆成 b + string 在调用/数组上下文会误报。
++        byteLiteral: _ => token(choice(
++            seq("b'", choice(singleCharByte, '"', byteEscapedIdentifier, hexCharByte), "'"),
++            seq('b"', choice(singleCharByte, "'", byteEscapedIdentifier, hexCharByte), '"'),
++        )),
+         booleanLiteral: _ => token(choice('true', 'false')),
+ 
+         stringLiteral: $ => choice(

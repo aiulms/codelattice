@@ -7,15 +7,13 @@
 //! the `tree-sitter-cangjie` feature.
 
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "tree-sitter-cangjie")]
-use std::collections::HashSet;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::diagnostics::CangjieDiagnostic;
 use crate::extractors::imports::CangjieImport;
 use crate::extractors::references::{CangjieReference, ReferenceKind};
-use crate::project::{CangjiePackageInfo, CangjieProject};
+use crate::project::{CangjiePackageInfo, CangjieProject, CjDiscovery, CjDiscoveryError};
 use crate::CangjieSymbol;
 
 // ---------------------------------------------------------------------------
@@ -61,6 +59,8 @@ pub enum EdgeKind {
     Defines,
     /// Diagnostic → Symbol (linter/compiler annotation).
     Annotates,
+    /// 已解析的直接函数/构造调用；类型注解仍为 Uses，不推断 receiver 类型。
+    Calls,
     /// Reference → Symbol (type annotation).
     Uses,
     /// Reference → Symbol (field read).
@@ -79,11 +79,112 @@ pub struct GraphEdge {
     pub source_id: String,
     #[serde(rename = "targetId")]
     pub target_id: String,
+    /// 引用/调用保留提取时的 confidence/reason；结构边不伪造解析证据。
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub properties: serde_json::Value,
 }
 
 // ---------------------------------------------------------------------------
 // Top-level output
 // ---------------------------------------------------------------------------
+
+/// 单个源文件的失败阶段。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CangjieFileFailure {
+    pub file: String,
+    pub stage: String,
+    pub reason: String,
+}
+
+/// 执行结果完整性：discovered / successfully analyzed / failed。
+///
+/// `analyzed_files` 只包含读取、解析、符号抽取均成功的文件；失败文件不得
+/// 冒充 analyzed。`complete=false` 时调用方不得给出完整范围的否定结论。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CangjieAnalysisReport {
+    pub complete: bool,
+    pub discovered_files: Vec<String>,
+    pub analyzed_files: Vec<String>,
+    pub failed_files: Vec<CangjieFileFailure>,
+    pub reasons: Vec<String>,
+}
+
+impl Default for CangjieAnalysisReport {
+    fn default() -> Self {
+        Self {
+            complete: false,
+            discovered_files: Vec::new(),
+            analyzed_files: Vec::new(),
+            failed_files: Vec::new(),
+            reasons: vec!["analysis report was not produced".to_string()],
+        }
+    }
+}
+
+/// 把发现阶段的结果并入分析报告。
+///
+/// - `discoveredFiles`：补入发现到的文件（去重，保持既有顺序）；
+/// - `errors`：转成 `failedFiles[stage="discovery"]`；同一路径已有失败记录、
+///   或已被成功分析时不重复记账；
+/// - `complete` / `reasons`：按合并后的失败列表统一重算。
+///
+/// 发现错误先按路径排序再合并，避免 read_dir 顺序影响报告稳定性。CLI/MCP
+/// 侧若另行构造报告，应复用本函数以保证口径一致。
+pub fn merge_discovery_into_analysis(
+    analysis: &mut CangjieAnalysisReport,
+    discovery: &CjDiscovery,
+    root: &Path,
+) {
+    let mut discovered: HashSet<String> = analysis.discovered_files.iter().cloned().collect();
+    for file in &discovery.files {
+        let relative = analysis_relative_path(root, file);
+        if discovered.insert(relative.clone()) {
+            analysis.discovered_files.push(relative);
+        }
+    }
+
+    let mut errors: Vec<&CjDiscoveryError> = discovery.errors.iter().collect();
+    errors.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.reason.cmp(&b.reason)));
+    for error in errors {
+        let relative = analysis_relative_path(root, Path::new(&error.path));
+        let already_failed = analysis
+            .failed_files
+            .iter()
+            .any(|failure| failure.file == relative);
+        let already_analyzed = analysis.analyzed_files.iter().any(|file| file == &relative);
+        // 同一路径不能既算 analyzed 又算 failed：目录级发现错误与文件级
+        // 分析结果正常不会重叠，重叠时保留更具体的分析结论，不重复计数。
+        if already_failed || already_analyzed {
+            continue;
+        }
+        analysis.failed_files.push(CangjieFileFailure {
+            file: relative,
+            stage: "discovery".to_string(),
+            reason: error.reason.clone(),
+        });
+    }
+
+    analysis.complete = analysis.failed_files.is_empty();
+    analysis.reasons = analysis
+        .failed_files
+        .iter()
+        .map(|failure| {
+            format!(
+                "{}: {} failed: {}",
+                failure.file, failure.stage, failure.reason
+            )
+        })
+        .collect();
+}
+
+fn analysis_relative_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .to_string()
+}
 
 /// Cangjie graph output — a set of nodes and edges.
 ///
@@ -92,6 +193,8 @@ pub struct GraphEdge {
 pub struct CangjieGraphOutput {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
+    #[serde(default)]
+    pub analysis: CangjieAnalysisReport,
 }
 
 // ---------------------------------------------------------------------------
@@ -188,6 +291,7 @@ pub fn emit_cangjie_graph(
             kind: EdgeKind::ContainsPackage,
             source_id: repo_id.clone(),
             target_id: pkg_id,
+            properties: serde_json::Value::Null,
         });
     }
 
@@ -218,20 +322,54 @@ pub fn emit_cangjie_graph(
             kind: EdgeKind::OwnsSource,
             source_id: pkg_id,
             target_id: file_id.clone(),
+            properties: serde_json::Value::Null,
         });
 
         // Symbols for this file
         if let Some(symbols) = symbols_by_file.get(*file_path) {
+            let rel_path = file_path
+                .strip_prefix(&project.root)
+                .unwrap_or(file_path)
+                .to_string_lossy()
+                .to_string();
             for sym in symbols {
                 let sym_id = symbol_node_id(file_path, &project.root, sym);
+                // 消费者（MCP/CLI/诊断）用 lowercase symbolKind；原始 PascalCase
+                // kind 保留兼容。owner 为类型成员时对外 kind 归一为 method。
+                let symbol_kind = match sym.kind {
+                    crate::CangjieSymbolKind::Function => {
+                        if sym.owner_name.is_some() {
+                            "method"
+                        } else {
+                            "function"
+                        }
+                    }
+                    crate::CangjieSymbolKind::Class => "class",
+                    crate::CangjieSymbolKind::Struct => "struct",
+                    crate::CangjieSymbolKind::Enum => "enum",
+                    crate::CangjieSymbolKind::Interface => "interface",
+                    crate::CangjieSymbolKind::TypeAlias => "type-alias",
+                    crate::CangjieSymbolKind::Macro => "macro",
+                    crate::CangjieSymbolKind::Init => "init",
+                };
                 nodes.push(GraphNode {
                     id: sym_id.clone(),
                     kind: NodeKind::Symbol,
                     label: sym.name.clone(),
                     properties: serde_json::json!({
                         "kind": format!("{:?}", sym.kind),
+                        "symbolKind": symbol_kind,
+                        "name": sym.name,
+                        "ownerName": sym.owner_name,
+                        "sourcePath": rel_path,
                         "startLine": sym.start_line,
                         "endLine": sym.end_line,
+                        "lineStart": sym.start_line,
+                        "lineEnd": sym.end_line,
+                        "visibility": sym.effective_visibility.as_str(),
+                        "declaredVisibility": sym.declared_visibility.as_str(),
+                        "declaredVisibilitySource": sym.declared_visibility_source.as_str(),
+                        "visibilitySource": sym.visibility_source.as_str(),
                     }),
                 });
 
@@ -239,6 +377,7 @@ pub fn emit_cangjie_graph(
                     kind: EdgeKind::Defines,
                     source_id: file_id.clone(),
                     target_id: sym_id,
+                    properties: serde_json::Value::Null,
                 });
             }
         }
@@ -253,7 +392,11 @@ pub fn emit_cangjie_graph(
             .then_with(|| a.target_id.cmp(&b.target_id))
     });
 
-    CangjieGraphOutput { nodes, edges }
+    CangjieGraphOutput {
+        nodes,
+        edges,
+        analysis: CangjieAnalysisReport::default(),
+    }
 }
 
 /// Infer which package owns a source file (longest matching module_dir prefix).
@@ -360,6 +503,7 @@ pub fn emit_cangjie_diagnostics(
                         kind: EdgeKind::Annotates,
                         source_id: diag_id.clone(),
                         target_id: sym_id,
+                        properties: serde_json::Value::Null,
                     });
                 }
             }
@@ -483,7 +627,7 @@ fn extract_function_label(source_id: &str) -> &str {
 
 /// Emit graph edges from extracted references.
 ///
-/// Each [`CangjieReference`] maps to a Uses/Accesses/Modifies edge.
+/// Each [`CangjieReference`] maps to a Calls/Uses/Accesses/Modifies edge.
 /// The source is the enclosing Method/Constructor/Function node ID;
 /// the target is the resolved symbol node ID.
 ///
@@ -556,6 +700,7 @@ pub fn emit_cangjie_reference_edges(
 
     for r in references {
         let edge_kind = match r.kind {
+            ReferenceKind::Calls => EdgeKind::Calls,
             ReferenceKind::Uses => EdgeKind::Uses,
             ReferenceKind::Accesses => EdgeKind::Accesses,
             ReferenceKind::Modifies => EdgeKind::Modifies,
@@ -583,6 +728,10 @@ pub fn emit_cangjie_reference_edges(
                 kind: edge_kind,
                 source_id: effective_source_id,
                 target_id: tid.clone(),
+                properties: serde_json::json!({
+                    "confidence": r.confidence,
+                    "reason": r.reason,
+                }),
             });
         }
         // If target not found, skip (no edge)
@@ -702,6 +851,7 @@ pub fn emit_cangjie_import_edges(
                                 kind: EdgeKind::Imports,
                                 source_id: file_id.clone(),
                                 target_id: target_pkg_id,
+                                properties: serde_json::Value::Null,
                             });
                         }
                     }
@@ -729,28 +879,99 @@ pub fn emit_cangjie_import_edges(
 pub fn inspect_cangjie_project(
     root: &Path,
 ) -> Result<CangjieGraphOutput, crate::CangjieManifestError> {
-    use crate::extractors::symbol::extract_cangjie_symbols;
+    use crate::extractors::symbol::extract_cangjie_symbols_from_tree;
 
     let project = crate::project::build_project_model(root)?;
 
     let mut symbols_by_file: BTreeMap<PathBuf, Vec<CangjieSymbol>> = BTreeMap::new();
+    let mut packages_by_file: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut file_trees: BTreeMap<PathBuf, tree_sitter::Tree> = BTreeMap::new();
+    let mut discovered_files = Vec::new();
+    let mut analyzed_files = Vec::new();
+    let mut failed_files = Vec::new();
+
     for file_path in &project.source_files {
-        if let Ok(source) = std::fs::read_to_string(file_path) {
-            if let Ok(symbols) = extract_cangjie_symbols(&source) {
-                symbols_by_file.insert(file_path.clone(), symbols);
+        let relative = file_path
+            .strip_prefix(&project.root)
+            .unwrap_or(file_path)
+            .to_string_lossy()
+            .to_string();
+        discovered_files.push(relative.clone());
+
+        let source = match std::fs::read_to_string(file_path) {
+            Ok(source) => source,
+            Err(error) => {
+                failed_files.push(CangjieFileFailure {
+                    file: relative,
+                    stage: "read".to_string(),
+                    reason: error.to_string(),
+                });
+                continue;
             }
+        };
+        let tree = match crate::extractors::parse_cangjie_source(&source) {
+            Ok(tree) => tree,
+            Err(error) => {
+                failed_files.push(CangjieFileFailure {
+                    file: relative,
+                    stage: "parse".to_string(),
+                    reason: error.to_string(),
+                });
+                continue;
+            }
+        };
+        // 恢复树里的 ERROR/MISSING 节点不能当成功解析；否则残缺声明会
+        // 作为真实符号进入图，完整性却仍报告 complete。
+        if crate::extractors::tree_has_material_error_nodes(&tree, &source) {
+            failed_files.push(CangjieFileFailure {
+                file: relative,
+                stage: "parse".to_string(),
+                reason: "tree-sitter recovery contains ERROR/MISSING nodes".to_string(),
+            });
+            continue;
         }
+        let symbols = match extract_cangjie_symbols_from_tree(&source, &tree) {
+            Ok(symbols) => symbols,
+            Err(error) => {
+                failed_files.push(CangjieFileFailure {
+                    file: relative,
+                    stage: "extract".to_string(),
+                    reason: error.to_string(),
+                });
+                continue;
+            }
+        };
+        if let Some(package) = crate::extractors::imports::extract_package_name(&source) {
+            packages_by_file.insert(file_path.clone(), package);
+        }
+        symbols_by_file.insert(file_path.clone(), symbols);
+        file_trees.insert(file_path.clone(), tree);
+        analyzed_files.push(relative);
     }
 
-    // Parse trees for reference extraction and import extraction
-    let mut file_trees: BTreeMap<PathBuf, tree_sitter::Tree> = BTreeMap::new();
-    for file_path in &project.source_files {
-        if let Ok(source) = std::fs::read_to_string(file_path) {
-            if let Ok(tree) = crate::extractors::parse_cangjie_source(&source) {
-                file_trees.insert(file_path.clone(), tree);
-            }
-        }
-    }
+    // extend / 跨文件成员的有效可见性需要全项目 owner 索引。
+    crate::extractors::symbol::apply_project_effective_visibility(&mut symbols_by_file);
+
+    let mut analysis = CangjieAnalysisReport {
+        complete: failed_files.is_empty(),
+        discovered_files,
+        analyzed_files,
+        reasons: failed_files
+            .iter()
+            .map(|failure| {
+                format!(
+                    "{}: {} failed: {}",
+                    failure.file, failure.stage, failure.reason
+                )
+            })
+            .collect(),
+        failed_files,
+    };
+
+    // 发现阶段（read_dir / DirEntry）失败同样意味着扫描不完整，必须并入
+    // failedFiles；否则部分扫描会被下游当作完整分析。
+    let discovery = crate::project::discover_project_source_files(&project);
+    merge_discovery_into_analysis(&mut analysis, &discovery, &project.root);
 
     // Extract imports first — needed to build the cross-file import binding table
     let mut imports_by_file: BTreeMap<PathBuf, Vec<CangjieImport>> = BTreeMap::new();
@@ -767,10 +988,11 @@ pub fn inspect_cangjie_project(
     }
 
     // Build cross-file import binding table for reference resolution
-    let import_bindings = crate::extractors::references::ImportBindingTable::build(
+    let import_bindings = crate::extractors::references::ImportBindingTable::build_with_packages(
         &symbols_by_file,
         &imports_by_file,
         &project,
+        &packages_by_file,
     );
 
     // Extract references (same-file + cross-file via import bindings)
@@ -794,6 +1016,7 @@ pub fn inspect_cangjie_project(
     }
 
     let mut output = emit_cangjie_graph(&project, &symbols_by_file);
+    output.analysis = analysis;
 
     // Reference edges (Uses/Accesses/Modifies) + resolved source IDs
     let (ref_edges, resolved_source_ids) =
@@ -924,6 +1147,10 @@ mod tests {
                 end_line: 3,
                 owner_name: None,
                 arity: None,
+                declared_visibility: crate::CangjieVisibility::Internal,
+                declared_visibility_source: crate::VisibilitySource::LanguageDefault,
+                effective_visibility: crate::CangjieVisibility::Internal,
+                visibility_source: crate::VisibilitySource::LanguageDefault,
             }],
         );
 
@@ -961,6 +1188,10 @@ mod tests {
                     end_line: 3,
                     owner_name: None,
                     arity: None,
+                    declared_visibility: crate::CangjieVisibility::Internal,
+                    declared_visibility_source: crate::VisibilitySource::LanguageDefault,
+                    effective_visibility: crate::CangjieVisibility::Internal,
+                    visibility_source: crate::VisibilitySource::LanguageDefault,
                 },
                 CangjieSymbol {
                     kind: CangjieSymbolKind::Class,
@@ -969,6 +1200,10 @@ mod tests {
                     end_line: 10,
                     owner_name: None,
                     arity: None,
+                    declared_visibility: crate::CangjieVisibility::Internal,
+                    declared_visibility_source: crate::VisibilitySource::LanguageDefault,
+                    effective_visibility: crate::CangjieVisibility::Internal,
+                    visibility_source: crate::VisibilitySource::LanguageDefault,
                 },
             ],
         );

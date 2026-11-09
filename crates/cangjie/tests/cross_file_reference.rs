@@ -243,7 +243,8 @@ mod cross_file_reference {
             .filter(|e| {
                 matches!(
                     e.kind,
-                    gitnexus_cangjie::graph::EdgeKind::Uses
+                    gitnexus_cangjie::graph::EdgeKind::Calls
+                        | gitnexus_cangjie::graph::EdgeKind::Uses
                         | gitnexus_cangjie::graph::EdgeKind::Accesses
                         | gitnexus_cangjie::graph::EdgeKind::Modifies
                 )

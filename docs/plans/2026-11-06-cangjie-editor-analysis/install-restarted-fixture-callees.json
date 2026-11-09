@@ -1,0 +1,273 @@
+{
+  "analysisSemantics": {
+    "$ref": "facade.v1.analysisSemantics.default"
+  },
+  "cautions": [
+    "static analysis only — no runtime proof",
+    "scripts executed: false"
+  ],
+  "compact": true,
+  "compactSemantics": {
+    "detailAvailableVia": "Re-run with compact=false, a deeper mode, or job_detail when the response provides a jobId.",
+    "enabled": true,
+    "kept": [
+      "summary",
+      "bounded result evidence",
+      "rootDiagnosis or rootDiagnosisSummary/rootDiagnosisRef",
+      "decisionGuidance",
+      "nextActions",
+      "analysisSemantics"
+    ],
+    "lossPolicy": "Compact keeps decision-critical routing/risk hints and bounded evidence; repeated root/project diagnostics and bulky snippets are omitted.",
+    "omitted": [
+      "full rootDiagnosis in high-frequency facades",
+      "large arrays",
+      "full sourceOnlyEntries",
+      "sourceSnippet unless includeSnippet=true"
+    ]
+  },
+  "contextRefs": {
+    "explanation": "These fields use $ref in compact mode. Non-compact mode returns full values. AI can skip $ref fields on subsequent calls.",
+    "refs": [
+      "rootDiagnosis",
+      "analysisSemantics",
+      "generatedFrom",
+      "cautions"
+    ],
+    "schemaVersion": "facade.v1"
+  },
+  "decisionGuidance": {
+    "compactSemantics": {
+      "detailAvailableVia": "Re-run with compact=false, a deeper mode, or job_detail when the response provides a jobId.",
+      "enabled": true,
+      "kept": [
+        "summary",
+        "bounded result evidence",
+        "rootDiagnosis or rootDiagnosisSummary/rootDiagnosisRef",
+        "decisionGuidance",
+        "nextActions",
+        "analysisSemantics"
+      ],
+      "lossPolicy": "Compact keeps decision-critical routing/risk hints and bounded evidence; repeated root/project diagnostics and bulky snippets are omitted.",
+      "omitted": [
+        "full rootDiagnosis in high-frequency facades",
+        "large arrays",
+        "full sourceOnlyEntries",
+        "sourceSnippet unless includeSnippet=true"
+      ]
+    },
+    "modeSemantics": {
+      "does": "Runs the requested CodeLattice facade mode using static analysis only.",
+      "doesNot": "Does not execute target code, run tests, or provide coverage proof.",
+      "goDeeperWith": "Use nextActions or recommendedNextCalls from this response.",
+      "mode": "callees"
+    },
+    "recommendedNextTool": "codelattice_change_review",
+    "rootKind": "single_project",
+    "rootUseGuidance": "Safe to use project, symbol, and change_review facades against this root.",
+    "toolBoundary": [
+      "workflow=router",
+      "project=orientation/risk",
+      "symbol=name/calls",
+      "change_review=concrete edit",
+      "workspace=monorepo"
+    ],
+    "toolRole": "symbol search, context, and call relationships"
+  },
+  "detailHint": "Re-run with compact=false or a deeper mode when you need full result payloads.",
+  "generatedFrom": {
+    "$ref": "facade.v1.generatedFrom.default"
+  },
+  "language": "cangjie",
+  "mode": "callees",
+  "nextActions": [
+    "Use context mode for full symbol details"
+  ],
+  "omitted": [
+    {
+      "field": "rootDiagnosis",
+      "reason": "compact high-frequency facade responses keep rootDiagnosisSummary/rootDiagnosisRef instead of repeating full root diagnostics"
+    },
+    {
+      "field": "schedule.phases",
+      "reason": "compact mode replaces full schedules with scheduleSummary"
+    },
+    {
+      "field": "analysisSemantics/generatedFrom",
+      "reason": "compact mode uses contextRefs for repeated static-analysis semantics"
+    }
+  ],
+  "requestContext": {
+    "cacheKeyScope": {
+      "language": "cangjie",
+      "root": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression"
+    },
+    "canonicalEffectiveRoot": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+    "compact": true,
+    "effectiveLanguage": "cangjie",
+    "effectiveRoot": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+    "mode": "callees",
+    "originalRoot": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+    "requestedLanguage": "cangjie",
+    "rootRouter": {
+      "confidence": "n/a",
+      "mode": "callees",
+      "originalRoot": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+      "reason": "root already targets a single project or no workspace routing was needed",
+      "routed": false,
+      "schemaVersion": "codelattice.rootRouter.v1",
+      "selectedLanguage": "cangjie",
+      "selectedRoot": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+      "tool": "codelattice_symbol"
+    },
+    "schemaVersion": "codelattice.facadeRequest.v1",
+    "tool": "codelattice_symbol"
+  },
+  "result": {
+    "analysisDurationMs": 0,
+    "cacheHit": true,
+    "cacheKey": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression:cangjie:false",
+    "cacheLayer": "memory",
+    "cachedAtMs": 13728,
+    "compact": true,
+    "edgeCount": 1,
+    "edges": [
+      {
+        "confidence": 0.8,
+        "reason": "cangjie-function-call",
+        "targetFile": "src/main.cj",
+        "targetId": "sym:src/main.cj:Function:target#0",
+        "targetKind": "function",
+        "targetLine": 8,
+        "targetName": "target",
+        "type": "CALLS"
+      }
+    ],
+    "freshness": "fresh_snapshot",
+    "hasMore": false,
+    "page": 0,
+    "pageSize": 20,
+    "pagination": {
+      "hasMore": false,
+      "maxEdges": 1000,
+      "page": 0,
+      "pageSize": 20,
+      "totalEdges": 1,
+      "truncatedByMaxEdges": false
+    },
+    "scheduleSummary": {
+      "action": "unknown",
+      "cacheIntent": "unknown",
+      "dirtyFileCount": 0,
+      "fingerprintShort": "n/a",
+      "phaseCount": 8,
+      "reason": ""
+    },
+    "scopeSelection": {
+      "basis": "single-project:project-identity",
+      "excludedSourcePrefixes": [],
+      "explanation": "Query projection is restricted to the derived project's source boundary; nested independent projects are excluded even when no workspace routing occurred.",
+      "kind": "project-source-boundary",
+      "projectIdentity": {
+        "language": "cangjie",
+        "manifestFile": "cjpm.toml",
+        "name": "editor_analysis_regression",
+        "relativePath": "."
+      },
+      "scope": "single-project"
+    },
+    "sourceCandidates": [
+      {
+        "file": "src/main.cj",
+        "id": "sym:src/main.cj:Function:caller#0",
+        "kind": "function",
+        "line": 9,
+        "name": "caller"
+      }
+    ],
+    "symbol": "caller",
+    "totalEdges": 1,
+    "truncated": false
+  },
+  "root": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+  "rootDiagnosisRef": {
+    "$ref": "facade.v1.rootDiagnosis.full",
+    "detailAvailableVia": "Re-run this call with compact=false, or run codelattice_project/codelattice_workspace for root diagnostics."
+  },
+  "rootDiagnosisSummary": {
+    "canonicalRoot": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cangjie/editor-analysis-regression",
+    "counts": {
+      "manifestBackedSupportedProjects": 1,
+      "sourceOnlySupportedEntries": 2,
+      "unsupportedEntries": 0
+    },
+    "detailHint": "Full rootDiagnosis is omitted in compact high-frequency facade responses. Re-run with compact=false or codelattice_project/workspace if you need project-root diagnostics.",
+    "detectedProjectSummary": {
+      "detailHint": "",
+      "reported": 1,
+      "total": 1,
+      "truncated": false
+    },
+    "kind": "single_project",
+    "recommendedTool": "codelattice_project",
+    "sourceOnlySummary": {
+      "byCategory": [
+        {
+          "category": "manifestless_source_directory",
+          "count": 1
+        },
+        {
+          "category": "nested_source_directory",
+          "count": 1
+        }
+      ],
+      "explanation": "sourceOnly entries are directories with supported source files but no supported project manifest. They may be scripts, tests, nested source directories, or manifestless project roots.",
+      "reported": 2,
+      "total": 2
+    }
+  },
+  "runtimeCapabilities": {
+    "cliFallbackUsed": false,
+    "inProcessAnalysis": true,
+    "language": "cangjie",
+    "schemaVersion": "codelattice.languageRuntimeCapabilities.v1",
+    "staticOnly": true,
+    "supportsCallEdges": true,
+    "supportsDeltaOverlay": false,
+    "supportsPersistentCache": true,
+    "traceAvailable": true,
+    "traceGranularity": "stage"
+  },
+  "runtimeTrace": {
+    "available": true,
+    "granularity": "coarse",
+    "language": "cangjie",
+    "notes": [
+      "Coarse project-level timing captured by the language adapter."
+    ],
+    "schemaVersion": "codelattice.languageRuntimeTrace.v1",
+    "source": "analysisDurationMs",
+    "sourceFileCount": null,
+    "stages": {
+      "analysisDurationMs": 0
+    },
+    "staticOnly": true,
+    "targetCodeExecuted": false,
+    "totalMs": 0
+  },
+  "schemaVersion": "facade.v1",
+  "summary": {
+    "mode": "callees",
+    "riskLevel": "low"
+  },
+  "tokenBudget": {
+    "estimated": true,
+    "max": 16384,
+    "policy": "compact facade responses should stay below the 16KB AI decision budget",
+    "used": 7553
+  },
+  "tool": "codelattice_symbol",
+  "underlyingTools": [
+    "codelattice_calls_from"
+  ]
+}

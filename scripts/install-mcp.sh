@@ -24,7 +24,7 @@ REPO_ROOT="$(cd "$REPO_ROOT" && pwd)"
 BIN_NAME="codelattice"
 COMPAT_BIN_NAME="gitnexus-rust-core-cli"
 WRAPPER="$REPO_ROOT/scripts/codelattice-mcp.sh"
-ALL_LANGUAGE_FEATURES="tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python"
+ALL_LANGUAGE_FEATURES="tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python,tree-sitter-objc"
 DEFAULT_INSTALL_DIR="${HOME}/Desktop/CodeLattice-Tool"
 INSTALL_DIR="${CODELATTICE_TOOL_DIR:-$DEFAULT_INSTALL_DIR}"
 

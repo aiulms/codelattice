@@ -59,7 +59,7 @@ pub fn convert_cangjie_graph(
         source_file_count: source_files.len() as u32,
         package_count: packages.len() as u32,
         diagnostic_count: 0, // 下面从 nodes 重新统计
-        call_edge_count: bridge_edges.uses.len() as u32,
+        call_edge_count: bridge_edges.calls.len() as u32,
     };
 
     // 统计 diagnostics from nodes
@@ -213,8 +213,8 @@ fn convert_cangjie_edges(edges: &[Value]) -> BridgeEdges {
                 source_id,
                 target_id,
                 kind,
-                confidence: None,
-                reason: None,
+                confidence: edge["properties"]["confidence"].as_f64(),
+                reason: edge["properties"]["reason"].as_str().map(str::to_string),
                 properties: HashMap::new(),
             }
         })

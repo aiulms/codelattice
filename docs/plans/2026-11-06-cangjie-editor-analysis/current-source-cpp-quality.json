@@ -1,0 +1,42 @@
+{
+  "language": "cpp",
+  "root": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/cpp/portable-smoke",
+  "overall": "fail",
+  "gates": [
+    {
+      "gateName": "duplicate_nodes",
+      "passed": true,
+      "detail": "0 duplicate node IDs found"
+    },
+    {
+      "gateName": "duplicate_edges",
+      "passed": false,
+      "detail": "1 duplicate edge triples found"
+    },
+    {
+      "gateName": "dangling_source",
+      "passed": true,
+      "detail": "0 dangling source references found"
+    },
+    {
+      "gateName": "dangling_target",
+      "passed": true,
+      "detail": "0 dangling target references found"
+    },
+    {
+      "gateName": "deterministic",
+      "passed": true,
+      "detail": "not verified from single CLI run; verified by test suite"
+    },
+    {
+      "gateName": "calls_endpoint_integrity",
+      "passed": true,
+      "detail": "All CALLS edge endpoints exist in nodes"
+    },
+    {
+      "gateName": "external_symbol_marking",
+      "passed": true,
+      "detail": "external dependency tracking not yet implemented for this language — gate passes as not-tracked"
+    }
+  ]
+}

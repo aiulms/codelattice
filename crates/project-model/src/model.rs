@@ -86,6 +86,11 @@ pub struct ProjectModelOutput {
     pub warnings: Vec<Warning>,
     /// 运行统计，runtime-only
     pub stats: Stats,
+    /// symbol 提取输入账本：区分实际进入提取的文件与被门控跳过的文件
+    ///
+    /// 未运行 symbol 提取（includeSymbols/includeImports/includeCalls 全 false）
+    /// 时 included/skipped 均为空；空表示“未执行”，不是“全部成功”。
+    pub extraction_inputs: ExtractionInputsReport,
     /// 提取的 item/symbol 列表，--include symbols 时填充
     pub symbols: Vec<Symbol>,
     /// item 提取相关 diagnostics，--include symbols 时填充
@@ -101,6 +106,54 @@ pub struct ProjectModelOutput {
     /// 子阶段计时 trace，用于性能分析
     #[serde(skip_serializing_if = "Option::is_none")]
     pub analysis_trace: Option<AnalysisTrace>,
+}
+
+/// symbol 提取输入跳过记录的 stage 取值（有限集合）
+pub mod extraction_skip_stage {
+    /// 源文件读取失败（IO / 非 UTF-8），未进入提取
+    pub const READ: &str = "read";
+    /// 文件可读，但被输入门控挡在提取之外
+    pub const EXTRACT: &str = "extract";
+    /// 已进入提取，但 tree-sitter 报语法错误（仅 ExtractionStageReport.parse_failed 使用）
+    pub const PARSE: &str = "parse";
+}
+
+/// symbol 提取输入跳过记录的 reason code（稳定集合，供 CLI/MCP 直接匹配）
+pub mod extraction_skip_reason {
+    /// 无 package owner（package root 外，或不在 package src/ 目录下）
+    pub const NO_PACKAGE_OWNERSHIP: &str = "no-package-ownership";
+    /// 文件读取 / UTF-8 解码失败
+    pub const SOURCE_READ_ERROR: &str = "source-read-error";
+}
+
+/// 一条未进入 symbol 提取阶段的输入记录
+///
+/// stage 取值见 [`extraction_skip_stage`]，reason 取值见
+/// [`extraction_skip_reason`]。该记录只描述事实，不携带 symbol 结论。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedExtractionInput {
+    /// 相对 repo root 的源文件路径
+    pub file: String,
+    /// 跳过发生的阶段：read / extract
+    pub stage: String,
+    /// 稳定 reason code，如 no-package-ownership / source-read-error
+    pub reason: String,
+}
+
+/// symbol 提取输入账本
+///
+/// `included` 与实际传给 `extract_symbols_from_files(_parallel)` 的输入
+/// 逐项对应（构造时从同一个输入 Vec 派生，不是事后按可读性重新推导）；
+/// `skipped` 记录被门控挡在提取之外的文件，必须显式记账，不能被并入
+/// “已分析”。
+#[derive(Debug, Clone, Serialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractionInputsReport {
+    /// 实际进入 symbol 提取的源文件（相对 repo root，按 sourceOwnership 顺序）
+    pub included: Vec<String>,
+    /// 可发现但未进入 symbol 提取的源文件及阶段/原因
+    pub skipped: Vec<SkippedExtractionInput>,
 }
 
 /// Rust 分析管线子阶段计时

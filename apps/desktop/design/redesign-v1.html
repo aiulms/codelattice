@@ -1,0 +1,1686 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<title>CodeLattice Workbench — 改造参照稿 v1</title>
+<style>
+  /* ─────────────────────────────────────────────────────────────
+     改造参照稿：从"四栏后台表单"改成"代码仪器"
+     参考：Warp（暖单色克制）+ Linear（紧凑键盘优先）+ Cursor（暖米底）
+     字号只有 4 级；强调色只有一个（橙），只给主操作和跨文件调用
+     ───────────────────────────────────────────────────────────── */
+  :root {
+    --bg: #f4f2ec;
+    --surface: #ffffff;
+    --sunk: #faf8f3;
+    --ink: #1b1a16;
+    --ink-2: #57544a;
+    --ink-3: #8b8779;
+    --ink-4: #b3ae9f;
+    --line: #e6e2d8;
+    --line-strong: #d5d0c3;
+    --accent: #c2410c;
+    --accent-hover: #9d340a;
+    --accent-soft: #fbeee6;
+    --accent-line: #f0c6ac;
+    --ok: #15803d;
+    --ok-soft: #e9f5ec;
+    --warn: #a16207;
+    --warn-soft: #fdf4e3;
+    --focus: #c2410c;
+    --shadow-sm: 0 1px 2px rgba(27, 26, 22, .05);
+    --shadow-md: 0 4px 16px rgba(27, 26, 22, .08), 0 1px 3px rgba(27, 26, 22, .06);
+    --shadow-lg: 0 20px 60px rgba(27, 26, 22, .18), 0 2px 8px rgba(27, 26, 22, .08);
+    --mono: "SF Mono", ui-monospace, Menlo, monospace;
+    --sans: -apple-system, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    --r: 6px;
+  }
+  [data-theme="dark"] {
+    --bg: #121110;
+    --surface: #1b1a17;
+    --sunk: #171613;
+    --ink: #f3f1ea;
+    --ink-2: #a9a498;
+    --ink-3: #7c776a;
+    --ink-4: #57534a;
+    --line: #33302a;
+    --line-strong: #46423a;
+    --accent: #f2762e;
+    --accent-hover: #ff8b47;
+    --accent-soft: #2b1a10;
+    --accent-line: #5a3220;
+    --ok: #4ade80;
+    --ok-soft: #14261a;
+    --warn: #fbbf24;
+    --warn-soft: #2a2010;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .3);
+    --shadow-md: 0 4px 16px rgba(0, 0, 0, .4), 0 1px 3px rgba(0, 0, 0, .3);
+    --shadow-lg: 0 20px 60px rgba(0, 0, 0, .6), 0 2px 8px rgba(0, 0, 0, .4);
+    --focus: #f2762e;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--ink);
+    font: 13px/1.5 var(--sans);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  ::selection { background: var(--accent-soft); color: var(--accent); }
+
+  /* 焦点环：只有键盘操作才出现，鼠标点击不画 */
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+    border-radius: 4px;
+  }
+
+  kbd {
+    font: 500 10px/1 var(--mono);
+    padding: 3px 5px; border-radius: 4px;
+    background: var(--sunk); color: var(--ink-3);
+    border: 1px solid var(--line);
+  }
+
+  .app { display: flex; flex-direction: column; height: 100%; }
+
+  /* ── 顶栏 44px：只有三个区：身份 / 搜索 / 动作 ─────────────────── */
+  .topbar {
+    height: 44px; flex: 0 0 44px;
+    display: flex; align-items: center; gap: 10px;
+    padding: 0 12px 0 14px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+    position: relative; z-index: 30;
+  }
+  .brand { display: flex; align-items: center; gap: 7px; }
+  .mark {
+    width: 16px; height: 16px; border-radius: 4px;
+    background: var(--ink); position: relative; overflow: hidden; flex-shrink: 0;
+  }
+  .mark::before, .mark::after {
+    content: ""; position: absolute; background: var(--surface);
+  }
+  .mark::before { left: 4px; top: 4px; width: 3px; height: 8px; }
+  .mark::after { left: 9px; top: 4px; width: 3px; height: 4px; }
+  .brand-name { font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
+  .topbar .divider { width: 1px; height: 16px; background: var(--line); }
+  .project {
+    display: flex; align-items: center; gap: 6px;
+    font: 500 12px var(--mono); color: var(--ink-2);
+  }
+  .project .snap {
+    font: 400 10px var(--mono); color: var(--ink-3);
+    padding: 2px 6px; border-radius: 4px; background: var(--sunk);
+    border: 1px solid var(--line);
+  }
+
+  .searchbtn {
+    flex: 1; max-width: 380px; margin: 0 auto;
+    display: flex; align-items: center; gap: 7px;
+    height: 28px; padding: 0 8px 0 9px;
+    background: var(--bg); border: 1px solid var(--line);
+    border-radius: var(--r); color: var(--ink-3); font-size: 12px;
+    transition: border-color 120ms, background 120ms;
+  }
+  .searchbtn:hover { border-color: var(--line-strong); background: var(--surface); }
+  .searchbtn svg { flex-shrink: 0; opacity: .8; }
+  .searchbtn span { flex: 1; text-align: left; }
+
+  .topbar-actions { display: flex; align-items: center; gap: 6px; }
+  .icon-btn {
+    width: 28px; height: 28px; display: grid; place-items: center;
+    background: transparent; border: 1px solid transparent;
+    border-radius: var(--r); color: var(--ink-2);
+    transition: background 120ms, color 120ms;
+  }
+  .icon-btn:hover { background: var(--ink); color: var(--surface); }
+  .btn-primary {
+    height: 28px; padding: 0 12px;
+    display: inline-flex; align-items: center; gap: 6px;
+    background: var(--accent); color: #fff;
+    border: 1px solid var(--accent); border-radius: var(--r);
+    font-size: 12px; font-weight: 600;
+    transition: background 120ms, transform 80ms;
+  }
+  .btn-primary:hover { background: var(--accent-hover); }
+  .btn-primary:active { transform: translateY(1px); }
+
+  /* ── 主体：三栏 ────────────────────────────────────────────────── */
+  .body { flex: 1; display: flex; min-height: 0; background: var(--bg); }
+
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between;
+    height: 34px; padding: 0 8px 0 12px; flex-shrink: 0;
+  }
+  .panel-title {
+    font-size: 11px; font-weight: 600; letter-spacing: .06em;
+    text-transform: uppercase; color: var(--ink-3);
+  }
+
+  /* 左：结构树 248 */
+  .aside {
+    width: 220px; flex: 0 0 220px; display: flex; flex-direction: column;
+    background: var(--surface); border-right: 1px solid var(--line);
+    min-height: 0;
+  }
+  .tree { flex: 1; overflow: auto; padding: 0 6px 12px; }
+  .tree-group { margin-top: 10px; }
+  .tree-group + .tree-group { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .tree-group-label {
+    display: flex; align-items: center; gap: 6px;
+    padding: 4px 6px; font: 500 10px var(--mono); text-transform: uppercase;
+    letter-spacing: .05em; color: var(--ink-3);
+  }
+  .tree-row {
+    display: flex; align-items: center; gap: 6px;
+    width: 100%; height: 26px; padding: 0 6px;
+    background: none; border: 0; border-radius: 5px;
+    text-align: left; color: var(--ink-2); font-size: 12.5px;
+    transition: background 100ms, color 100ms;
+  }
+  .tree-row:hover { background: var(--bg); color: var(--ink); }
+  .tree-row .caret {
+    width: 12px; flex-shrink: 0; color: var(--ink-4);
+    transition: transform 140ms; display: grid; place-items: center;
+  }
+  .tree-row.open .caret { transform: rotate(90deg); }
+  .tree-row .ico { flex-shrink: 0; color: var(--ink-4); }
+  .tree-row .label {
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .tree-row .count {
+    font: 400 10px var(--mono); color: var(--ink-4); flex-shrink: 0;
+  }
+  .tree-children { padding-left: 14px; overflow: hidden; }
+  .tree-children.collapsed { display: none; }
+  .tree-leaf {
+    display: flex; align-items: center; gap: 6px;
+    width: 100%; height: 24px; padding: 0 6px 0 18px;
+    background: none; border: 0; border-radius: 5px;
+    text-align: left; color: var(--ink-2); font-size: 12px;
+    transition: background 100ms, color 100ms;
+  }
+  .tree-leaf:hover { background: var(--bg); color: var(--ink); }
+  .tree-leaf.is-selected {
+    background: var(--accent-soft); color: var(--accent); font-weight: 600;
+  }
+  .tree-leaf .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tree-leaf .entry-dot {
+    width: 5px; height: 5px; border-radius: 50%; background: var(--accent); flex-shrink: 0;
+  }
+  .tree-leaf .kind {
+    font: 400 9px var(--mono); color: var(--ink-4); text-transform: uppercase;
+  }
+  .tree-leaf.is-selected .kind { color: var(--accent); opacity: .8; }
+
+  /* 中：画布 */
+  .canvas { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+  .canvas-bar {
+    height: 34px; flex: 0 0 34px; display: flex; align-items: center; gap: 8px;
+    padding: 0 10px; border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .segmented { display: flex; background: var(--bg); border-radius: 5px; padding: 2px; gap: 1px; }
+  .segmented button {
+    height: 22px; padding: 0 9px; border: 0; border-radius: 4px;
+    background: transparent; color: var(--ink-3); font-size: 11.5px;
+    transition: background 120ms, color 120ms;
+  }
+  .segmented button:hover { color: var(--ink); }
+  .segmented button[aria-pressed="true"] {
+    background: var(--surface); color: var(--ink); font-weight: 600;
+    box-shadow: var(--shadow-sm);
+  }
+  .canvas-bar .spacer { flex: 1; }
+  .ghost-btn {
+    height: 24px; padding: 0 8px; border: 1px solid transparent;
+    background: transparent; border-radius: 5px;
+    color: var(--ink-3); font-size: 11.5px;
+    display: inline-flex; align-items: center; gap: 5px;
+    transition: background 120ms, color 120ms, border-color 120ms;
+  }
+  .ghost-btn:hover { background: var(--bg); color: var(--ink); border-color: var(--line); }
+
+  .breadcrumb {
+    height: 26px; flex: 0 0 26px; display: flex; align-items: center; gap: 5px;
+    padding: 0 12px; font: 11px var(--mono); color: var(--ink-3);
+    border-bottom: 1px solid var(--line); background: var(--sunk);
+  }
+  .breadcrumb b { color: var(--ink); font-weight: 500; }
+  .breadcrumb .sep { color: var(--ink-4); }
+
+  .stage {
+    flex: 1; position: relative; min-height: 0; overflow: hidden;
+    background-color: var(--bg);
+    background-image: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--ink) 9%, transparent) 1px, transparent 0);
+    background-size: 18px 18px;
+  }
+  .stage > svg#graph { display: block; width: 100%; height: 100%; }
+  .welcome svg, .recent-row svg, .welcome-actions svg { flex-shrink: 0; }
+
+  /* 图里元素：三层 —— 画布(灰) → 文件容器(半透白) → 节点(纯白) */
+  .g-file-box { fill: color-mix(in srgb, var(--surface) 62%, transparent); stroke: var(--line); stroke-width: 1; }
+  .g-file-box.is-active { stroke: var(--accent-line); stroke-width: 1.5; }
+  .g-file-title { font: 500 11px var(--mono); fill: var(--ink-2); }
+  .g-file-meta { font: 400 9px var(--mono); fill: var(--ink-4); }
+  .g-node-box { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1; transition: stroke 110ms; }
+  .g-node-label { font: 500 12px var(--sans); fill: var(--ink); }
+  .g-node-kind { font: 400 8.5px var(--mono); fill: var(--ink-4); letter-spacing: .04em; }
+  .g-node.is-entry .g-node-box { stroke: var(--accent); stroke-width: 1.5; fill: var(--accent-soft); }
+  .g-node.is-entry .g-node-label { fill: var(--accent); font-weight: 600; }
+  .g-node.is-entry .g-node-kind { fill: var(--accent); opacity: .75; }
+  .g-node.is-selected .g-node-box { stroke: var(--ink); stroke-width: 2; }
+  .g-node { cursor: pointer; }
+  .g-node:hover .g-node-box { stroke: var(--ink-2); }
+  .g-node.is-dim { opacity: .34; }
+  .g-node.is-hi .g-node-box { stroke: var(--ink); stroke-width: 2; }
+
+  .g-edge { fill: none; stroke: var(--line-strong); stroke-width: 1.2; transition: opacity 120ms, stroke-width 120ms; }
+  .g-edge.is-call { stroke: var(--accent); stroke-width: 1.5; opacity: .72; }
+  .g-edge.is-call.strong-edge { stroke-width: 2; opacity: .95; }
+  .g-edge.is-call.weak-edge { stroke-width: 1.2; opacity: .5; }
+  .g-edge.weak-edge { stroke: var(--ink-2); stroke-width: 1.3; opacity: .8; }
+  .g-edge.is-strong { stroke-width: 2.2; opacity: 1; }
+  .g-edge.is-dim { opacity: .1; }
+
+  .g-pkg { fill: none; stroke: var(--line); }
+  .g-pkg-label { font: 400 10px var(--mono); fill: var(--ink-3); }
+
+  .stage-tooltip {
+    position: absolute; pointer-events: none; z-index: 5;
+    padding: 6px 9px; border-radius: 5px;
+    background: var(--ink); color: var(--surface);
+    font: 11px var(--mono); box-shadow: var(--shadow-md);
+    opacity: 0; transition: opacity 100ms; white-space: nowrap;
+  }
+  .stage-tooltip.show { opacity: 1; }
+
+  .stage-legend {
+    position: absolute; left: 12px; bottom: 10px;
+    display: flex; align-items: center; gap: 12px;
+    padding: 5px 9px; border-radius: 5px;
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    border: 1px solid var(--line);
+    font: 10px var(--sans); color: var(--ink-3);
+    backdrop-filter: blur(6px);
+  }
+  .legend-item { display: flex; align-items: center; gap: 5px; }
+  .legend-line { width: 14px; height: 2px; border-radius: 1px; }
+  .legend-line.call { background: var(--accent); }
+  .legend-line.weak { background: var(--line-strong); }
+
+  /* ── 星图：独立深色舞台，切进去就换场景 ─────────────────────── */
+  .stage > svg#graph[hidden] { display: none; }
+  #galaxy { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #galaxy[hidden] { display: none; }
+  .stage.is-galaxy {
+    background-color: #0a0908;
+    background-image:
+      radial-gradient(ellipse 70% 55% at 50% 45%, rgba(242,118,46,.10), transparent 70%),
+      radial-gradient(ellipse 55% 45% at 22% 18%, rgba(90,140,190,.07), transparent 70%),
+      radial-gradient(circle at 1px 1px, rgba(255,255,255,.05) 1px, transparent 0);
+    background-size: auto, auto, 24px 24px;
+  }
+  .stage.is-galaxy .stage-legend {
+    background: rgba(20,18,15,.72); border-color: #2b2822; color: #7c776a;
+  }
+  .stage.is-galaxy .legend-line.weak { background: #3c3931; }
+  .stage-tooltip.dark { background: #f3f1ea; color: #121110; }
+
+  /* 空状态画布 */
+  .empty-stage {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 4px; text-align: center;
+  }
+  .empty-stage h2 { margin: 14px 0 0; font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+  .empty-stage p { margin: 0; color: var(--ink-3); font-size: 13px; max-width: 320px; }
+  .empty-actions { display: flex; gap: 8px; margin-top: 16px; }
+  .btn-ghost {
+    height: 30px; padding: 0 13px; border-radius: var(--r);
+    background: var(--surface); border: 1px solid var(--line-strong);
+    color: var(--ink-2); font-size: 12px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px;
+    transition: background 120ms, border-color 120ms;
+  }
+  .btn-ghost:hover { background: var(--sunk); border-color: var(--ink-4); }
+  .recent { margin-top: 26px; width: 290px; text-align: left; }
+  .recent-label {
+    font: 500 10px var(--mono); text-transform: uppercase; letter-spacing: .06em;
+    color: var(--ink-3); padding: 0 8px 6px;
+  }
+  .recent-row {
+    display: flex; align-items: center; gap: 9px; width: 100%;
+    padding: 7px 8px; border: 0; border-radius: 5px;
+    background: none; text-align: left; font-size: 12.5px; color: var(--ink-2);
+    transition: background 100ms;
+  }
+  .recent-row:hover { background: var(--surface); color: var(--ink); }
+  .recent-row .mono { font: 11px var(--mono); color: var(--ink-4); margin-left: auto; }
+
+  /* 右：概览 / 检查 320 */
+  .rail {
+    width: 300px; flex: 0 0 300px; display: flex; flex-direction: column;
+    background: var(--surface); border-left: 1px solid var(--line); min-height: 0;
+  }
+  .tabs { display: flex; gap: 0; padding: 0 8px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
+  .tab {
+    height: 34px; padding: 0 9px; background: none; border: 0;
+    border-bottom: 1.5px solid transparent; margin-bottom: -1px;
+    color: var(--ink-3); font-size: 12px; font-weight: 500;
+    transition: color 120ms, border-color 120ms;
+  }
+  .tab:hover { color: var(--ink); }
+  .tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }
+  .tab:disabled { color: var(--ink-4); cursor: default; }
+  .rail-body { flex: 1; overflow: auto; padding: 12px 14px 20px; }
+
+  .section + .section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+  .section-label {
+    font: 500 10px var(--mono); text-transform: uppercase; letter-spacing: .06em;
+    color: var(--ink-3); margin-bottom: 9px;
+  }
+
+  .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
+  .stat {
+    background: var(--surface); padding: 10px 11px;
+  }
+  .stat b {
+    display: block; font-size: 19px; font-weight: 600; letter-spacing: -.02em;
+    font-variant-numeric: tabular-nums; line-height: 1.15;
+  }
+  .stat span { font: 10px var(--mono); color: var(--ink-3); }
+  .stat.wide { grid-column: span 2; display: flex; align-items: baseline; gap: 8px; padding: 9px 11px; }
+  .stat.wide b { display: inline; font-size: 13px; }
+  .stat.wide span { flex: 1; }
+  .stat .badge {
+    font: 500 9px var(--sans); padding: 2px 6px; border-radius: 999px;
+    background: var(--warn-soft); color: var(--warn);
+  }
+
+  .row-list { display: flex; flex-direction: column; gap: 1px; }
+  .sig-row {
+    display: grid; grid-template-columns: 16px 1fr auto; align-items: center; gap: 8px;
+    padding: 6px 6px; border-radius: 5px; width: 100%;
+    background: none; border: 0; text-align: left; font-size: 12px; color: var(--ink-2);
+    transition: background 100ms, color 100ms;
+  }
+  .sig-row:hover { background: var(--bg); color: var(--ink); }
+  .sig-row .mono { font: 10px var(--mono); color: var(--ink-4); }
+  .sig-glyph {
+    font: 600 10px var(--mono); color: var(--accent); text-align: center;
+  }
+  .sig-glyph.mute { color: var(--ink-4); }
+
+  .hint-card {
+    padding: 10px 11px; border-radius: var(--r);
+    background: var(--sunk); border: 1px solid var(--line);
+    font-size: 12px; color: var(--ink-2); line-height: 1.55;
+  }
+  .hint-card ol { margin: 0; padding-left: 16px; }
+  .hint-card li + li { margin-top: 5px; }
+  .hint-card .lead { color: var(--ink-3); font-size: 11.5px; margin-bottom: 7px; }
+
+  /* 检查器 */
+  .ins-kind {
+    display: inline-flex; align-items: center; gap: 5px;
+    font: 500 10px var(--mono); text-transform: uppercase; letter-spacing: .05em;
+    color: var(--accent); margin-bottom: 5px;
+  }
+  .ins-title {
+    margin: 0 0 3px; font: 600 17px/1.3 var(--mono); letter-spacing: -.02em;
+    word-break: break-all;
+  }
+  .ins-file { font: 11px var(--mono); color: var(--ink-3); word-break: break-all; }
+  .ins-actions { display: flex; gap: 6px; margin: 14px 0 0; }
+  .ins-actions .btn-primary { flex: 1; justify-content: center; }
+  .fact-row {
+    display: grid; grid-template-columns: 62px 1fr; gap: 8px;
+    padding: 5px 0; font-size: 12px;
+  }
+  .fact-row dt { color: var(--ink-3); }
+  .fact-row dd { margin: 0; color: var(--ink); }
+  .fact-row dd.mono { font-family: var(--mono); font-size: 11px; }
+
+  .conf {
+    display: inline-flex; align-items: center; gap: 4px;
+    font: 10px var(--mono); padding: 1px 6px; border-radius: 999px;
+  }
+  .conf.high { background: var(--ok-soft); color: var(--ok); }
+  .conf.mid { background: var(--warn-soft); color: var(--warn); }
+  .conf.low { background: var(--sunk); color: var(--ink-3); border: 1px solid var(--line); }
+
+  /* ── 底栏 ─────────────────────────────────────────────────────── */
+  .statusbar {
+    height: 26px; flex: 0 0 26px; display: flex; align-items: center; gap: 14px;
+    padding: 0 12px; background: var(--surface);
+    border-top: 1px solid var(--line);
+    font: 10.5px var(--mono); color: var(--ink-3);
+  }
+  .statusbar b { color: var(--ink-2); font-weight: 500; }
+  .statusbar .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--ok); }
+  .statusbar .spacer { flex: 1; }
+
+  /* ── Chat：常驻第四列，可收成 44px 竖条 ───────────────────────── */
+  .drawer {
+    width: 320px; flex: 0 0 320px;
+    background: var(--surface); border-left: 1px solid var(--line);
+    display: flex; flex-direction: column; min-height: 0;
+    transition: flex-basis 180ms cubic-bezier(.2,.8,.2,1);
+  }
+  .drawer.collapsed { flex: 0 0 44px; width: 44px; }
+  .drawer-head {
+    height: 34px; flex: 0 0 34px; display: flex; align-items: center; gap: 6px;
+    padding: 0 6px 0 12px; border-bottom: 1px solid var(--line);
+  }
+  .drawer.collapsed .drawer-head {
+    height: auto; flex: 0 0 auto; flex-direction: column;
+    padding: 8px 0 10px; border-bottom: 0; gap: 8px;
+  }
+  .drawer-head .title {
+    font-size: 11px; font-weight: 600; letter-spacing: .06em;
+    text-transform: uppercase; color: var(--ink-3); flex: 1;
+  }
+  .drawer.collapsed .drawer-head .title {
+    flex: 0 0 auto; writing-mode: vertical-rl; letter-spacing: .18em;
+    font-size: 10px; margin-top: 2px;
+  }
+  .drawer.collapsed .drawer-body,
+  .drawer.collapsed .drawer-foot { display: none; }
+  .drawer-body { flex: 1; overflow: auto; padding: 12px 12px 8px; display: flex; flex-direction: column; gap: 11px; }
+  .ctx-chip {
+    display: inline-flex; align-items: center; gap: 5px; align-self: flex-start;
+    font: 11px var(--mono); padding: 3px 8px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-line);
+  }
+  .msg { font-size: 12.5px; line-height: 1.62; }
+  .msg.user {
+    align-self: flex-end; max-width: 90%;
+    background: var(--ink); color: var(--surface);
+    padding: 7px 10px; border-radius: 9px 9px 3px 9px;
+  }
+  .msg.bot { color: var(--ink-2); }
+  .msg.bot strong { color: var(--ink); font-weight: 600; }
+  .msg.bot code { font: 11px var(--mono); background: var(--sunk); border: 1px solid var(--line); padding: 1px 4px; border-radius: 3px; color: var(--ink); }
+  .drawer-foot { padding: 9px 11px 11px; border-top: 1px solid var(--line); flex-shrink: 0; }
+  .composer {
+    display: flex; align-items: flex-end; gap: 7px;
+    border: 1px solid var(--line-strong); border-radius: 8px;
+    padding: 6px 6px 6px 9px; background: var(--sunk);
+    transition: border-color 120ms, box-shadow 120ms;
+  }
+  .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .composer textarea {
+    flex: 1; border: 0; background: none; resize: none; outline: none;
+    font: 12.5px/1.5 var(--sans); color: var(--ink); max-height: 96px; min-height: 19px;
+    padding: 2px 0;
+  }
+  .composer textarea::placeholder { color: var(--ink-4); }
+  .send-btn {
+    width: 25px; height: 25px; flex-shrink: 0; border-radius: 5px;
+    background: var(--accent); color: #fff; border: 0;
+    display: grid; place-items: center;
+  }
+  .send-btn:hover { background: var(--accent-hover); }
+  .composer-hint { margin: 5px 2px 0; font: 10px var(--mono); color: var(--ink-4); }
+
+  /* ── 命令面板 ─────────────────────────────────────────────────── */
+  .scrim {
+    position: absolute; inset: 0; z-index: 40;
+    background: color-mix(in srgb, var(--ink) 22%, transparent);
+    backdrop-filter: blur(2px);
+    opacity: 0; pointer-events: none; transition: opacity 140ms;
+  }
+  .scrim.show { opacity: 1; pointer-events: auto; }
+  .palette {
+    position: absolute; z-index: 41; left: 50%; top: 96px; transform: translateX(-50%) translateY(-6px);
+    width: 520px; max-height: 400px; display: flex; flex-direction: column;
+    background: var(--surface); border: 1px solid var(--line-strong);
+    border-radius: 10px; box-shadow: var(--shadow-lg); overflow: hidden;
+    opacity: 0; pointer-events: none; transition: opacity 140ms, transform 140ms;
+  }
+  .palette.show { opacity: 1; pointer-events: auto; transform: translateX(-50%); }
+  .palette-input {
+    display: flex; align-items: center; gap: 9px; padding: 0 13px; height: 42px;
+    border-bottom: 1px solid var(--line); flex-shrink: 0;
+  }
+  .palette-input input {
+    flex: 1; border: 0; outline: none; background: none;
+    font: 13.5px var(--sans); color: var(--ink);
+  }
+  .palette-input input::placeholder { color: var(--ink-4); }
+  .palette-list { overflow: auto; padding: 6px; }
+  .palette-group {
+    font: 500 9.5px var(--mono); text-transform: uppercase; letter-spacing: .07em;
+    color: var(--ink-3); padding: 7px 8px 4px;
+  }
+  .palette-item {
+    display: flex; align-items: center; gap: 9px; width: 100%;
+    padding: 7px 9px; border: 0; border-radius: 5px; background: none;
+    text-align: left; font-size: 12.5px; color: var(--ink-2);
+  }
+  .palette-item .mono { font: 10.5px var(--mono); color: var(--ink-4); margin-left: auto; }
+  .palette-item.active, .palette-item:hover { background: var(--bg); color: var(--ink); }
+  .palette-item.active .mono { color: var(--accent); }
+
+  /* 分析中进度 */
+  .progress-strip {
+    display: flex; align-items: center; gap: 9px;
+    padding: 6px 12px; background: var(--accent-soft);
+    border-bottom: 1px solid var(--accent-line);
+    font-size: 11.5px; color: var(--accent);
+  }
+  .progress-strip[hidden] { display: none; }
+  .progress-strip .bar {
+    flex: 1; height: 3px; border-radius: 2px; background: var(--accent-line); overflow: hidden;
+  }
+  .progress-strip .bar i { display: block; height: 100%; width: 42%; background: var(--accent); border-radius: 2px; }
+
+  /* ── 空状态：没有快照时不该摆三个空壳 ─────────────────────── */
+  body.is-empty .aside,
+  body.is-empty .rail,
+  body.is-empty .canvas-bar,
+  body.is-empty .breadcrumb { display: none; }
+  body.is-empty .searchbtn { opacity: .5; pointer-events: none; }
+  body.is-empty .topbar-actions .btn-primary { display: none; }
+  body.is-empty .stage {
+    background-image: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--ink) 5%, transparent) 1px, transparent 0);
+  }
+
+  .welcome {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding-bottom: 40px;
+  }
+  .welcome-mark {
+    width: 44px; height: 44px; border-radius: 12px;
+    background: var(--surface); border: 1px solid var(--line-strong);
+    display: grid; place-items: center; box-shadow: var(--shadow-sm);
+  }
+  .welcome h1 {
+    margin: 20px 0 6px; font-size: 21px; font-weight: 600; letter-spacing: -.02em;
+  }
+  .welcome p { margin: 0; color: var(--ink-3); font-size: 13px; }
+  .welcome-actions { display: flex; gap: 8px; margin-top: 20px; }
+  .welcome-actions .btn-primary { height: 32px; padding: 0 15px; font-size: 12.5px; }
+  .welcome-actions .btn-ghost { height: 32px; }
+
+  .recent-block { margin-top: 34px; width: 320px; }
+  .recent-block .lbl {
+    font: 500 10px var(--mono); text-transform: uppercase; letter-spacing: .07em;
+    color: var(--ink-3); padding: 0 8px 7px;
+  }
+  .recent-row {
+    display: flex; align-items: center; gap: 9px; width: 100%;
+    padding: 8px 9px; border: 1px solid transparent; border-radius: 6px;
+    background: none; text-align: left; font-size: 12.5px; color: var(--ink-2);
+    transition: background 100ms, border-color 100ms;
+  }
+  .recent-row:hover { background: var(--surface); border-color: var(--line); color: var(--ink); }
+  .recent-row .mono { font: 10.5px var(--mono); color: var(--ink-4); margin-left: auto; }
+  .recent-row svg { color: var(--ink-4); flex-shrink: 0; }
+  .welcome-foot {
+    position: absolute; bottom: 56px; left: 0; right: 0; text-align: center;
+    font: 10.5px var(--mono); color: var(--ink-4);
+  }
+
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0;
+  }
+</style>
+</head>
+<body>
+<div id="design-archive-note" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#1b1a16;color:#f4f2ec;font:12px/1.5 -apple-system,'SF Pro Text',sans-serif;padding:9px 14px;display:flex;align-items:center;gap:9px">
+  <b style="font-size:11px;letter-spacing:.06em;text-transform:uppercase;opacity:.6">存档</b>
+  <span>这是设计意图的静态稿，按钮都不生效。</span>
+  <span style="opacity:.55">实际界面跑在</span>
+  <code style="background:rgba(255,255,255,.12);padding:1px 6px;border-radius:3px;font-family:ui-monospace,monospace">cd apps/desktop && npm run dev</code>
+  <span style="opacity:.55">→</span>
+  <code style="background:rgba(255,255,255,.12);padding:1px 6px;border-radius:3px;font-family:ui-monospace,monospace">localhost:1420</code>
+</div>
+<style>body{padding-top:34px}</style>
+
+<div class="app" id="app">
+
+  <header class="topbar">
+    <div class="brand">
+      <i class="mark"></i>
+      <span class="brand-name">CodeLattice</span>
+    </div>
+    <div class="divider"></div>
+    <div class="project">
+      <span id="proj-name">codelattice</span>
+      <span class="snap" id="proj-meta">rust · 15 节点</span>
+    </div>
+
+    <button class="searchbtn" id="search-open">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+        <circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14" stroke-linecap="round"/>
+      </svg>
+      <span>搜索符号、文件、调用</span>
+      <kbd>⌘K</kbd>
+    </button>
+
+    <div class="topbar-actions">
+      <button class="btn-primary" id="analyze-btn">
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="M3 12.5V7M8 12.5V3.5M13 12.5v-3" stroke-linecap="round"/>
+        </svg>
+        分析项目
+      </button>
+      <button class="icon-btn" title="设置" aria-label="设置">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+          <circle cx="8" cy="8" r="2.2"/>
+          <path d="M8 1.6v1.6M8 12.8v1.6M14.4 8h-1.6M3.2 8H1.6M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1M12.5 12.5l-1.1-1.1M4.6 4.6L3.5 3.5" stroke-linecap="round"/>
+        </svg>
+      </button>
+      <button class="icon-btn" id="theme-btn" title="切换主题" aria-label="切换主题">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+          <path d="M8 1.5a6.5 6.5 0 100 13 3 3 0 010-6 3 3 0 000-7z" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <button class="icon-btn" id="chat-btn" title="对话 ⌘J" aria-label="打开对话">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+          <path d="M13.5 8.6c0 2.5-2.5 4.5-5.5 4.5-1 0-2-.2-2.8-.6L2 13.5l1.2-2.6A4.3 4.3 0 012.5 8.6C2.5 6.1 5 4.1 8 4.1s5.5 2 5.5 4.5z" stroke-linejoin="round"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="progress-strip" id="progress" hidden>
+    <span>解析 calls.rs · 正在匹配调用点</span>
+    <span class="bar"><i></i></span>
+    <button class="ghost-btn" style="height:20px;font-size:11px">取消</button>
+  </div>
+
+  <div class="body">
+    <!-- 结构树 -->
+    <aside class="aside">
+      <div class="panel-head">
+        <span class="panel-title">结构</span>
+        <button class="icon-btn" style="width:22px;height:22px" title="收起" aria-label="收起结构树">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 3L5 8l5 5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+      <div class="tree" id="tree"></div>
+    </aside>
+
+    <!-- 画布 -->
+    <section class="canvas">
+      <div class="canvas-bar">
+        <div class="segmented" role="group" aria-label="视图">
+          <button id="view-structure" aria-pressed="true">结构</button>
+          <button id="view-galaxy" aria-pressed="false">星图</button>
+        </div>
+        <span style="width:1px;height:14px;background:var(--line)"></span>
+        <div class="segmented" role="group" aria-label="图层级" id="level-group">
+          <button aria-pressed="false">模块</button>
+          <button aria-pressed="false">文件</button>
+          <button aria-pressed="true">符号</button>
+        </div>
+        <div class="spacer"></div>
+        <button class="ghost-btn" title="静态稿：这个按钮只是示意，没有功能" disabled style="opacity:.45;cursor:default">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          适应
+        </button>
+        <button class="ghost-btn" id="chat-btn-2">问这个 ⌘J</button>
+      </div>
+
+      <div class="breadcrumb" id="crumb">
+        <b>codelattice</b><span class="sep">/</span>src<span class="sep">/</span><b>lib.rs</b>
+        <span class="sep">·</span><span>8 个符号</span>
+      </div>
+
+      <div class="stage" id="stage">
+        <svg id="graph" viewBox="0 0 592 430" preserveAspectRatio="xMidYMid meet" aria-label="符号依赖图"></svg>
+        <canvas id="galaxy" hidden aria-label="星图视图"></canvas>
+        <div class="stage-tooltip" id="tip"></div>
+        <div class="stage-legend" id="legend"></div>
+      </div>
+    </section>
+
+    <!-- 右栏 -->
+    <aside class="rail">
+      <div class="tabs" role="tablist">
+        <button class="tab" role="tab" aria-selected="true" id="tab-overview">概览</button>
+        <button class="tab" role="tab" aria-selected="false" id="tab-inspect" disabled>检查</button>
+      </div>
+      <div class="rail-body" id="rail-body"></div>
+    </aside>
+  <!-- Chat 抽屉 -->
+  <div class="drawer" id="drawer" aria-hidden="true">
+    <div class="drawer-head">
+      <span class="title">对话</span>
+      <button class="icon-btn" style="width:22px;height:22px" id="drawer-close" aria-label="收起对话" title="收起 ⌘J">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 3l5 5-5 5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+    <div class="drawer-body" id="drawer-body">
+      <span class="ctx-chip" id="ctx-chip">上下文：main</span>
+      <div class="msg user">谁在调用 main？这条链可信吗</div>
+      <div class="msg bot">
+        <strong>main 没有入边</strong>——它是 <code>src/main.rs</code> 的入口，静态分析里没有调用者。<br><br>
+        出边 4 条，都落在 <code>src/lib.rs</code>：<code>multiply</code>（0.90）、<code>new</code>（0.75）、<code>add</code>（0.65）、<code>get</code>（0.65）。<br><br>
+        <strong>0.65 那两条要打折扣</strong>：理由是 <code>call-method-name-resolved</code>，只按方法名匹配，没有接收者类型。同名方法多一处，这条边就可能指错。
+      </div>
+    </div>
+    <div class="drawer-foot">
+      <div class="composer">
+        <textarea rows="1" placeholder="问项目结构、调用链，或当前选择…"></textarea>
+        <button class="send-btn" aria-label="发送">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+      <div class="composer-hint">⏎ 发送 · ⇧⏎ 换行 · 只读你的快照，不外发</div>
+    </div>
+  </div>
+  </div>
+
+  <footer class="statusbar">
+    <span class="dot"></span><span id="st-state">就绪</span>
+    <span>符号图</span>
+    <span class="spacer"></span>
+    <span>快照 <b id="st-snap">2026-08-05 11:20</b></span>
+    <span>解析率 <b style="color:var(--warn)">0%</b></span>
+    <span>本地 · 未联网</span>
+  </footer>
+
+</div>
+
+<div class="scrim" id="scrim"></div>
+<div class="palette" id="palette">
+  <div class="palette-input">
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="var(--ink-3)" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14" stroke-linecap="round"/></svg>
+    <input id="palette-input" placeholder="搜索符号、文件…" autocomplete="off" />
+    <kbd>esc</kbd>
+  </div>
+  <div class="palette-list" id="palette-list"></div>
+</div>
+
+<script>
+// ── 数据：真实 fixture（rust-portable-smoke） ──────────────────────
+const FILES = [
+  { id: "src/main.rs", x: 28,  y: 100, w: 176, h: 300, symbols: [
+    { id: "main", label: "main", kind: "fn", entry: true, x: 46, y: 228 },
+  ]},
+  { id: "src/lib.rs", x: 226, y: 100, w: 332, h: 300, symbols: [
+    { id: "new",                label: "new",                kind: "fn",   x: 240, y: 152 },
+    { id: "add",                label: "add",                kind: "fn",   x: 240, y: 208 },
+    { id: "get",                label: "get",                kind: "fn",   x: 240, y: 264 },
+    { id: "multiply",           label: "multiply",           kind: "fn",   x: 240, y: 320 },
+    { id: "create_calculator",  label: "create_calculator",  kind: "fn",   x: 392, y: 152 },
+    { id: "_impl_Calculator",   label: "_impl_Calculator",   kind: "impl", x: 392, y: 208 },
+    { id: "Calculator",         label: "Calculator",         kind: "struct", x: 392, y: 264 },
+    { id: "add_L29",            label: "add::_L29",          kind: "fn",   x: 392, y: 320 },
+  ]},
+];
+const NODE_W = 140, NODE_H = 44;
+
+// 跨文件调用（橙）+ 文件内弱关系（灰虚线，只在选中相关节点时出现）
+const EDGES = [
+  { from: "main", to: "add",      kind: "call", conf: 0.65 },
+  { from: "main", to: "get",      kind: "call", conf: 0.65 },
+  { from: "main", to: "multiply", kind: "call", conf: 0.90 },
+  { from: "main", to: "new",      kind: "call", conf: 0.75 },
+  { from: "create_calculator", to: "Calculator", kind: "weak", conf: 0.85 },
+  { from: "new", to: "Calculator",               kind: "weak", conf: 0.85 },
+];
+
+const PKGS = ["portable-smoke", "portable_smoke · bin", "portable_smoke · lib", "repo:redacted"];
+
+const state = { selected: "main", hover: null, tab: "overview", theme: "light" };
+
+// ── 图渲染 ────────────────────────────────────────────────────────
+const SVG_NS = "http://www.w3.org/2000/svg";
+const nodeIndex = {};
+FILES.forEach(f => f.symbols.forEach(s => { nodeIndex[s.id] = { ...s, file: f.id }; }));
+
+function el(tag, attrs, text) {
+  const n = document.createElementNS(SVG_NS, tag);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  if (text != null) n.textContent = text;
+  return n;
+}
+
+function edgePath(from, to) {
+  const a = nodeIndex[from], b = nodeIndex[to];
+  const ax = a.x + NODE_W, ay = a.y + NODE_H / 2;
+  const bx = b.x,          by = b.y + NODE_H / 2;
+  const dx = bx - ax;
+  // 同文件、同一水平线：向上拱过中间的卡片，否则直线会被节点盖住
+  if (a.file === b.file && bx > ax && Math.abs(by - ay) < 2) {
+    // 同文件、同一水平线：从卡片顶边跳线，走标题下方的空白通道，不压任何节点
+    const ac = a.x + NODE_W / 2, bc = b.x + NODE_W / 2;
+    const ch = a.y - 24;
+    return `M${ac} ${a.y} C${ac} ${ch} ${bc} ${ch} ${bc} ${b.y}`;
+  }
+  const c1 = ax + dx * 0.42, c2 = bx - dx * 0.42;
+  return `M${ax} ${ay} C${c1} ${ay} ${c2} ${by} ${bx} ${by}`;
+}
+
+function renderGraph() {
+  const svg = document.getElementById("graph");
+  svg.innerHTML = "";
+
+  // 1) 包层 chip
+  let px = 28;
+  PKGS.forEach(name => {
+    const w = name.length * 6.2 + 20;
+    svg.appendChild(el("rect", { x: px, y: 24, width: w, height: 21, rx: 4, class: "g-pkg" }));
+    svg.appendChild(el("text", { x: px + 9, y: 38, class: "g-pkg-label" }, name));
+    px += w + 7;
+  });
+
+  // 2) 文件容器（在边下面）
+  FILES.forEach(f => {
+    svg.appendChild(el("rect", {
+      x: f.x, y: f.y, width: f.w, height: f.h, rx: 8, class: "g-file-box",
+    }));
+    svg.appendChild(el("text", { x: f.x + 15, y: f.y + 24, class: "g-file-title" }, f.id));
+    svg.appendChild(el("text", {
+      x: f.x + f.w - 15, y: f.y + 24, class: "g-file-meta", "text-anchor": "end",
+    }, `${f.symbols.length} 符号`));
+  });
+
+  // 3) 边：默认只画跨文件调用；文件内关系只在选中相关节点时露出来
+  const edgeLayer = el("g", {});
+  svg.appendChild(edgeLayer);
+
+  EDGES.forEach(e => {
+    const involved = state.selected === e.from || state.selected === e.to;
+    if (e.kind === "weak" && !involved) return;
+    const p = el("path", {
+      d: edgePath(e.from, e.to),
+      class: "g-edge" + (e.kind === "call" ? " is-call" : "")
+        + (e.kind === "weak" ? " weak-edge" : "")
+        + (e.conf >= 0.85 ? " strong-edge" : ""),
+    });
+    p.dataset.from = e.from; p.dataset.to = e.to;
+    if (e.kind === "weak") p.setAttribute("stroke-dasharray", "3 3");
+    // 有选中时，与选中无关的边压暗，避免整张图都在抢注意力
+    if (state.selected && !involved) p.classList.add("is-dim");
+    edgeLayer.appendChild(p);
+  });
+
+  // 4) 节点
+  FILES.forEach(f => f.symbols.forEach(s => {
+    const g = el("g", { class: "g-node" + (s.entry ? " is-entry" : "") + (state.selected === s.id ? " is-selected" : "") });
+    g.dataset.id = s.id;
+    g.appendChild(el("rect", { x: s.x, y: s.y, width: NODE_W, height: NODE_H, rx: 5, class: "g-node-box" }));
+    g.appendChild(el("text", { x: s.x + 12, y: s.y + 19, class: "g-node-label" }, s.label));
+    g.appendChild(el("text", { x: s.x + 12, y: s.y + 33, class: "g-node-kind" }, s.kind));
+    g.addEventListener("mouseenter", ev => { highlight(s.id); showTip(ev, s); });
+    g.addEventListener("mouseleave", () => { highlight(null); hideTip(); });
+    g.addEventListener("click", () => select(s.id));
+    svg.appendChild(g);
+  }));
+}
+
+// hover 高亮：只切 class，不重绘 DOM（重绘会让 mouseleave 丢失导致闪烁）
+function highlight(id) {
+  const svg = document.getElementById("graph");
+  svg.querySelectorAll(".g-node").forEach(g => {
+    const on = g.dataset.id === id;
+    g.classList.toggle("is-hi", on);
+    g.classList.toggle("is-dim", id != null && !on);
+  });
+  svg.querySelectorAll(".g-edge").forEach(p => {
+    const related = p.dataset.from === id || p.dataset.to === id;
+    p.classList.toggle("is-dim", id != null && !related);
+    if (related) p.style.strokeWidth = id ? "2.4" : "";
+  });
+  if (!id) svg.querySelectorAll(".g-edge").forEach(p => { p.style.strokeWidth = ""; });
+}
+
+function showTip(ev, s) {
+  const tip = document.getElementById("tip");
+  const box = document.getElementById("stage").getBoundingClientRect();
+  tip.textContent = `${s.label}  ·  ${s.file}`;
+  tip.classList.add("show");
+  tip.style.left = Math.min(ev.clientX - box.left + 12, box.width - 220) + "px";
+  tip.style.top = (ev.clientY - box.top + 14) + "px";
+}
+function hideTip() { document.getElementById("tip").classList.remove("show"); }
+
+// ── 结构树 ────────────────────────────────────────────────────────
+function renderTree() {
+  const tree = document.getElementById("tree");
+  tree.innerHTML = `
+    <div class="tree-group">
+      <div class="tree-group-label">crates</div>
+      <button class="tree-row open" data-toggle="src">
+        <span class="caret"><svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor"><path d="M2 1l4 3-4 3z"/></svg></span>
+        <span class="ico"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.8 4.5A1.5 1.5 0 013.3 3h3l1.4 1.6h5A1.5 1.5 0 0114.2 6v6.1a1.4 1.4 0 01-1.4 1.4H3.3a1.5 1.5 0 01-1.5-1.5z" stroke-linejoin="round"/></svg></span>
+        <span class="label">src</span>
+        <span class="count">2</span>
+      </button>
+      <div class="tree-children" id="grp-src">
+        <button class="tree-row open" data-toggle="lib">
+          <span class="caret"><svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor"><path d="M2 1l4 3-4 3z"/></svg></span>
+          <span class="ico"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 1.8h5L12.8 5v9.2H4z" stroke-linejoin="round"/><path d="M9 1.8V5h3.8"/></svg></span>
+          <span class="label">lib.rs</span>
+          <span class="count">8</span>
+        </button>
+        <div class="tree-children" id="grp-lib">
+          ${FILES[1].symbols.map(s => `
+            <button class="tree-leaf${state.selected === s.id ? " is-selected" : ""}" data-node="${s.id}">
+              <span class="label">${s.label}</span>
+              <span class="kind">${s.kind}</span>
+            </button>`).join("")}
+        </div>
+        <button class="tree-row open" data-toggle="main">
+          <span class="caret"><svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor"><path d="M2 1l4 3-4 3z"/></svg></span>
+          <span class="ico"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 1.8h5L12.8 5v9.2H4z" stroke-linejoin="round"/><path d="M9 1.8V5h3.8"/></svg></span>
+          <span class="label">main.rs</span>
+          <span class="count">1</span>
+        </button>
+        <div class="tree-children" id="grp-main">
+          <button class="tree-leaf${state.selected === "main" ? " is-selected" : ""}" data-node="main">
+            <span class="entry-dot"></span>
+            <span class="label">main</span>
+            <span class="kind">fn</span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="tree-group">
+      <div class="tree-group-label">packages</div>
+      <button class="tree-row open" data-toggle="pkg">
+        <span class="caret"><svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor"><path d="M2 1l4 3-4 3z"/></svg></span>
+        <span class="ico"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8l5.2 2.6v7.2L8 14.2 2.8 11.6V4.4z" stroke-linejoin="round"/><path d="M2.8 4.4L8 7l5.2-2.6M8 7v7.2"/></svg></span>
+        <span class="label">crate 容器</span>
+        <span class="count">4</span>
+      </button>
+      <div class="tree-children" id="grp-pkg">
+        ${PKGS.map(p => `<button class="tree-leaf"><span class="label" style="font-family:var(--mono);font-size:11px">${p}</span></button>`).join("")}
+      </div>
+    </div>`;
+
+  tree.querySelectorAll("[data-toggle]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const grp = document.getElementById("grp-" + btn.dataset.toggle);
+      const collapsed = grp.classList.toggle("collapsed");
+      btn.classList.toggle("open", !collapsed);
+    });
+  });
+  tree.querySelectorAll("[data-node]").forEach(btn => {
+    btn.addEventListener("click", () => select(btn.dataset.node));
+  });
+}
+
+// ── 右栏 ──────────────────────────────────────────────────────────
+function renderRail() {
+  const rail = document.getElementById("rail-body");
+  const sel = state.selected ? nodeIndex[state.selected] : null;
+
+  document.getElementById("tab-inspect").disabled = !sel;
+  document.getElementById("tab-overview").setAttribute("aria-selected", String(state.tab === "overview"));
+  document.getElementById("tab-inspect").setAttribute("aria-selected", String(state.tab === "inspect"));
+
+  if (state.tab === "inspect" && sel) {
+    const out = EDGES.filter(e => e.from === sel.id);
+    const inc = EDGES.filter(e => e.to === sel.id);
+    const conf = e => {
+      const c = e.conf;
+      return `<span class="conf ${c >= 0.85 ? "high" : c >= 0.7 ? "mid" : "low"}">${c.toFixed(2)}</span>`;
+    };
+    rail.innerHTML = `
+      <span class="ins-kind">
+        <svg width="9" height="9" viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="8" r="4"/></svg>
+        ${sel.kind === "fn" ? "函数" : sel.kind === "struct" ? "结构体" : "实现块"}
+      </span>
+      <h2 class="ins-title">${sel.label}</h2>
+      <div class="ins-file">${sel.file}</div>
+
+      <div class="ins-actions">
+        <button class="btn-primary">
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2.5 13.5l1-3.5L11 2.5l2.5 2.5-7.5 7.5z" stroke-linejoin="round"/></svg>
+          解释 ⌘E
+        </button>
+        <button class="btn-ghost">定位源码</button>
+      </div>
+
+      <div class="section" style="margin-top:18px">
+        <div class="section-label">事实</div>
+        <dl style="margin:0">
+          <div class="fact-row"><dt>出边</dt><dd>${out.length} 条</dd></div>
+          <div class="fact-row"><dt>入边</dt><dd>${inc.length} 条${inc.length === 0 ? " · 没有调用者" : ""}</dd></div>
+          <div class="fact-row"><dt>所属</dt><dd class="mono">${sel.file}</dd></div>
+          <div class="fact-row"><dt>层级</dt><dd>符号</dd></div>
+        </dl>
+      </div>
+
+      ${out.length ? `
+      <div class="section">
+        <div class="section-label">出边</div>
+        <div class="row-list">
+          ${out.map(e => `
+            <button class="sig-row" data-node="${e.to}">
+              <span class="sig-glyph${e.kind === "call" ? "" : " mute"}">${e.kind === "call" ? "→" : "⇢"}</span>
+              <span style="font-family:var(--mono);font-size:11.5px">${nodeIndex[e.to].label}</span>
+              ${conf(e)}
+            </button>`).join("")}
+        </div>
+      </div>` : ""}
+
+      ${inc.length ? `
+      <div class="section">
+        <div class="section-label">入边</div>
+        <div class="row-list">
+          ${inc.map(e => `
+            <button class="sig-row" data-node="${e.from}">
+              <span class="sig-glyph${e.kind === "call" ? "" : " mute"}">${e.kind === "call" ? "←" : "⇠"}</span>
+              <span style="font-family:var(--mono);font-size:11.5px">${nodeIndex[e.from].label}</span>
+              ${conf(e)}
+            </button>`).join("")}
+        </div>
+      </div>` : ""}
+
+      <div class="section">
+        <div class="section-label">置信度说明</div>
+        <div class="hint-card">
+          ${out.length === 0 ? "这个符号没有出边。" :
+            out.every(e => e.conf >= 0.85)
+              ? "全部是高置信边：同模块或同文件内解析到，接收者类型明确。"
+              : "<b style='color:var(--ink)'>0.65 的边只按方法名匹配</b>，没有接收者类型。同名方法多一处就可能指错，别当硬依赖用。"}
+        </div>
+      </div>`;
+  } else {
+    rail.innerHTML = `
+      <div class="section" style="margin-top:2px">
+        <div class="section-label">这个快照</div>
+        <div class="stat-grid">
+          <div class="stat"><b>15</b><span>节点</span></div>
+          <div class="stat"><b>25</b><span>边</span></div>
+          <div class="stat"><b>5</b><span>调用边</span></div>
+          <div class="stat"><b>2</b><span>文件</span></div>
+          <div class="stat wide">
+            <b>0%</b><span>调用解析率</span><span class="badge">偏低</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-label">从这里开始</div>
+        <div class="hint-card">
+          <div class="lead">优先看入口，再看它依赖谁</div>
+          <ol>
+            <li>打开 <b style="color:var(--ink)">main</b> —— 唯一的入口</li>
+            <li>看它 4 条出边落在哪两个文件</li>
+            <li>对 0.65 的边保持怀疑</li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-label">出度最高</div>
+        <div class="row-list">
+          <button class="sig-row" data-node="main"><span class="sig-glyph">4</span><span style="font-family:var(--mono);font-size:11.5px">main</span><span class="mono">main.rs</span></button>
+          <button class="sig-row" data-node="create_calculator"><span class="sig-glyph mute">1</span><span style="font-family:var(--mono);font-size:11.5px">create_calculator</span><span class="mono">lib.rs</span></button>
+          <button class="sig-row" data-node="new"><span class="sig-glyph mute">1</span><span style="font-family:var(--mono);font-size:11.5px">new</span><span class="mono">lib.rs</span></button>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-label">边界</div>
+        <div class="hint-card" style="font-size:11.5px;color:var(--ink-3)">
+          9 条静态分析限制，比如宏不展开、不做类型推断。<b style="color:var(--ink-2)">图上看不到的东西不代表不存在。</b>
+        </div>
+      </div>`;
+  }
+
+  rail.querySelectorAll("[data-node]").forEach(btn => {
+    btn.addEventListener("click", () => select(btn.dataset.node));
+  });
+}
+
+function renderCrumb() {
+  const sel = state.selected ? nodeIndex[state.selected] : null;
+  const crumb = document.getElementById("crumb");
+  if (!sel) {
+    crumb.innerHTML = `<b>codelattice</b><span class="sep">·</span>没有选择`;
+    return;
+  }
+  const parts = sel.file.split("/");
+  crumb.innerHTML = `<b>codelattice</b><span class="sep">/</span>${parts[0]}<span class="sep">/</span><b>${parts[1]}</b>` +
+    `<span class="sep">·</span><b style="color:var(--accent)">${sel.label}</b>`;
+}
+
+function select(id) {
+  state.selected = id;
+  state.tab = "inspect";
+  document.getElementById("ctx-chip").textContent = "上下文：" + id;
+  renderGraph(); renderTree(); renderRail(); renderCrumb();
+  const chip = document.getElementById("ctx-chip");
+  chip.style.animation = "none";
+}
+
+// ── 命令面板 ──────────────────────────────────────────────────────
+const ALL = Object.values(nodeIndex);
+function renderPalette(q = "") {
+  const list = document.getElementById("palette-list");
+  const hit = ALL.filter(n => n.label.toLowerCase().includes(q.toLowerCase()));
+  const files = FILES.filter(f => f.id.toLowerCase().includes(q.toLowerCase()));
+  list.innerHTML = `
+    ${files.length ? `<div class="palette-group">文件</div>` + files.map(f => `
+      <button class="palette-item" data-file="${f.id}">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="var(--ink-4)" stroke-width="1.4"><path d="M4 1.8h5L12.8 5v9.2H4z" stroke-linejoin="round"/><path d="M9 1.8V5h3.8"/></svg>
+        ${f.id}<span class="mono">${f.symbols.length} 符号</span>
+      </button>`).join("") : ""}
+    ${hit.length ? `<div class="palette-group">符号</div>` + hit.map((n, i) => `
+      <button class="palette-item${i === 0 ? " active" : ""}" data-node="${n.id}">
+        <span style="font-family:var(--mono);font-size:11px;color:var(--ink-4);width:12px">${n.kind === "fn" ? "ƒ" : n.kind === "struct" ? "◇" : "≡"}</span>
+        ${n.label}<span class="mono">${n.file}</span>
+      </button>`).join("") : `<div style="padding:16px;text-align:center;color:var(--ink-3);font-size:12px">没有匹配的符号</div>`}
+  `;
+  list.querySelectorAll("[data-node]").forEach(b => b.addEventListener("click", () => {
+    select(b.dataset.node); closePalette();
+  }));
+  list.querySelectorAll("[data-file]").forEach(b => b.addEventListener("click", closePalette));
+}
+
+function openPalette() {
+  document.getElementById("scrim").classList.add("show");
+  document.getElementById("palette").classList.add("show");
+  renderPalette();
+  document.getElementById("palette-input").value = "";
+  document.getElementById("palette-input").focus();
+}
+function closePalette() {
+  document.getElementById("scrim").classList.remove("show");
+  document.getElementById("palette").classList.remove("show");
+}
+
+// ── 事件 ──────────────────────────────────────────────────────────
+document.getElementById("search-open").addEventListener("click", openPalette);
+document.getElementById("scrim").addEventListener("click", closePalette);
+document.getElementById("palette-input").addEventListener("input", e => renderPalette(e.target.value));
+document.getElementById("theme-btn").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  state.theme = next;
+});
+const chatIsOpen = () => !document.getElementById("drawer").classList.contains("collapsed");
+document.getElementById("chat-btn").addEventListener("click", () => toggleDrawer(!chatIsOpen()));
+document.getElementById("chat-btn-2").addEventListener("click", () => toggleDrawer(true));
+document.getElementById("drawer-close").addEventListener("click", () => toggleDrawer(false));
+function toggleDrawer(open) {
+  const d = document.getElementById("drawer");
+  d.classList.toggle("collapsed", !open);
+  d.setAttribute("aria-hidden", String(!open));
+}
+document.getElementById("tab-overview").addEventListener("click", () => { state.tab = "overview"; renderRail(); });
+document.getElementById("tab-inspect").addEventListener("click", () => { if (state.selected) { state.tab = "inspect"; renderRail(); } });
+document.getElementById("analyze-btn").addEventListener("click", () => {
+  const p = document.getElementById("progress");
+  p.hidden = !p.hidden;
+  document.getElementById("st-state").textContent = p.hidden ? "就绪" : "分析中";
+});
+document.querySelectorAll(".segmented button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".segmented button").forEach(x => x.setAttribute("aria-pressed", "false"));
+  b.setAttribute("aria-pressed", "true");
+}));
+
+document.addEventListener("keydown", e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); }
+  else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") { e.preventDefault(); toggleDrawer(!document.getElementById("drawer").classList.contains("open")); }
+  else if (e.key === "Escape") { closePalette(); }
+  else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    const order = ALL.map(n => n.id);
+    const i = order.indexOf(state.selected);
+    if (i < 0) return;
+    e.preventDefault();
+    const next = e.key === "ArrowDown" ? Math.min(i + 1, order.length - 1) : Math.max(i - 1, 0);
+    select(order[next]);
+  }
+});
+
+
+// ══════════════════════════════════════════════════════════════════
+// 星图视图：同一份数据，换一种读法 —— 看规模和聚类，不看精确连线
+// 力导向 + 按文件着色 + 调用边上的流动光点
+// ══════════════════════════════════════════════════════════════════
+const galaxyState = { view: "structure", nodes: [], edges: [], hover: null, selected: null, raf: 0, alive: 0 };
+
+const GAL_PALETTE = {
+  "src/main.rs":  { core: "#f2762e", halo: "rgba(242,118,46,.55)" },
+  "src/lib.rs":   { core: "#5ec8d8", halo: "rgba(94,200,216,.5)" },
+  "*":            { core: "#c9c4b6", halo: "rgba(201,196,182,.35)" },
+};
+const GAL_HUES = ["#f2762e","#e0b34a","#8fbf6a","#4fb3bf","#6d8fd6","#a78bdb","#d96f8c","#c9c4b6","#7fa79a"];
+const hexA = (hex, a) => {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
+};
+
+function buildGalaxy() {
+  if (DEMO_SCALE) { buildDemoGalaxy(); return; }
+  const pal = f => GAL_PALETTE[f] ?? GAL_PALETTE["*"];
+  const deg = {};
+  EDGES.forEach(e => { deg[e.from] = (deg[e.from] || 0) + 1; deg[e.to] = (deg[e.to] || 0) + 1; });
+
+  galaxyState.nodes = Object.values(nodeIndex).map((n, i, arr) => {
+    const p = pal(n.file);
+    const a = (i / arr.length) * Math.PI * 2;
+    const spread = n.kind === "struct" || n.entry ? 0.34 : 1;
+    return {
+      id: n.id, label: n.label, kind: n.kind, file: n.file,
+      entry: !!n.entry,
+      r: 4 + Math.min(deg[n.id] || 0, 5) * 1.6,
+      color: p.core, halo: p.halo,
+      x: Math.cos(a) * 120 * spread, y: Math.sin(a) * 120 * spread,
+      vx: 0, vy: 0,
+    };
+  });
+  galaxyState.edges = EDGES.map(e => ({
+    ...e,
+    a: galaxyState.nodes.find(n => n.id === e.from),
+    b: galaxyState.nodes.find(n => n.id === e.to),
+  }));
+}
+
+
+/** 演示规模：真实项目（CodeLattice 自测 3557 节点）才撑得起星图。
+ *  fixture 只有 15 个节点，这里按真实项目的聚类结构造 620 个，只为看密度和视觉上限。 */
+function buildDemoGalaxy() {
+  let seed = 20261024;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const CLUSTERS = [
+    { name: "crates/cli",            n: 96,  x: -0.52, y: -0.34 },
+    { name: "crates/project-model",  n: 118, x:  0.10, y: -0.46 },
+    { name: "crates/parser",         n: 88,  x:  0.56, y: -0.16 },
+    { name: "crates/graph",          n: 74,  x:  0.44, y:  0.38 },
+    { name: "crates/cangjie",        n: 62,  x: -0.10, y:  0.52 },
+    { name: "crates/objc",           n: 48,  x: -0.58, y:  0.28 },
+    { name: "webui",                 n: 66,  x:  0.02, y:  0.02 },
+    { name: "apps/desktop",          n: 68,  x: -0.30, y: -0.06 },
+  ];
+  const nodes = [], edges = [];
+  CLUSTERS.forEach((c, ci) => {
+    const color = GAL_HUES[ci % GAL_HUES.length];
+    const base = nodes.length;
+    for (let i = 0; i < c.n; i++) {
+      // 螺旋分布：中心密、边缘疏，像真的引力聚簇
+      const t = i / c.n;
+      // 中心密、外围疏：半径按幂次展开，角度加抖动，才像星团不像项链
+      const ang = t * Math.PI * 2.3 + ci * 1.1 + (rnd() - 0.5) * 3.4;
+      const rad = 6 + Math.pow(t, 1.7) * 128 + (rnd() - 0.5) * 12;
+      const hub = i === 0;
+      nodes.push({
+        id: `d${base + i}`, label: `${c.name.split("/").pop()}_${i}`,
+        kind: "symbol", file: c.name, entry: hub,
+        r: hub ? 9 : 1.6 + rnd() * rnd() * 3.4,
+        color, halo: hexA(color, 0.5),
+        x: c.x * 620 + Math.cos(ang) * rad,
+        y: c.y * 460 + Math.sin(ang) * rad,
+        vx: 0, vy: 0,
+      });
+    }
+    // 簇内：连相邻 2 个节点形成纤维，少量连回簇心
+    for (let i = 1; i < c.n; i++) {
+      for (const d of [1, 3]) {
+        const j = i - d;
+        if (j > 0) edges.push({ from: nodes[base + i].id, to: nodes[base + j].id, kind: "call", conf: 0.8, a: nodes[base + i], b: nodes[base + j] });
+      }
+      if (i % 9 === 0) edges.push({ from: nodes[base + i].id, to: nodes[base].id, kind: "weak", conf: 0.6, a: nodes[base + i], b: nodes[base] });
+    }
+    // 簇间稀疏连线
+    if (ci > 0) {
+      edges.push({ from: nodes[base].id, to: nodes[base - 1].id, kind: "call", conf: 0.7, a: nodes[base], b: nodes[base - 1] });
+    }
+  });
+  galaxyState.nodes = nodes;
+  galaxyState.edges = edges;
+  const xs = nodes.map(n => n.x), ys = nodes.map(n => n.y);
+  galaxyState.bounds = {
+    minX: Math.min(...xs), maxX: Math.max(...xs),
+    minY: Math.min(...ys), maxY: Math.max(...ys),
+  };
+  galaxyState.demo = true;
+}
+
+/** 15 个节点的力导向，跑 320 帧收敛后停手，之后只在交互时重绘 */
+function settleGalaxy() {
+  const N = galaxyState.nodes;
+  for (let step = 0; step < 320; step++) {
+    for (let i = 0; i < N.length; i++) {
+      for (let j = i + 1; j < N.length; j++) {
+        const a = N[i], b = N[j];
+        let dx = b.x - a.x, dy = b.y - a.y;
+        let d2 = dx * dx + dy * dy || 0.01;
+        const d = Math.sqrt(d2);
+        const min = a.r + b.r + 30;
+        let force = 620 / d2;
+        if (d < min) force = -(min - d) * 0.55;
+        else force = 620 / d2;
+        const fx = (dx / d) * force, fy = (dy / d) * force;
+        a.vx -= fx; a.vy -= fy; b.vx += fx; b.vy += fy;
+      }
+    }
+    galaxyState.edges.forEach(e => {
+      if (!e.a || !e.b) return;
+      const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y;
+      const d = Math.hypot(dx, dy) || 0.01;
+      const target = e.kind === "call" ? 88 : 118;
+      const f = (d - target) * 0.028;
+      const fx = (dx / d) * f, fy = (dy / d) * f;
+      e.a.vx += fx; e.a.vy += fy; e.b.vx -= fx; e.b.vy -= fy;
+    });
+    N.forEach(n => {
+      n.vx -= n.x * 0.012; n.vy -= n.y * 0.012;
+      n.vx *= 0.82; n.vy *= 0.82;
+      n.x += n.vx; n.y += n.vy;
+    });
+  }
+  // 归一化到画布
+  const xs = N.map(n => n.x), ys = N.map(n => n.y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  galaxyState.bounds = { minX, maxX, minY, maxY };
+}
+
+function fitGalaxy(w, h) {
+  const N = galaxyState.nodes;
+  const b = galaxyState.bounds;
+  const pad = 70;
+  const sw = (b.maxX - b.minX) || 1, sh = (b.maxY - b.minY) || 1;
+  const scale = Math.min((w - pad * 2) / sw, (h - pad * 2) / sh);
+  const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+  N.forEach(n => {
+    n.sx = w / 2 + (n.x - cx) * scale;
+    n.sy = h / 2 + (n.y - cy) * scale;
+  });
+}
+
+function drawGalaxy(time) {
+  const cv = document.getElementById("galaxy");
+  const stage = document.getElementById("stage");
+  const dpr = window.devicePixelRatio || 1;
+  const w = stage.clientWidth, h = stage.clientHeight;
+  if (cv.width !== w * dpr || cv.height !== h * dpr) {
+    cv.width = w * dpr; cv.height = h * dpr;
+    cv.style.width = w + "px"; cv.style.height = h + "px";
+  }
+  if (!galaxyState.nodes.length) { buildGalaxy(); if (!galaxyState.demo) settleGalaxy(); }
+  fitGalaxy(w, h);
+
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const focus = galaxyState.hover || galaxyState.selected;
+  const neighbours = new Set();
+  if (focus) {
+    galaxyState.edges.forEach(e => {
+      if (e.from === focus) neighbours.add(e.to);
+      if (e.to === focus) neighbours.add(e.from);
+    });
+  }
+  const dim = id => focus && id !== focus && !neighbours.has(id);
+
+  // 簇光晕：给每个星团一层柔光，这是"好看"的主要来源，不承载信息
+  if (galaxyState.demo) {
+    galaxyState.nodes.forEach(n => {
+      if (!n.entry || n.sx == null) return;
+      const g = ctx.createRadialGradient(n.sx, n.sy, 0, n.sx, n.sy, 132);
+      g.addColorStop(0, hexA(n.color, 0.2));
+      g.addColorStop(0.55, hexA(n.color, 0.045));
+      g.addColorStop(1, hexA(n.color, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(n.sx, n.sy, 132, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  // 边
+  galaxyState.edges.forEach(e => {
+    if (!e.a.sx) return;
+    const isCall = e.kind === "call";
+    const rel = focus && (e.from === focus || e.to === focus);
+    ctx.beginPath();
+    ctx.moveTo(e.a.sx, e.a.sy);
+    const mx = (e.a.sx + e.b.sx) / 2, my = (e.a.sy + e.b.sy) / 2;
+    const nx = -(e.b.sy - e.a.sy), ny = (e.b.sx - e.a.sx);
+    const len = Math.hypot(nx, ny) || 1;
+    const bow = isCall ? 22 : 14;
+    ctx.quadraticCurveTo(mx + (nx / len) * bow, my + (ny / len) * bow, e.b.sx, e.b.sy);
+    ctx.strokeStyle = isCall
+      ? (focus ? (rel ? "rgba(242,118,46,.75)" : "rgba(242,118,46,.08)") : "rgba(242,118,46,.34)")
+      : (focus ? (rel ? "rgba(255,255,255,.34)" : "rgba(255,255,255,.05)") : "rgba(255,255,255,.09)");
+    ctx.lineWidth = isCall ? (rel ? 1.7 : 1.1) : 0.9;
+    if (e.kind === "weak") ctx.setLineDash([3, 3]); else ctx.setLineDash([]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 调用边上跑光点：这里才是"表演"的部分，但它表达的是真实方向
+    if (isCall && !focus) {
+      const t = ((time / 2600) + (e.from.charCodeAt(0) % 10) / 10) % 1;
+      const qx = (1 - t) * (1 - t) * e.a.sx + 2 * (1 - t) * t * (mx + (nx / len) * bow) + t * t * e.b.sx;
+      const qy = (1 - t) * (1 - t) * e.a.sy + 2 * (1 - t) * t * (my + (ny / len) * bow) + t * t * e.b.sy;
+      ctx.beginPath();
+      ctx.arc(qx, qy, 1.9, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255,190,150,.95)";
+      ctx.shadowColor = "rgba(242,118,46,.9)";
+      ctx.shadowBlur = 8;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+  });
+
+  // 节点
+  galaxyState.nodes.forEach(n => {
+    if (n.sx == null) return;
+    const d = dim(n.id);
+    const isFocus = focus === n.id;
+    ctx.globalAlpha = d ? 0.18 : 1;
+
+    if (isFocus || n.entry || (focus && neighbours.has(n.id))) {
+      ctx.beginPath();
+      ctx.arc(n.sx, n.sy, n.r + 9, 0, Math.PI * 2);
+      ctx.fillStyle = n.halo;
+      ctx.globalAlpha = d ? 0.05 : 0.16;
+      ctx.fill();
+      ctx.globalAlpha = d ? 0.18 : 1;
+    }
+
+    ctx.beginPath();
+    ctx.arc(n.sx, n.sy, n.r, 0, Math.PI * 2);
+    ctx.fillStyle = n.color;
+    ctx.shadowColor = n.halo;
+    ctx.shadowBlur = isFocus ? 22 : 10;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    if (n.entry) {
+      ctx.beginPath();
+      ctx.arc(n.sx, n.sy, n.r + 3.5, 0, Math.PI * 2);
+      ctx.strokeStyle = n.color;
+      ctx.lineWidth = 1;
+      ctx.globalAlpha = d ? 0.1 : 0.6;
+      ctx.stroke();
+      ctx.globalAlpha = d ? 0.18 : 1;
+    }
+
+    // 标签：只给有分量的节点，避免糊成一团
+    const showLabel = galaxyState.demo
+      ? (isFocus || n.entry || (focus && neighbours.has(n.id)))
+      : (isFocus || n.entry || !focus || neighbours.has(n.id) || n.r > 6.5);
+    if (showLabel) {
+      ctx.font = "500 10.5px -apple-system, 'SF Pro Text', sans-serif";
+      ctx.fillStyle = isFocus ? "#fff" : "rgba(243,241,234,.62)";
+      ctx.globalAlpha = d ? 0.12 : 1;
+      ctx.fillText(n.label, n.sx + n.r + 6, n.sy + 3.5);
+      ctx.globalAlpha = d ? 0.18 : 1;
+    }
+  });
+  ctx.globalAlpha = 1;
+}
+
+function galaxyLoop(time) {
+  drawGalaxy(time);
+  galaxyState.raf = requestAnimationFrame(galaxyLoop);
+}
+
+function startGalaxy() {
+  const stage = document.getElementById("stage");
+  stage.classList.add("is-galaxy");
+  document.getElementById("graph").setAttribute("hidden", "");
+  document.getElementById("galaxy").removeAttribute("hidden");
+  document.getElementById("level-group").style.opacity = ".35";
+  document.getElementById("level-group").style.pointerEvents = "none";
+  galaxyState.selected = state.selected;
+  if (!galaxyState.nodes.length) { buildGalaxy(); if (!galaxyState.demo) settleGalaxy(); }
+  cancelAnimationFrame(galaxyState.raf);
+  galaxyState.raf = requestAnimationFrame(galaxyLoop);
+}
+
+function stopGalaxy() {
+  const stage = document.getElementById("stage");
+  stage.classList.remove("is-galaxy");
+  document.getElementById("graph").removeAttribute("hidden");
+  document.getElementById("galaxy").setAttribute("hidden", "");
+  document.getElementById("level-group").style.opacity = "";
+  document.getElementById("level-group").style.pointerEvents = "";
+  cancelAnimationFrame(galaxyState.raf);
+}
+
+const LEGEND_STRUCTURE = `
+  <span class="legend-item"><i class="legend-line call"></i>确定调用</span>
+  <span class="legend-item"><i class="legend-line weak"></i>弱关系 / 低置信</span>
+  <span class="legend-item" style="color:var(--ink-4)">悬停节点看它的边</span>`;
+
+const LEGEND_GALAXY = (demo) => `
+  <span class="legend-item"><i style="width:7px;height:7px;border-radius:50%;background:#8fbf6a;box-shadow:0 0 6px #8fbf6a"></i>一个星团 = 一份 crate / 目录</span>
+  <span class="legend-item"><i class="legend-line call"></i>光点流向 = 调用方向</span>
+  <span class="legend-item" style="color:#6b6559">${demo ? "620 节点演示 · 真实快照仅 15" : "悬停看节点"}</span>`;
+
+function setView(v) {
+  galaxyState.view = v;
+  document.getElementById("view-structure").setAttribute("aria-pressed", String(v === "structure"));
+  document.getElementById("view-galaxy").setAttribute("aria-pressed", String(v === "galaxy"));
+  if (v === "galaxy") {
+    document.getElementById("legend").innerHTML = LEGEND_GALAXY(!!DEMO_SCALE);
+    startGalaxy();
+  } else {
+    document.getElementById("legend").innerHTML = LEGEND_STRUCTURE;
+    stopGalaxy();
+  }
+}
+
+// 星图上的命中检测与点击
+(function galaxyEvents() {
+  const cv = document.getElementById("galaxy");
+  const stage = document.getElementById("stage");
+  let drag = null;
+
+  const hit = (mx, my) => galaxyState.nodes.find(n =>
+    n.sx != null && Math.hypot(n.sx - mx, n.sy - my) < n.r + 7);
+
+  cv.addEventListener("mousemove", ev => {
+    const box = cv.getBoundingClientRect();
+    const mx = ev.clientX - box.left, my = ev.clientY - box.top;
+    const n = hit(mx, my);
+    const tip = document.getElementById("tip");
+    if (n) {
+      cv.style.cursor = "pointer";
+      galaxyState.hover = n.id;
+      tip.textContent = `${n.label}  ·  ${n.file}`;
+      tip.classList.add("show", "dark");
+      tip.style.left = Math.min(mx + 14, box.width - 230) + "px";
+      tip.style.top = (my + 16) + "px";
+    } else {
+      cv.style.cursor = "grab";
+      galaxyState.hover = null;
+      tip.classList.remove("show");
+    }
+  });
+  cv.addEventListener("mouseleave", () => {
+    galaxyState.hover = null;
+    document.getElementById("tip").classList.remove("show");
+  });
+  cv.addEventListener("click", ev => {
+    const box = cv.getBoundingClientRect();
+    const n = hit(ev.clientX - box.left, ev.clientY - box.top);
+    if (n) { galaxyState.selected = n.id; select(n.id); }
+  });
+})();
+
+document.getElementById("view-structure").addEventListener("click", () => setView("structure"));
+document.getElementById("view-galaxy").addEventListener("click", () => setView("galaxy"));
+
+// ── 启动 ──────────────────────────────────────────────────────────
+const params = new URLSearchParams(location.search);
+const DEMO_SCALE = params.get("demo") === "1";
+if (params.get("dark") === "1") document.documentElement.dataset.theme = "dark";
+const isEmpty = params.get("state") === "empty";
+if (isEmpty) {
+  document.body.classList.add("is-empty");
+  document.getElementById("proj-name").textContent = "未打开项目";
+  document.getElementById("proj-meta").remove();
+  document.querySelector(".statusbar").innerHTML =
+    '<span class="dot" style="background:var(--ink-4)"></span><span>空闲</span><span class="spacer"></span>' +
+    '<span>本地 · 未联网</span>';
+  document.getElementById("drawer-body").innerHTML = `
+    <div style="margin:auto 0;text-align:center;padding:18px 6px;color:var(--ink-3)">
+      <svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"
+           style="opacity:.5;margin-bottom:10px">
+        <path d="M13.5 8.6c0 2.5-2.5 4.5-5.5 4.5-1 0-2-.2-2.8-.6L2 13.5l1.2-2.6A4.3 4.3 0 012.5 8.6C2.5 6.1 5 4.1 8 4.1s5.5 2 5.5 4.5z" stroke-linejoin="round"/>
+      </svg>
+      <div style="font-size:12px;line-height:1.6">打开一个项目后，<br>就能问它结构问题了</div>
+    </div>`;
+  document.querySelector(".drawer-foot .composer textarea").placeholder = "先选一个项目…";
+  document.querySelector(".drawer-foot .composer textarea").disabled = true;
+  document.querySelector(".drawer-foot .composer-hint").textContent = "分析在本机跑 · 代码不外发";
+  document.getElementById("stage").innerHTML = `
+    <div class="welcome">
+      <div class="welcome-mark">
+        <svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="var(--ink)" stroke-width="1.2">
+          <rect x="2" y="2" width="5" height="5" rx="1.1"/><rect x="9" y="2" width="5" height="5" rx="1.1"/>
+          <rect x="2" y="9" width="5" height="5" rx="1.1"/><path d="M11.5 9.6v3.8M9.6 11.5h3.8" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <h1>先选一个项目</h1>
+      <p>读源码做静态分析，不执行你的代码</p>
+      <div class="welcome-actions">
+        <button class="btn-primary">
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M1.8 4.5A1.5 1.5 0 013.3 3h3l1.4 1.6h5A1.5 1.5 0 0114.2 6v6.1a1.4 1.4 0 01-1.4 1.4H3.3a1.5 1.5 0 01-1.5-1.5z" stroke-linejoin="round"/></svg>
+          选择文件夹
+        </button>
+        <button class="btn-ghost">打开快照文件</button>
+      </div>
+      <div class="recent-block">
+        <div class="lbl">最近</div>
+        <button class="recent-row">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.8 4.5A1.5 1.5 0 013.3 3h3l1.4 1.6h5A1.5 1.5 0 0114.2 6v6.1a1.4 1.4 0 01-1.4 1.4H3.3a1.5 1.5 0 01-1.5-1.5z" stroke-linejoin="round"/></svg>
+          codelattice<span class="mono">rust · 2 小时前</span>
+        </button>
+        <button class="recent-row">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.8 4.5A1.5 1.5 0 013.3 3h3l1.4 1.6h5A1.5 1.5 0 0114.2 6v6.1a1.4 1.4 0 01-1.4 1.4H3.3a1.5 1.5 0 01-1.5-1.5z" stroke-linejoin="round"/></svg>
+          cangjie-toolchain<span class="mono">cangjie · 昨天</span>
+        </button>
+        <button class="recent-row">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.8 4.5A1.5 1.5 0 013.3 3h3l1.4 1.6h5A1.5 1.5 0 0114.2 6v6.1a1.4 1.4 0 01-1.4 1.4H3.3a1.5 1.5 0 01-1.5-1.5z" stroke-linejoin="round"/></svg>
+          open-nwe<span class="mono">ts · 3 天前</span>
+        </button>
+      </div>
+      <div class="welcome-foot">分析在本机跑完 · 代码和快照都不离开这台机器</div>
+    </div>`;
+} else {
+  if (params.get("sel")) { state.selected = params.get("sel"); state.tab = "inspect"; }
+  renderTree(); renderGraph(); renderRail(); renderCrumb();
+  document.getElementById("legend").innerHTML = LEGEND_STRUCTURE;
+  if (params.get("chat") === "collapsed") toggleDrawer(false);
+  if (params.get("view") === "galaxy") setTimeout(() => setView("galaxy"), 60);
+}
+document.getElementById("analyze-btn").addEventListener("click", () => {
+  document.getElementById("progress").scrollIntoView();
+});
+</script>
+</body>
+</html>

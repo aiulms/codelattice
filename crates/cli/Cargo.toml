@@ -22,6 +22,7 @@ tree-sitter-javascript = ["dep:gitnexus-javascript", "gitnexus-javascript/tree-s
 tree-sitter-c = ["dep:gitnexus-c", "gitnexus-c/tree-sitter-c"]
 tree-sitter-cpp = ["dep:gitnexus-cpp", "gitnexus-cpp/tree-sitter-cpp"]
 tree-sitter-python = ["dep:gitnexus-python", "gitnexus-python/tree-sitter-python"]
+tree-sitter-objc = ["dep:gitnexus-objc", "gitnexus-objc/tree-sitter-objc"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
@@ -38,6 +39,7 @@ gitnexus-javascript = { path = "../javascript", optional = true }
 gitnexus-c = { path = "../c", optional = true }
 gitnexus-cpp = { path = "../cpp", optional = true }
 gitnexus-python = { path = "../python", optional = true }
+gitnexus-objc = { path = "../objc", optional = true }
 gitnexus-shell = { path = "../shell" }
 gitnexus-workspace-model = { path = "../workspace-model" }
 gitnexus-analysis-engine = { path = "../analysis-engine" }

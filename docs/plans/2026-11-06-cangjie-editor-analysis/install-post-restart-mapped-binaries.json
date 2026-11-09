@@ -1,0 +1,20 @@
+{
+  "installedInode": 434408166,
+  "mappedBinaryRecords": [
+    {
+      "pid": 38730,
+      "device": "0x1000010",
+      "inode": 434408166,
+      "path": "/Users/jiangxuanyang/Desktop/CodeLattice-Tool/bin/gitnexus-rust-core-cli",
+      "matchesInstalledInode": true
+    },
+    {
+      "pid": 39609,
+      "device": "0x1000010",
+      "inode": 434408166,
+      "path": "/Users/jiangxuanyang/Desktop/CodeLattice-Tool/bin/gitnexus-rust-core-cli",
+      "matchesInstalledInode": true
+    }
+  ],
+  "oldCodexProcessStillRunning": false
+}

@@ -256,7 +256,8 @@ fn test_constructor_basic_reference_edges_use_init_symbol_as_source() {
         .filter(|e| {
             matches!(
                 e.kind,
-                gitnexus_cangjie::graph::EdgeKind::Uses
+                gitnexus_cangjie::graph::EdgeKind::Calls
+                    | gitnexus_cangjie::graph::EdgeKind::Uses
                     | gitnexus_cangjie::graph::EdgeKind::Accesses
                     | gitnexus_cangjie::graph::EdgeKind::Modifies
             )
@@ -418,7 +419,8 @@ fn test_constructor_source_mapping_not_merging_multi_init() {
         .filter(|e| {
             matches!(
                 e.kind,
-                gitnexus_cangjie::graph::EdgeKind::Uses
+                gitnexus_cangjie::graph::EdgeKind::Calls
+                    | gitnexus_cangjie::graph::EdgeKind::Uses
                     | gitnexus_cangjie::graph::EdgeKind::Accesses
                     | gitnexus_cangjie::graph::EdgeKind::Modifies
             )
@@ -570,11 +572,11 @@ fn test_constructor_call_targets_class_symbol_not_init() {
         .map(|n| n.id.as_str())
         .collect();
 
-    // 查找所有 Uses edges
+    // 构造调用必须查 Calls；类型 Uses 不能作为调用存在的证据。
     let uses_edges: Vec<_> = graph
         .edges
         .iter()
-        .filter(|e| e.kind == gitnexus_cangjie::graph::EdgeKind::Uses)
+        .filter(|e| e.kind == gitnexus_cangjie::graph::EdgeKind::Calls)
         .collect();
 
     // constructor call Uses edges 不应 target Init symbols

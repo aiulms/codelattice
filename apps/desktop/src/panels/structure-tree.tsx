@@ -112,7 +112,6 @@ function TreeRow(props: {
             className="tree-row-main"
             onClick={() => props.onToggle(item.id)}
           >
-            <span className="tree-kind">{item.kindLabel}</span>
             <span className="tree-row-label">{item.label}</span>
             {/* 文件夹语言徽标 = 子孙语言去重（展示聚合，非事实陈述） */}
             {item.languages && (

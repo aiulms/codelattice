@@ -1,0 +1,18 @@
+{
+  "binarySha256": "9327e231f949cfbfdd0e812f6cb4ed419f4c3db49dd3e4f1759dd397e107cf00",
+  "root": "/Users/jiangxuanyang/Desktop/编辑器核心/artifacts/performance-20261106/baseline-source/packages/document_core",
+  "summary": {
+    "callEdgeCount": 728,
+    "diagnosticCount": 0,
+    "edgeCount": 2301,
+    "nodeCount": 1348,
+    "packageCount": 1,
+    "sourceFileCount": 61,
+    "symbolCount": 1285
+  },
+  "complete": true,
+  "discoveredFileCount": 61,
+  "analyzedFileCount": 61,
+  "failedFiles": [],
+  "danglingEdgeCount": 0
+}

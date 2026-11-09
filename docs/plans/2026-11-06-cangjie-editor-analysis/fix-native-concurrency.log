@@ -1,0 +1,3 @@
+PASS: responses=[2, 3, 4] busy=0
+PASS: live session returned concurrent responses without busy and stayed usable
+MCP concurrency smoke passed.

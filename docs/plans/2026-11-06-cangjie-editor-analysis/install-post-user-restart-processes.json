@@ -1,0 +1,63 @@
+{
+  "installation": {
+    "sha256": "7e0d57da7088215440a705ac67122fe83433544bbfb6ce9d7a4ce2b6f53b5efc",
+    "manifestSha256": "7e0d57da7088215440a705ac67122fe83433544bbfb6ce9d7a4ce2b6f53b5efc",
+    "installedAt": "2026-11-06T04:22:45Z"
+  },
+  "processes": [
+    {
+      "pid": 3780,
+      "ppid": 3465,
+      "start": "Sat Oct 24 19:10:45 2026",
+      "command": "/Users/jiangxuanyang/Desktop/CodeLattice-Tool/bin/codelattice mcp"
+    },
+    {
+      "pid": 25975,
+      "ppid": 21642,
+      "start": "Fri Nov 6 11:53:21 2026",
+      "command": "/Users/jiangxuanyang/Desktop/CodeLattice-Tool/bin/codelattice mcp"
+    },
+    {
+      "pid": 38730,
+      "ppid": 38549,
+      "start": "Fri Nov 6 12:25:04 2026",
+      "command": "/Users/jiangxuanyang/Desktop/CodeLattice-Tool/bin/codelattice mcp"
+    },
+    {
+      "pid": 39609,
+      "ppid": 38549,
+      "start": "Fri Nov 6 12:25:13 2026",
+      "command": "/Users/jiangxuanyang/Desktop/CodeLattice-Tool/bin/codelattice mcp"
+    },
+    {
+      "pid": 45084,
+      "ppid": 44848,
+      "start": "Wed Nov 4 09:13:07 2026",
+      "command": "/Users/jiangxuanyang/Desktop/CodeLattice-Tool/bin/codelattice mcp"
+    },
+    {
+      "pid": 45348,
+      "ppid": 44784,
+      "start": "Wed Nov 4 09:13:11 2026",
+      "command": "/Users/jiangxuanyang/Desktop/CodeLattice-Tool/bin/codelattice mcp"
+    },
+    {
+      "pid": 84053,
+      "ppid": 83557,
+      "start": "Thu Nov 5 00:27:23 2026",
+      "command": "/Users/jiangxuanyang/Desktop/CodeLattice-Tool/bin/codelattice mcp"
+    },
+    {
+      "pid": 84438,
+      "ppid": 84399,
+      "start": "Fri Nov 6 09:40:47 2026",
+      "command": "/Users/jiangxuanyang/Desktop/CodeLattice-Tool/bin/codelattice mcp"
+    },
+    {
+      "pid": 92256,
+      "ppid": 92254,
+      "start": "Fri Nov 6 09:50:15 2026",
+      "command": "/Users/jiangxuanyang/Desktop/CodeLattice-Tool/bin/codelattice mcp"
+    }
+  ]
+}

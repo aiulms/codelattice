@@ -1,0 +1,13 @@
+{
+  "binarySha256": "8edf0475161268bc0b79cfea46101a5dd03dc7759c3e1bec001ae5793efa60b3",
+  "status": "succeeded",
+  "sourceFileCount": 65,
+  "parsedFileCount": 65,
+  "parseErrorCount": 0,
+  "engineCallEdgeCount": 735,
+  "facadeCallEdgeCount": 735,
+  "traceCallEdgeCount": 735,
+  "rawSymbolCount": 1328,
+  "uniqueFacadeSymbolCount": 1307,
+  "facadeCacheReady": true
+}

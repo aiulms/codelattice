@@ -1,0 +1,58 @@
+[
+  {
+    "path": "crates/cangjie/src/graph.rs",
+    "baselineSha256": "c7e941f4dfe1e02ffe21c0793de1ccf10e8cb4aa8f5d82995727eb3041fadfde",
+    "currentSha256": "579951fd3a88c3411233642993ed7fce87adf1ecd9fefc3a431d0ac35ecffb21",
+    "removedLinesFromTaskStart": 1,
+    "addedLinesFromTaskStart": 16
+  },
+  {
+    "path": "crates/cangjie/src/extractors/references.rs",
+    "baselineSha256": "040ca4dba8ccff13e87186d0f277c748275db9b7fafe5054bb0efd5eef3cb833",
+    "currentSha256": "2783a85a9aa671e1eb3230c7a4ed494a78e4ab0a24be232a91e4731cbe02c2d5",
+    "removedLinesFromTaskStart": 4,
+    "addedLinesFromTaskStart": 6
+  },
+  {
+    "path": "crates/cangjie/vendor/tree-sitter-cangjie/src/parser.c",
+    "baselineSha256": "f0424ef8568f70101edc56324eeb4ccc3a1cdf9a97fa698071d8ba08fe80bdef",
+    "currentSha256": "4af57d2f9b9b325faccec91d935ec682da03811fbd6fd9da030c5464ca84cce4",
+    "removedLinesFromTaskStart": 125739,
+    "addedLinesFromTaskStart": 135690
+  },
+  {
+    "path": "crates/cangjie/vendor/tree-sitter-cangjie/src/scanner.c",
+    "baselineSha256": "3c95a48b6ad0c3f9964329e1e5c8cc78a742a1b7f86883c6a68b8f999122ef08",
+    "currentSha256": "3c95a48b6ad0c3f9964329e1e5c8cc78a742a1b7f86883c6a68b8f999122ef08",
+    "removedLinesFromTaskStart": 0,
+    "addedLinesFromTaskStart": 0
+  },
+  {
+    "path": "crates/cli/src/mcp_server.rs",
+    "baselineSha256": "5ad704e046e612ac22a33968d072825f03fdd98987fe1eafd1c0c5502a6fe064",
+    "currentSha256": "e08247d568ecaeaf257967783abc94852e283f0724894f67d6c3c8bf9c1c4937",
+    "removedLinesFromTaskStart": 5,
+    "addedLinesFromTaskStart": 27
+  },
+  {
+    "path": "crates/cli/src/lib.rs",
+    "baselineSha256": "6003c6d04cc63ebbea79891c91b529f64980bc03966b459c56174a0edaf3bf3d",
+    "currentSha256": "076a48346546a1930728862f143b56c7ef85358f2ac2aaa9f28e2d4641be8f35",
+    "removedLinesFromTaskStart": 2,
+    "addedLinesFromTaskStart": 2
+  },
+  {
+    "path": "crates/cli/src/cangjie_bridge.rs",
+    "baselineSha256": "40f78e87f46895fbcea7d0c1a4a8b0137314544fc7e583cc4a4f0fc3dc8b1581",
+    "currentSha256": "fe48f4279f844505c2b6dfa4cdacbf44b01e22ac03e1b78688a2111fe225019f",
+    "removedLinesFromTaskStart": 3,
+    "addedLinesFromTaskStart": 3
+  },
+  {
+    "path": "crates/cli/src/engine_bridge.rs",
+    "baselineSha256": "defdd93db0e5243bd01f81c8bfd6a4c5b51880c50ff64f5210bc03bac9339b5d",
+    "currentSha256": "6db59da29da98fa04bfc0762e83bc0c0a3546d606a331b557352cf84faa7aa9b",
+    "removedLinesFromTaskStart": 0,
+    "addedLinesFromTaskStart": 26
+  }
+]

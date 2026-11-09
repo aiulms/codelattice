@@ -79,8 +79,8 @@ pub fn inspect_project_model_with_options(
 
     let need_symbols = include_symbols || include_imports || include_calls;
     let t0 = Instant::now();
-    let (symbols, symbol_diagnostics, symbol_count) = if need_symbols {
-        let inputs = build_extraction_inputs(
+    let (symbols, symbol_diagnostics, symbol_count, extraction_inputs) = if need_symbols {
+        let (inputs, extraction_inputs) = build_extraction_inputs(
             root,
             &source_result.source_ownership,
             &scan.packages,
@@ -96,9 +96,9 @@ pub fn inspect_project_model_with_options(
             crate::item::extract_symbols_from_files(&*extractor, &inputs)
         };
         let count = result.symbols.len() as u32;
-        (result.symbols, result.diagnostics, count)
+        (result.symbols, result.diagnostics, count, extraction_inputs)
     } else {
-        (vec![], vec![], 0u32)
+        (vec![], vec![], 0u32, ExtractionInputsReport::default())
     };
     let symbol_extraction_ms = t0.elapsed().as_millis() as u64;
 
@@ -197,6 +197,7 @@ pub fn inspect_project_model_with_options(
             call_external_crate_classified,
         },
         symbols: if include_symbols { symbols } else { vec![] },
+        extraction_inputs,
         symbol_diagnostics: if include_symbols {
             symbol_diagnostics
         } else {
@@ -265,6 +266,7 @@ pub fn generate_stub_output(repo_root: &str) -> ProjectModelOutput {
             call_external_crate_classified: 0,
         },
         symbols: vec![],
+        extraction_inputs: ExtractionInputsReport::default(),
         symbol_diagnostics: vec![],
         imports: vec![],
         import_diagnostics: vec![],
@@ -274,23 +276,38 @@ pub fn generate_stub_output(repo_root: &str) -> ProjectModelOutput {
     }
 }
 
-/// 从 sourceOwnership 构建提取输入
+/// 从 sourceOwnership 构建提取输入，并返回输入账本
 ///
-/// 只处理有 package owner 的 .rs 文件，跳过 outside-package 文件。
-/// 读取文件内容用于 text-level 扫描。
-/// 使用 ModulePathMap 为每个文件提供精确 modulePath。
+/// 只处理有 package owner 的 .rs 文件，跳过 outside-package 文件；被跳过的
+/// 文件必须写入 report.skipped，不能静默丢弃。`included` 直接从最终传给
+/// extract_symbols_from_files(_parallel) 的同一个 Vec 派生，保证与实际
+/// 提取集合逐项一致。
+///
+/// target 缺失不阻断提取（ItemExtractionInput.target_name 是 Option），
+/// 因此这里不产生 no-target-ownership；若未来细分 target 门控，应在同一
+/// 记账点补充 reason。
 fn build_extraction_inputs(
     root: &std::path::Path,
     source_ownership: &[SourceOwnership],
     packages: &[PackageModel],
     module_path_map: &crate::module_path::ModulePathMap,
-) -> Vec<ItemExtractionInput> {
+) -> (Vec<ItemExtractionInput>, ExtractionInputsReport) {
     let mut inputs = Vec::new();
+    let mut skipped = Vec::new();
 
     for so in source_ownership {
         let pkg_name = match &so.package {
             Some(p) => p.clone(),
-            None => continue,
+            None => {
+                // 无 package owner（package root 外 / 不在 package src/ 下）：
+                // 从未进入提取，必须显式记账，不能被下游当成“已分析”。
+                skipped.push(SkippedExtractionInput {
+                    file: so.source_path.clone(),
+                    stage: extraction_skip_stage::EXTRACT.to_string(),
+                    reason: extraction_skip_reason::NO_PACKAGE_OWNERSHIP.to_string(),
+                });
+                continue;
+            }
         };
 
         // 使用 ModulePathMap 查找精确 modulePath，fallback 到 "crate"
@@ -299,7 +316,14 @@ fn build_extraction_inputs(
         let abs_path = root.join(&so.source_path);
         let source_text = match std::fs::read_to_string(&abs_path) {
             Ok(content) => content,
-            Err(_) => continue,
+            Err(_) => {
+                skipped.push(SkippedExtractionInput {
+                    file: so.source_path.clone(),
+                    stage: extraction_skip_stage::READ.to_string(),
+                    reason: extraction_skip_reason::SOURCE_READ_ERROR.to_string(),
+                });
+                continue;
+            }
         };
 
         inputs.push(ItemExtractionInput {
@@ -312,7 +336,73 @@ fn build_extraction_inputs(
     }
 
     let _ = packages;
-    inputs
+    let included = inputs
+        .iter()
+        .map(|input| input.source_path.clone())
+        .collect();
+    (inputs, ExtractionInputsReport { included, skipped })
+}
+
+/// symbol 提取阶段结果汇总（供 CLI/MCP 组装 analysis report）
+///
+/// 不做任何重复读取或重复解析：parse 失败直接复用
+/// `symbol_diagnostics` 中的 TREE_SITTER_PARSE_ERROR，included/skipped
+/// 直接来自 [`ProjectModelOutput::extraction_inputs`]。
+///
+/// - `analyzed` = included 中 tree-sitter 未报语法错误的文件；
+/// - `parse_failed` = 已进入提取但 tree-sitter 报语法错误的文件（stage 固定
+///   为 "parse"，reason 为 diagnostic message）；
+/// - `skipped` = 未进入提取的文件（stage 为 "read" / "extract"）。
+///
+/// 下游可据此声明 complete 的最小条件：`parse_failed` 与 `skipped` 均为空。
+///
+/// 注意：`parse_failed` 依赖 output.symbol_diagnostics，而该字段只在
+/// includeSymbols=true 时保留；若调用方以 includeSymbols=false +
+/// includeImports/includeCalls=true 运行，提取仍会执行但 parse 诊断被抑制，
+/// 此时本报告不应被用作“无解析错误”的证明。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractionStageReport {
+    /// 实际进入 symbol 提取的文件（按 sourceOwnership 顺序）
+    pub included: Vec<String>,
+    /// included 中 tree-sitter 未报语法错误的文件（可宣称已分析的最小集）
+    pub analyzed: Vec<String>,
+    /// included 中 tree-sitter 报语法错误的文件（stage = "parse"）
+    pub parse_failed: Vec<SkippedExtractionInput>,
+    /// 未进入提取的文件（stage = "read" / "extract"）
+    pub skipped: Vec<SkippedExtractionInput>,
+}
+
+/// 汇总 symbol 提取各阶段结果，不触发任何文件读取或解析
+pub fn extraction_stage_report(output: &ProjectModelOutput) -> ExtractionStageReport {
+    use std::collections::BTreeMap;
+
+    // sourcePath → 最后一条 TREE_SITTER_PARSE_ERROR 的 message
+    let parse_errors: BTreeMap<&str, &str> = output
+        .symbol_diagnostics
+        .iter()
+        .filter(|d| d.code == codes::TREE_SITTER_PARSE_ERROR)
+        .map(|d| (d.source_path.as_str(), d.message.as_str()))
+        .collect();
+
+    let mut analyzed = Vec::new();
+    let mut parse_failed = Vec::new();
+    for file in &output.extraction_inputs.included {
+        match parse_errors.get(file.as_str()) {
+            Some(message) => parse_failed.push(SkippedExtractionInput {
+                file: file.clone(),
+                stage: extraction_skip_stage::PARSE.to_string(),
+                reason: message.to_string(),
+            }),
+            None => analyzed.push(file.clone()),
+        }
+    }
+
+    ExtractionStageReport {
+        included: output.extraction_inputs.included.clone(),
+        analyzed,
+        parse_failed,
+        skipped: output.extraction_inputs.skipped.clone(),
+    }
 }
 
 /// 从 ProjectModelOutput 生成 GraphOutput

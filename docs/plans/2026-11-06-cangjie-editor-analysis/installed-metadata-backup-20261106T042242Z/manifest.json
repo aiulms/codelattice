@@ -1,0 +1,33 @@
+{
+  "name": "CodeLattice-Tool",
+  "layoutVersion": 1,
+  "sourceRepo": "/Users/jiangxuanyang/Desktop/codelattice",
+  "sourceRemote": "https://gitcode.com/aiulms/codelattice.git",
+  "sourceCommit": "72f36399",
+  "installedAt": "2026-10-24T02:37:23Z",
+  "binary": "bin/codelattice",
+  "legacyAliasBinary": "bin/codelattice-cli",
+  "compatBinary": "bin/gitnexus-rust-core-cli",
+  "binarySha256": "d8e1c26823e3e60298ba95373446acfa878bba240cf83584d026f377260d8d91",
+  "wrapper": "codelattice-mcp.sh",
+  "paths": {
+    "binary": "bin/codelattice",
+    "legacyAliasBinary": "bin/codelattice-cli",
+    "compatBinary": "bin/gitnexus-rust-core-cli",
+    "wrapper": "codelattice-mcp.sh",
+    "manifest": "manifest.json"
+  },
+  "profile": {
+    "serverVersion": "0.17.0-beta.2",
+    "cangjieSupport": true,
+    "arktsSupport": true,
+    "typescriptSupport": true,
+    "javascriptSupport": true,
+    "cSupport": true,
+    "cppSupport": true,
+    "pythonSupport": true,
+    "shellSupport": true,
+    "objcSupport": true,
+    "toolCount": 50
+  }
+}

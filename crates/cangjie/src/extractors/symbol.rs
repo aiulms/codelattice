@@ -34,6 +34,51 @@ impl std::fmt::Display for CangjieSymbolKind {
     }
 }
 
+/// 仓颉声明的可见性（声明值或有效值）。
+///
+/// `Unknown` 只用于无法从 AST/所属类型确定的情况；不得把它折算成
+/// public 或 private。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CangjieVisibility {
+    Public,
+    Protected,
+    Internal,
+    Private,
+    Unknown,
+}
+
+impl CangjieVisibility {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Protected => "protected",
+            Self::Internal => "internal",
+            Self::Private => "private",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// 可见性结论的来源，供消费者区分确定声明与派生/未知结论。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VisibilitySource {
+    Explicit,
+    LanguageDefault,
+    OwnerDerived,
+    Unknown,
+}
+
+impl VisibilitySource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Explicit => "explicit",
+            Self::LanguageDefault => "language-default",
+            Self::OwnerDerived => "owner-derived",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// A top-level symbol extracted from a Cangjie source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CangjieSymbol {
@@ -47,6 +92,17 @@ pub struct CangjieSymbol {
     pub owner_name: Option<String>,
     /// 参数数量（仅 Init kind 使用，用于区分同一 class/struct 中的多个 init 重载）
     pub arity: Option<usize>,
+    /// 声明处可见性（显式修饰符或语言默认规则）
+    pub declared_visibility: CangjieVisibility,
+    /// 声明事实来源：显式修饰符 / 语言默认 / 上下文未知。
+    ///
+    /// 与 `visibility_source` 分开保存，保证重复求有效可见性时不会把
+    /// 显式 public/private/protected 覆盖成默认值。
+    pub declared_visibility_source: VisibilitySource,
+    /// 有效可见性：成员还要与所属类型可见性求交
+    pub effective_visibility: CangjieVisibility,
+    /// 可见性结论来源
+    pub visibility_source: VisibilitySource,
 }
 
 /// Tree-sitter S-expression query for top-level Cangjie definitions.
@@ -86,6 +142,202 @@ fn classify_symbol(parent_kind: &str) -> Option<CangjieSymbolKind> {
 }
 
 /// Extract top-level symbols from a tree-sitter-cangjie parse tree.
+/// 从 definition 节点的 `modifiers` 子节点读取声明可见性。
+///
+/// 仓颉官方规则：顶层声明与普通类型成员无修饰符时都默认 `internal`
+/// （interface 成员在 `apply_effective_visibility` 中按 interface 规则改为
+/// public）。无法解析出访问关键字也不猜测，仍走默认规则并保留来源。
+#[cfg(feature = "tree-sitter-cangjie")]
+fn parse_declared_visibility(
+    definition: tree_sitter::Node,
+    source: &[u8],
+    _is_member: bool,
+) -> (CangjieVisibility, VisibilitySource) {
+    for i in 0..definition.named_child_count() {
+        let Some(child) = definition.named_child(i as u32) else {
+            continue;
+        };
+        if child.kind() != "modifiers" {
+            continue;
+        }
+        let text = child.utf8_text(source).unwrap_or("");
+        for word in text.split_whitespace() {
+            let visibility = match word {
+                "public" => Some(CangjieVisibility::Public),
+                "protected" => Some(CangjieVisibility::Protected),
+                "internal" => Some(CangjieVisibility::Internal),
+                "private" => Some(CangjieVisibility::Private),
+                _ => None,
+            };
+            if let Some(visibility) = visibility {
+                return (visibility, VisibilitySource::Explicit);
+            }
+        }
+    }
+    (
+        CangjieVisibility::Internal,
+        VisibilitySource::LanguageDefault,
+    )
+}
+
+/// 可见性作用域强弱：private < internal < protected < public。
+///
+/// 成员有效可见性取声明值与所属类型有效值中更窄的一侧；未知不参与比较。
+#[cfg(feature = "tree-sitter-cangjie")]
+fn visibility_rank(visibility: CangjieVisibility) -> Option<u8> {
+    match visibility {
+        CangjieVisibility::Private => Some(0),
+        CangjieVisibility::Internal => Some(1),
+        CangjieVisibility::Protected => Some(2),
+        CangjieVisibility::Public => Some(3),
+        CangjieVisibility::Unknown => None,
+    }
+}
+
+#[cfg(feature = "tree-sitter-cangjie")]
+fn narrower_visibility(declared: CangjieVisibility, owner: CangjieVisibility) -> CangjieVisibility {
+    match (visibility_rank(declared), visibility_rank(owner)) {
+        (Some(a), Some(b)) => {
+            if a <= b {
+                declared
+            } else {
+                owner
+            }
+        }
+        _ => CangjieVisibility::Unknown,
+    }
+}
+
+/// 成员有效可见性 = 声明可见性与所属类型有效可见性的交集。
+///
+/// interface 成员缺省为 public；普通类型成员缺省为 internal；显式 public
+/// 成员位于更窄类型中时降级。所属类型找不到时保持 unknown，绝不默认公开。
+#[cfg(feature = "tree-sitter-cangjie")]
+pub fn apply_effective_visibility_with_owners(
+    symbols: &mut [CangjieSymbol],
+    external_owners: &std::collections::HashMap<String, (CangjieSymbolKind, CangjieVisibility)>,
+) {
+    use std::collections::HashMap;
+
+    let mut owner_info: HashMap<String, (CangjieSymbolKind, CangjieVisibility)> =
+        external_owners.clone();
+    for symbol in symbols
+        .iter()
+        .filter(|s| s.owner_name.is_none())
+        .filter(|s| {
+            matches!(
+                s.kind,
+                CangjieSymbolKind::Class
+                    | CangjieSymbolKind::Struct
+                    | CangjieSymbolKind::Enum
+                    | CangjieSymbolKind::Interface
+            )
+        })
+    {
+        // 同文件定义优先于跨文件同名类型，避免被其他包同名类型干扰。
+        owner_info.insert(
+            symbol.name.clone(),
+            (symbol.kind, symbol.effective_visibility),
+        );
+    }
+
+    for symbol in symbols.iter_mut() {
+        let Some(owner_name) = symbol.owner_name.clone() else {
+            symbol.effective_visibility = symbol.declared_visibility;
+            continue;
+        };
+        let owner = owner_info.get(&owner_name).copied();
+        let declared_explicit = symbol.declared_visibility_source == VisibilitySource::Explicit;
+
+        // 声明事实只在非显式时按 owner 规则补默认值；显式修饰符永远不被
+        // owner 推导改写，否则跨文件 extend 的第二轮计算会丢掉 public。
+        if !declared_explicit {
+            symbol.declared_visibility = match owner {
+                Some((CangjieSymbolKind::Interface, _)) => CangjieVisibility::Public,
+                Some(_) => CangjieVisibility::Internal,
+                None => CangjieVisibility::Unknown,
+            };
+        }
+
+        symbol.effective_visibility = match owner {
+            None => {
+                // extend 的目标类型可能来自其他包/未分析文件；owner 未知时
+                // 成员不能冒充 public 顶层函数。
+                CangjieVisibility::Unknown
+            }
+            Some((_, owner_visibility)) => {
+                narrower_visibility(symbol.declared_visibility, owner_visibility)
+            }
+        };
+        symbol.visibility_source = if symbol.effective_visibility == CangjieVisibility::Unknown {
+            VisibilitySource::Unknown
+        } else if declared_explicit && symbol.effective_visibility != symbol.declared_visibility {
+            VisibilitySource::OwnerDerived
+        } else {
+            symbol.declared_visibility_source
+        };
+    }
+}
+
+#[cfg(feature = "tree-sitter-cangjie")]
+fn apply_effective_visibility(symbols: &mut [CangjieSymbol]) {
+    apply_effective_visibility_with_owners(symbols, &std::collections::HashMap::new());
+}
+
+/// 全项目 owner 求交：extend / 成员的类型可能定义在另一个源文件。
+///
+/// 同名 owner 在多个文件中出现时视为歧义，不选任意一个；成员保持 unknown。
+#[cfg(feature = "tree-sitter-cangjie")]
+pub fn apply_project_effective_visibility(
+    symbols_by_file: &mut std::collections::BTreeMap<std::path::PathBuf, Vec<CangjieSymbol>>,
+) {
+    use std::collections::HashMap;
+
+    let mut candidates: HashMap<
+        String,
+        Vec<(std::path::PathBuf, CangjieSymbolKind, CangjieVisibility)>,
+    > = HashMap::new();
+    for (file, symbols) in symbols_by_file.iter() {
+        for symbol in symbols
+            .iter()
+            .filter(|s| s.owner_name.is_none())
+            .filter(|s| {
+                matches!(
+                    s.kind,
+                    CangjieSymbolKind::Class
+                        | CangjieSymbolKind::Struct
+                        | CangjieSymbolKind::Enum
+                        | CangjieSymbolKind::Interface
+                )
+            })
+        {
+            candidates.entry(symbol.name.clone()).or_default().push((
+                file.clone(),
+                symbol.kind,
+                symbol.effective_visibility,
+            ));
+        }
+    }
+    let owners: HashMap<String, (CangjieSymbolKind, CangjieVisibility)> = candidates
+        .into_iter()
+        .filter_map(|(name, mut definitions)| {
+            // 同名的两个定义即使 kind/visibility 完全相同也仍是两个
+            // owner；按定义文件计数，不能 dedup 后假装唯一。
+            if definitions.len() == 1 {
+                definitions
+                    .pop()
+                    .map(|(_, kind, visibility)| (name, (kind, visibility)))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    for symbols in symbols_by_file.values_mut() {
+        apply_effective_visibility_with_owners(symbols, &owners);
+    }
+}
+
 #[cfg(feature = "tree-sitter-cangjie")]
 pub fn extract_cangjie_symbols_from_tree(
     source: &str,
@@ -171,6 +423,25 @@ pub fn extract_cangjie_symbols_from_tree(
                     }
                     return None;
                 }
+                "extendDefinition" => {
+                    // extend 成员的 owner 是被扩展类型。类型可能来自另一个
+                    // 包或未分析文件，因此只记录名称，不在这里猜可见性。
+                    for i in 0..parent.named_child_count() {
+                        if let Some(child) = parent.named_child(i as u32) {
+                            if child.kind() == "extendType" {
+                                let text = child
+                                    .utf8_text(source.as_bytes())
+                                    .ok()
+                                    .map(str::trim)
+                                    .filter(|text| !text.is_empty());
+                                if let Some(text) = text {
+                                    return Some(text.to_string());
+                                }
+                            }
+                        }
+                    }
+                    return None;
+                }
                 _ => {
                     current = parent.parent();
                 }
@@ -225,6 +496,9 @@ pub fn extract_cangjie_symbols_from_tree(
                                 // Function/method：提取 owner_name（如果在 class/struct 中）
                                 // 和参数数量（用于区分重载）
                                 let owner_name = extract_owner_name(parent, source);
+                                let is_member = owner_name.is_some();
+                                let (declared_visibility, visibility_source) =
+                                    parse_declared_visibility(parent, source.as_bytes(), is_member);
                                 let name = if let Some(ref owner) = owner_name {
                                     format!("{}.{}", owner, name)
                                 } else {
@@ -238,9 +512,15 @@ pub fn extract_cangjie_symbols_from_tree(
                                     end_line,
                                     owner_name,
                                     arity: Some(arity),
+                                    declared_visibility,
+                                    declared_visibility_source: visibility_source,
+                                    effective_visibility: declared_visibility,
+                                    visibility_source,
                                 });
                             }
                             _ => {
+                                let (declared_visibility, visibility_source) =
+                                    parse_declared_visibility(parent, source.as_bytes(), false);
                                 symbols.push(CangjieSymbol {
                                     kind,
                                     name,
@@ -248,6 +528,10 @@ pub fn extract_cangjie_symbols_from_tree(
                                     end_line,
                                     owner_name: None,
                                     arity: None,
+                                    declared_visibility,
+                                    declared_visibility_source: visibility_source,
+                                    effective_visibility: declared_visibility,
+                                    visibility_source,
                                 });
                             }
                         }
@@ -268,6 +552,9 @@ pub fn extract_cangjie_symbols_from_tree(
                         let start_line = init_node.start_position().row + 1;
                         let end_line = parent.end_position().row + 1;
                         let arity = count_params(parent);
+                        let is_member = owner_name.is_some();
+                        let (declared_visibility, visibility_source) =
+                            parse_declared_visibility(parent, source.as_bytes(), is_member);
                         symbols.push(CangjieSymbol {
                             kind: CangjieSymbolKind::Init,
                             name,
@@ -275,6 +562,10 @@ pub fn extract_cangjie_symbols_from_tree(
                             end_line,
                             owner_name,
                             arity: Some(arity),
+                            declared_visibility,
+                            declared_visibility_source: visibility_source,
+                            effective_visibility: declared_visibility,
+                            visibility_source,
                         });
                     }
                 }
@@ -283,6 +574,7 @@ pub fn extract_cangjie_symbols_from_tree(
         matches.advance();
     }
 
+    apply_effective_visibility(&mut symbols);
     Ok(symbols)
 }
 
@@ -574,6 +866,29 @@ open class Config {
                 assert_eq!(init.owner_name.as_ref().unwrap(), "Config");
                 assert!(init.name.starts_with("Config.init"));
             }
+        }
+
+        #[test]
+        fn member_with_missing_owner_visibility_is_unknown() {
+            use crate::extractors::symbol::{
+                apply_effective_visibility, CangjieSymbolKind, CangjieVisibility, VisibilitySource,
+            };
+
+            let mut symbols = vec![CangjieSymbol {
+                kind: CangjieSymbolKind::Function,
+                name: "Missing.member".to_string(),
+                start_line: 1,
+                end_line: 1,
+                owner_name: Some("Missing".to_string()),
+                arity: Some(0),
+                declared_visibility: CangjieVisibility::Public,
+                declared_visibility_source: VisibilitySource::Explicit,
+                effective_visibility: CangjieVisibility::Public,
+                visibility_source: VisibilitySource::Explicit,
+            }];
+            apply_effective_visibility(&mut symbols);
+            assert_eq!(symbols[0].effective_visibility, CangjieVisibility::Unknown);
+            assert_eq!(symbols[0].visibility_source, VisibilitySource::Unknown);
         }
 
         #[test]

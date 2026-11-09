@@ -71,6 +71,11 @@ fn has_c_files(root: &Path) -> bool {
 }
 
 /// Check if any .py files exist in the tree.
+/// Objective-C: `.m`/`.mm` sources（仅 .h 无法区分 C/ObjC，不据此判定）。
+fn has_objc_files(root: &Path) -> bool {
+    walk_for_extension(root, &["m", "mm"])
+}
+
 fn has_python_files(root: &Path) -> bool {
     walk_for_extension(root, &["py"])
 }
@@ -182,7 +187,11 @@ pub fn detect_language(root: &Path) -> DetectedLanguage {
     if !has_cargo && !has_cjpm && !has_oh_pkg && !has_tsconfig && !has_pkg_json {
         let has_c_markers = has_cmake || has_makefile || has_autoconf || has_c_files(root);
         let has_cpp = has_cpp_files(root);
-        if has_cpp {
+        if has_objc_files(root) {
+            // `.m`/`.mm` 是 ObjC 项目意图；同目录 .c/.h 属于该项目。
+            // `.mm`-only 也检测为 objc，由适配器报 objective-cpp-unsupported。
+            detected.push(DetectedLanguage::Objc);
+        } else if has_cpp {
             // C++ files present — detect as C++ (covers pure C++ and mixed C/C++)
             detected.push(DetectedLanguage::Cpp);
         } else if has_c_markers {

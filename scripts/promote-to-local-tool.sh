@@ -18,7 +18,7 @@ REPO_ROOT="${CODELATTICE_ROOT:-$DEFAULT_REPO_ROOT}"
 REPO_ROOT="$(cd "$REPO_ROOT" && pwd)"
 BIN_NAME="codelattice"
 COMPAT_BIN_NAME="gitnexus-rust-core-cli"
-ALL_LANGUAGE_FEATURES="tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python"
+ALL_LANGUAGE_FEATURES="tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python,tree-sitter-objc"
 DEFAULT_INSTALL_DIR="${HOME}/Desktop/CodeLattice-Tool"
 INSTALL_DIR="${CODELATTICE_TOOL_DIR:-$DEFAULT_INSTALL_DIR}"
 DRY_RUN=false
@@ -189,6 +189,7 @@ required = [
     "cppSupport",
     "pythonSupport",
     "shellSupport",
+    "objcSupport",
 ]
 missing = [key for key in required if info.get(key) is not True]
 tool_count = int(info.get("toolCount", 0) or 0)
@@ -320,6 +321,7 @@ print("  cSupport: {}".format(s.get("cSupport", "unknown")))
 print("  cppSupport: {}".format(s.get("cppSupport", "unknown")))
 print("  pythonSupport: {}".format(s.get("pythonSupport", "unknown")))
 print("  shellSupport: {}".format(s.get("shellSupport", "unknown")))
+print("  objcSupport: {}".format(s.get("objcSupport", "unknown")))
 print("  toolCount: {}".format(s.get("toolCount", "unknown")))'
     exit 0
 fi
@@ -342,6 +344,7 @@ assert s.get("cSupport") is True
 assert s.get("cppSupport") is True
 assert s.get("pythonSupport") is True
 assert s.get("shellSupport") is True
+assert s.get("objcSupport") is True
 print("  serverVersion: {}".format(s.get("version")))
 print("  toolCount: {}".format(s.get("toolCount")))
 print("  cangjieSupport: {}".format(s.get("cangjieSupport")))
@@ -351,7 +354,8 @@ print("  javascriptSupport: {}".format(s.get("javascriptSupport")))
 print("  cSupport: {}".format(s.get("cSupport")))
 print("  cppSupport: {}".format(s.get("cppSupport")))
 print("  pythonSupport: {}".format(s.get("pythonSupport")))
-print("  shellSupport: {}".format(s.get("shellSupport")))'
+print("  shellSupport: {}".format(s.get("shellSupport")))
+print("  objcSupport: {}".format(s.get("objcSupport")))'
 
     MULTI_RESP="$({ printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"codelattice-tool-self-test","version":"1.0"}}}\n{"jsonrpc":"2.0","method":"notifications/initialized"}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"codelattice_cache_status","arguments":{}}}\n'; } | env CODELATTICE_MCP_TOOLSET=full "$BIN" mcp 2>/dev/null || true)"
     TOOL_COUNT="$(python3 -c 'import json,sys
@@ -401,6 +405,7 @@ for line in sys.stdin:
     CPP_SUPPORT="$(echo "$INIT_RESP" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["result"]["serverInfo"].get("cppSupport", False)).lower())' 2>/dev/null || echo false)"
     PYTHON_SUPPORT="$(echo "$INIT_RESP" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["result"]["serverInfo"].get("pythonSupport", False)).lower())' 2>/dev/null || echo false)"
     SHELL_SUPPORT="$(echo "$INIT_RESP" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["result"]["serverInfo"].get("shellSupport", False)).lower())' 2>/dev/null || echo false)"
+    OBJC_SUPPORT="$(echo "$INIT_RESP" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["result"]["serverInfo"].get("objcSupport", False)).lower())' 2>/dev/null || echo false)"
     TOOL_COUNT="$(echo "$INIT_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["serverInfo"].get("toolCount",0))' 2>/dev/null || echo 0)"
     cat > "$INSTALL_MANIFEST" <<JSON
 {
@@ -432,6 +437,7 @@ for line in sys.stdin:
     "cppSupport": $CPP_SUPPORT,
     "pythonSupport": $PYTHON_SUPPORT,
     "shellSupport": $SHELL_SUPPORT,
+    "objcSupport": $OBJC_SUPPORT,
     "toolCount": $TOOL_COUNT
   }
 }

@@ -17,7 +17,7 @@ pub use references::extract_cangjie_references;
 pub use references::{CangjieReference, ReferenceKind};
 #[cfg(feature = "tree-sitter-cangjie")]
 pub use symbol::{extract_cangjie_symbols, extract_cangjie_symbols_from_tree};
-pub use symbol::{CangjieSymbol, CangjieSymbolKind};
+pub use symbol::{CangjieSymbol, CangjieSymbolKind, CangjieVisibility, VisibilitySource};
 
 /// Check whether the tree-sitter-cangjie parser is available at runtime.
 ///
@@ -81,6 +81,37 @@ pub fn parse_cangjie_source(source: &str) -> Result<tree_sitter::Tree, CangjiePa
 #[cfg(feature = "tree-sitter-cangjie")]
 pub fn tree_has_error_nodes(tree: &tree_sitter::Tree) -> bool {
     has_error_node(tree.root_node())
+}
+
+/// 恢复树中的“实质错误”：MISSING 节点，或包含非空白源码的 ERROR 节点。
+///
+/// tree-sitter-cangjie 偶尔会把独立换行也标成 ERROR（合法文件同样出现），
+/// 这类空白恢复噪声不能把整文件判为解析失败；真正的残缺声明会带上
+/// `{ @@@` 等非空白文本或缺失 token。
+#[cfg(feature = "tree-sitter-cangjie")]
+pub fn tree_has_material_error_nodes(tree: &tree_sitter::Tree, source: &str) -> bool {
+    has_material_error_node(tree.root_node(), source.as_bytes())
+}
+
+#[cfg(feature = "tree-sitter-cangjie")]
+fn has_material_error_node(node: tree_sitter::Node, source: &[u8]) -> bool {
+    if node.is_missing() {
+        return true;
+    }
+    if node.kind() == "ERROR" {
+        let text = node.utf8_text(source).unwrap_or("");
+        if text.chars().any(|character| !character.is_whitespace()) {
+            return true;
+        }
+    }
+    for i in 0..node.child_count() {
+        if let Some(child) = node.child(i.try_into().unwrap()) {
+            if has_material_error_node(child, source) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(feature = "tree-sitter-cangjie")]

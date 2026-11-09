@@ -121,7 +121,7 @@ use gitnexus_workspace_model::impact::{cross_project_impact, ImpactDirection, Im
 use gitnexus_workspace_model::{build_workspace_graph, scan_workspace_inventory, ProjectInfo};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -618,6 +618,7 @@ fn symbol_disambiguation_payload(
     query: &str,
     candidates: &[Value],
     selected: Option<&Value>,
+    boundary: Option<&ProjectSourceBoundary>,
 ) -> Value {
     let selected_id = selected.and_then(|node| node["id"].as_str()).unwrap_or("");
     let candidate_cards: Vec<Value> = candidates.iter().map(symbol_candidate_card).collect();
@@ -632,19 +633,34 @@ fn symbol_disambiguation_payload(
             } else {
                 "Use this exact symbol id to disambiguate the next call."
             };
+            // 建议调用必须携带同一源码边界；否则后续查询会在 workspace
+            // 根上重新路由到 excluded 项目。
+            let mut context_args =
+                json!({"root": root, "language": language, "name": id, "compact": true});
+            let mut impact_args =
+                json!({"root": root, "language": language, "symbol": id, "compact": true});
+            if let Some(boundary) = boundary {
+                let prefixes = json!(boundary.excluded_prefixes);
+                context_args["sourceBoundaryExcludedPrefixes"] = prefixes.clone();
+                impact_args["sourceBoundaryExcludedPrefixes"] = prefixes;
+                if let Some(scope) = boundary.scope_selection_json() {
+                    context_args["projectScopeSelection"] = scope.clone();
+                    impact_args["projectScopeSelection"] = scope;
+                }
+            }
             vec![
                 json!({
                     "tool": "codelattice_symbol",
                     "mode": "context",
                     "why": reason,
-                    "arguments": {"root": root, "language": language, "name": id, "compact": true},
+                    "arguments": context_args,
                     "candidate": card
                 }),
                 json!({
                     "tool": "codelattice_change_review",
                     "mode": "impact",
                     "why": reason,
-                    "arguments": {"root": root, "language": language, "symbol": id, "compact": true},
+                    "arguments": impact_args,
                     "candidate": symbol_candidate_card(node)
                 }),
             ]
@@ -913,6 +929,10 @@ struct CacheEntry {
     root_canonical: String,
     /// Stale reason from last check (None = fresh).
     stale_reason: Option<String>,
+    /// 原始分析结果：增量 overlay 的不可变基线。
+    baseline_analyze_result: Arc<Value>,
+    /// 增量投影记账（替换/删除/失败/混合快照）。
+    delta: DeltaState,
 }
 
 /// Stale-delta 是唯一允许修改缓存图的路径。通常缓存只持有一个 Arc；
@@ -924,11 +944,806 @@ fn graph_view_arc_mut(graph_view: &mut Arc<GraphView>) -> &mut GraphView {
     Arc::get_mut(graph_view).expect("graph view must be uniquely owned")
 }
 
+/// 增量投影记账。
+///
+/// 只“追加”新符号会把旧事实和新事实混在一起：同一文件同一位置出现
+/// public/private 两条声明，或删除/解析失败后继续用旧 complete 作证。
+/// 这里记录被替换/删除/失败的文件，由 `finalize_delta_snapshot` 生成
+/// 与当前实际输出一致的混合快照契约。
+#[derive(Debug, Clone, Default)]
+struct DeltaState {
+    replaced_files: BTreeSet<String>,
+    removed_files: BTreeSet<String>,
+    /// file → (stage, reason)。失败文件不保留旧符号，避免陈旧否定/肯定。
+    failures: BTreeMap<String, (String, String)>,
+    /// 非失败但需要如实声明的增量观察（如 ObjC parse recovered）。
+    notices: Vec<String>,
+    applied: bool,
+}
+
+/// delta 符号身份：优先同文件既有符号（package/module），其次 package node
+/// 前缀。禁止用空 package 生成 `::crate::name` —— 那会丢失 owner 身份。
+fn delta_symbol_identity(entry: &CacheEntry, rel_path: &str) -> Option<(String, Option<String>)> {
+    let graph = entry.baseline_analyze_result.get("graph")?;
+    let nodes = graph.get("nodes")?.as_array()?;
+    for node in nodes {
+        if !crate::graph_projection::is_symbol_node(node) {
+            continue;
+        }
+        let props = &node["properties"];
+        let same_file =
+            props["sourcePath"].as_str() == Some(rel_path) || node_source_path(node) == rel_path;
+        if !same_file {
+            continue;
+        }
+        let package = props["packageName"]
+            .as_str()
+            .or_else(|| props["package"].as_str())
+            .filter(|package| !package.is_empty());
+        if let Some(package) = package {
+            return Some((
+                package.to_string(),
+                props["modulePath"].as_str().map(str::to_string),
+            ));
+        }
+    }
+    // package node 前缀匹配（新文件/删除后重建时没有同文件基线符号）。
+    let mut best: Option<(usize, String)> = None;
+    for node in nodes {
+        let kind = node["kind"].as_str().unwrap_or("");
+        let label = node["label"].as_str().unwrap_or("");
+        if kind != "package" && label != "package" {
+            continue;
+        }
+        let name = node["properties"]["name"]
+            .as_str()
+            .or_else(|| node["properties"]["packageName"].as_str())
+            .or_else(|| (label != "package").then_some(label))
+            .filter(|name| !name.is_empty())?;
+        let package_root = node["properties"]["packageRoot"].as_str().unwrap_or(".");
+        let package_root = package_root.trim_end_matches('/');
+        let matched = if package_root.is_empty() || package_root == "." {
+            Some(0usize)
+        } else {
+            rel_path
+                .strip_prefix(package_root)
+                .filter(|rest| rest.starts_with('/'))
+                .map(|_| package_root.len())
+        };
+        if let Some(length) = matched {
+            if best.as_ref().is_none_or(|(current, _)| length > *current) {
+                best = Some((length, name.to_string()));
+            }
+        }
+    }
+    best.map(|(_, package)| (package, delta_module_path(rel_path)))
+}
+
+/// 由相对路径派生 Rust module path（仅 `src/` 下的确定性规则；非 src 返回 None）。
+fn delta_module_path(rel_path: &str) -> Option<String> {
+    let without_extension = rel_path.strip_suffix(".rs")?;
+    let rest = without_extension.strip_prefix("src/")?;
+    let segments: Vec<&str> = rest.split('/').collect();
+    let (last, parents) = segments.split_last()?;
+    let mut modules: Vec<&str> = parents.to_vec();
+    if !matches!(*last, "lib" | "main" | "mod") {
+        modules.push(last);
+    }
+    if modules.is_empty() {
+        Some("crate".to_string())
+    } else {
+        Some(format!("crate::{}", modules.join("::")))
+    }
+}
+
+/// Review7 A：ObjC 增量源码准入——与全量 discovery 同一 canonical root 边界。
+///
+/// **读源码之前**检查：`root.join(rel_path)` canonical 化后必须在 canonical
+/// root 之内。新增外链、原文件替换成外链都只记排除诊断（不读内容、不产符号/
+/// 边）；根内别名以 canonical 身份参与（与全量一致）；不是输出过滤——
+/// 越界文件根本不会被读取。内存与持久两条增量缓存路径共用本检查。
+#[cfg(feature = "tree-sitter-objc")]
+fn objc_delta_path_within_root(root: &std::path::Path, rel_path: &str) -> Result<String, String> {
+    let root_canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    match std::fs::canonicalize(root.join(rel_path)) {
+        Ok(target) if target.starts_with(&root_canonical) => {
+            Ok(gitnexus_objc::relative_path(&root_canonical, &target))
+        }
+        Ok(target) => Err(format!(
+            "symlink-target-outside-root: {} resolves outside the canonical analysis root",
+            target.display()
+        )),
+        Err(error) => Err(format!("path-unresolvable: {error}")),
+    }
+}
+
+/// ObjC 增量提取：只解析变更文件，不重跑整个项目。
+///
+/// 返回 `(file, nodes)`、失败 `(file, (stage, reason))`、notices、
+/// 以及实际产出符号的文件列表。`.mm` 记 unsupported，不产符号。
+///
+/// Review5 R5：`.h` 是否入增量图由 `admission`（与全量共用的
+/// `resolve_project_headers` 准入结果）决定——未被任何 `.m` import 解析命中的
+/// 头文件即使被编辑也不进入增量图，与完整分析的文件集合一致。
+#[cfg(feature = "tree-sitter-objc")]
+fn extract_objc_delta_files(
+    files: &[String],
+    root: &std::path::Path,
+    admission: &gitnexus_objc::ObjcHeaderAdmission,
+) -> (
+    Vec<(String, Vec<Value>)>,
+    Vec<(String, (String, String))>,
+    Vec<String>,
+    Vec<String>,
+) {
+    let mut nodes_by_file = Vec::new();
+    let mut failures = Vec::new();
+    let mut notices = Vec::new();
+    let mut files_with_symbols = Vec::new();
+    let mut visited = BTreeSet::new();
+    for requested_path in files {
+        // 准入返回的物理身份贯穿 header 检查、读取与 ID；不再丢掉 canonical
+        // 结果而用别名重复插入。两条缓存路径及 header 同步共用此提取入口。
+        let identity = match objc_delta_path_within_root(root, requested_path) {
+            Ok(identity) => identity,
+            Err(reason) => {
+                notices.push(format!(
+                    "{requested_path}: excluded by canonical root boundary ({reason}); matches full analysis"
+                ));
+                continue;
+            }
+        };
+        if !visited.insert(identity.clone()) {
+            continue;
+        }
+        let rel_path = &identity;
+        let is_objc =
+            rel_path.ends_with(".m") || rel_path.ends_with(".mm") || rel_path.ends_with(".h");
+        if !is_objc {
+            continue;
+        }
+        if rel_path.ends_with(".mm") {
+            failures.push((
+                rel_path.clone(),
+                (
+                    "unsupported".to_string(),
+                    "objective-cpp-unsupported".to_string(),
+                ),
+            ));
+            continue;
+        }
+        if rel_path.ends_with(".h") && !admission.is_admitted(rel_path) {
+            notices.push(format!(
+                "{rel_path}: not a project-relevant header (no .m import resolves to it); excluded to match full analysis"
+            ));
+            continue;
+        }
+        let source = match std::fs::read_to_string(root.join(rel_path)) {
+            Ok(source) => source,
+            Err(error) => {
+                failures.push((rel_path.clone(), ("read".to_string(), error.to_string())));
+                continue;
+            }
+        };
+        let extraction = gitnexus_objc::extract_objc_file(&source, rel_path);
+        if !extraction.parsed || extraction.health.parse_status.as_str() == "failed" {
+            failures.push((
+                rel_path.clone(),
+                (
+                    "parse".to_string(),
+                    format!(
+                        "objc parse failed (errors={}, missing={})",
+                        extraction.health.error_count, extraction.health.missing_count
+                    ),
+                ),
+            ));
+            continue;
+        }
+        if extraction.health.parse_status.as_str() == "recovered" {
+            notices.push(format!(
+                "{}: objc parse recovered (errors={}, missing={}); recovered declarations kept",
+                rel_path, extraction.health.error_count, extraction.health.missing_count
+            ));
+        }
+        let nodes: Vec<Value> = extraction
+            .symbols
+            .iter()
+            .map(objc_delta_symbol_node)
+            .collect();
+        if !nodes.is_empty() {
+            files_with_symbols.push(rel_path.clone());
+        }
+        nodes_by_file.push((rel_path.clone(), nodes));
+    }
+    (nodes_by_file, failures, notices, files_with_symbols)
+}
+
+/// ObjC 符号 → 与完整图一致的 symbol 节点 JSON。
+///
+/// ID 使用 crate 内稳定身份（kind/file/owner/category/name/decl/`+`-`-`/line/column，
+/// 见 `ObjcSymbol::compute_id`），因此增量替换后与完整分析得到的 ID 相同；
+/// 同一行的 `+ping`/`-ping` 也各自独立（Review5 R3），不会互相覆盖。
+#[cfg(feature = "tree-sitter-objc")]
+fn objc_delta_symbol_node(symbol: &gitnexus_objc::ObjcSymbol) -> Value {
+    let mut properties = json!({
+        "name": symbol.name,
+        "language": "objc",
+        "kind": symbol.kind.as_str(),
+        "declarationKind": symbol.declaration_kind.as_str(),
+        "visibility": symbol.visibility.as_str(),
+        "visibilitySource": symbol.visibility_source.as_str(),
+        "lineStart": symbol.line_start,
+        "lineEnd": symbol.line_end,
+        "column": symbol.column,
+        "file": symbol.file,
+        "sourcePath": symbol.file,
+        "isClassMethod": symbol.is_class_method,
+    });
+    if let Some(owner) = &symbol.owner {
+        properties["owner"] = json!(owner);
+    }
+    if let Some(category) = &symbol.category {
+        properties["category"] = json!(category);
+    }
+    if let Some(selector) = &symbol.selector {
+        properties["selector"] = json!(selector);
+        properties["selectorParts"] = json!(symbol.selector_parts);
+    }
+    if let Some(getter) = &symbol.property_getter {
+        properties["getter"] = json!(getter);
+    }
+    if let Some(setter) = &symbol.property_setter {
+        properties["setter"] = json!(setter);
+    }
+    if let Some(superclass) = &symbol.superclass {
+        properties["superclass"] = json!(superclass);
+    }
+    if let Some(type_text) = &symbol.type_text {
+        properties["typeText"] = json!(type_text);
+    }
+    if let Some(pair) = &symbol.paired_symbol_id {
+        properties["pairedSymbolId"] = json!(pair);
+    }
+    if symbol.ambiguous {
+        properties["ambiguous"] = json!(true);
+    }
+    if let Some(evidence) = symbol.api_surface_evidence {
+        properties["apiSurfaceEvidence"] = json!(evidence.as_str());
+    }
+    if symbol.kind == gitnexus_objc::ObjcSymbolKind::Function {
+        properties["isStatic"] = json!(symbol.is_static);
+        properties["parameterCount"] = json!(symbol.parameter_count);
+        if let Some(return_type) = &symbol.return_type {
+            properties["returnType"] = json!(return_type);
+        }
+    }
+    json!({
+        "id": symbol.id,
+        "kind": "symbol",
+        "label": symbol.node_label(),
+        "properties": properties,
+    })
+}
+
+/// 删除指定文件的全部旧节点与相关边（替换/删除/失败统一走这里）。
+fn purge_delta_nodes(entry: &mut CacheEntry, files: &[String]) {
+    if files.is_empty() {
+        return;
+    }
+    let files_set: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    let gv = graph_view_arc_mut(&mut entry.graph_view);
+    let mut removed_ids: BTreeSet<String> = BTreeSet::new();
+    for (id, node) in gv.nodes_by_id.iter() {
+        let path = node_source_path(node);
+        let props_path = node["properties"]["sourcePath"].as_str().unwrap_or("");
+        if files_set.contains(path.as_str()) || files_set.contains(props_path) {
+            removed_ids.insert(id.clone());
+        }
+    }
+    // 文件节点 id 形如 file:<path>：即使 sourcePath 取不到也要清掉。
+    for file in files {
+        removed_ids.insert(format!("file:{file}"));
+    }
+    gv.nodes_by_id.retain(|id, _| !removed_ids.contains(id));
+    for nodes in gv.symbols_by_name.values_mut() {
+        nodes.retain(|node| {
+            node["id"]
+                .as_str()
+                .is_none_or(|id| !removed_ids.contains(id))
+        });
+    }
+    gv.symbols_by_name.retain(|_, nodes| !nodes.is_empty());
+    let filter_edges = |edges: HashMap<String, Vec<Arc<Value>>>| {
+        edges
+            .into_iter()
+            .filter_map(|(key, list)| {
+                let kept: Vec<Arc<Value>> = list
+                    .into_iter()
+                    .filter(|edge| {
+                        !edge["source"]
+                            .as_str()
+                            .is_some_and(|id| removed_ids.contains(id))
+                            && !edge["target"]
+                                .as_str()
+                                .is_some_and(|id| removed_ids.contains(id))
+                    })
+                    .collect();
+                (!kept.is_empty()).then_some((key, kept))
+            })
+            .collect::<HashMap<_, _>>()
+    };
+    gv.outgoing = filter_edges(std::mem::take(&mut gv.outgoing));
+    gv.incoming = filter_edges(std::mem::take(&mut gv.incoming));
+    gv.diagnostics.retain(|diagnostic| {
+        diagnostic["sourcePath"]
+            .as_str()
+            .or_else(|| diagnostic["file"].as_str())
+            .is_none_or(|path| !files_set.contains(path))
+    });
+}
+
+/// Review5 R5：把增量图的头文件集合同步到与全量一致的准入集合。
+///
+/// - 新准入（`.m` 新增/修改 import 后解析命中）且图里没有的头文件：
+///   提取符号入图，并补上与全量同构的 INCLUDES 边；
+/// - 不再准入（import 删除/改动后无任何 owner）且图里已有的头文件：
+///   移除其节点与关联边（复用 purge 语义，含 INCLUDES 悬空清理）。
+///
+/// 返回 (新增符号数, notices)。
+#[cfg(feature = "tree-sitter-objc")]
+fn sync_objc_header_admission(
+    entry: &mut CacheEntry,
+    root: &std::path::Path,
+    admission: &gitnexus_objc::ObjcHeaderAdmission,
+) -> (u32, Vec<String>) {
+    let mut added: u32 = 0;
+    let mut notices = Vec::new();
+
+    // 当前图里的 header-file 节点（全量基线 + 本轮已提取的增量头文件）。
+    let existing_headers: Vec<String> = {
+        let gv = graph_view_arc_mut(&mut entry.graph_view);
+        let mut headers: Vec<String> = gv
+            .nodes_by_id
+            .values()
+            .filter(|node| node["kind"].as_str() == Some("header-file"))
+            .filter_map(|node| {
+                node["properties"]["sourcePath"]
+                    .as_str()
+                    .or_else(|| node["properties"]["file"].as_str())
+                    .map(str::to_string)
+            })
+            .collect();
+        headers.sort();
+        headers.dedup();
+        headers
+    };
+
+    let admitted: std::collections::BTreeSet<&str> = admission
+        .headers
+        .iter()
+        .map(|header| header.relative_path.as_str())
+        .collect();
+
+    // 1. 失准入 -> 出图（未被引用的头文件不能因为曾入图而留在增量事实里）。
+    let dropped: Vec<String> = existing_headers
+        .iter()
+        .filter(|path| !admitted.contains(path.as_str()))
+        .cloned()
+        .collect();
+    if !dropped.is_empty() {
+        purge_delta_nodes(entry, &dropped);
+        for path in &dropped {
+            notices.push(format!(
+                "{path}: header no longer referenced by any .m; removed from incremental graph"
+            ));
+        }
+    }
+
+    // 2. 每个已准入头文件：确保节点/符号在图 + 刷新 ownerSources/ownershipEvidence
+    //    + 确保 INCLUDES 边（Review6 S2）。节点已存在**不构成跳过理由**——
+    //    编辑过的头文件会被 purge 后重插，原 INCLUDES 边随 purge 消失，必须重建；
+    //    重复查询经 (source,target) 去重不会产生重复边。
+    for header in &admission.headers {
+        let node_exists = existing_headers.contains(&header.relative_path);
+        if !node_exists {
+            let source = match std::fs::read_to_string(root.join(&header.relative_path)) {
+                Ok(source) => source,
+                Err(error) => {
+                    entry.delta.failures.insert(
+                        header.relative_path.clone(),
+                        ("read".to_string(), error.to_string()),
+                    );
+                    continue;
+                }
+            };
+            let extraction = gitnexus_objc::extract_objc_file(&source, &header.relative_path);
+            if !extraction.parsed || extraction.health.parse_status.as_str() == "failed" {
+                entry.delta.failures.insert(
+                    header.relative_path.clone(),
+                    (
+                        "parse".to_string(),
+                        format!(
+                            "objc parse failed (errors={}, missing={})",
+                            extraction.health.error_count, extraction.health.missing_count
+                        ),
+                    ),
+                );
+                continue;
+            }
+            let nodes: Vec<Value> = extraction
+                .symbols
+                .iter()
+                .map(objc_delta_symbol_node)
+                .collect();
+            insert_delta_symbol_values(entry, &header.relative_path, "header-file", &nodes);
+            added += nodes.len() as u32;
+            notices.push(format!(
+                "{}: header newly referenced by .m import(s); added to incremental graph",
+                header.relative_path
+            ));
+        }
+        refresh_objc_header_properties(entry, header);
+        insert_objc_includes_edges(entry, header);
+    }
+
+    (added, notices)
+}
+
+/// 刷新头文件节点上的归属事实（ownerSources / ownershipEvidence），
+/// 与全量分析 graph.rs 的 header 节点属性保持同构（Review6 S2）。
+///
+/// 节点由 delta 重插后只带最小属性；import 增删导致的 owner 变化必须反映到
+/// 节点属性，而不是只看符号数。
+#[cfg(feature = "tree-sitter-objc")]
+fn refresh_objc_header_properties(
+    entry: &mut CacheEntry,
+    header: &gitnexus_objc::ObjcHeaderOwnership,
+) {
+    let gv = graph_view_arc_mut(&mut entry.graph_view);
+    let file_id = format!("file:{}", header.relative_path);
+    let Some(node) = gv.nodes_by_id.get_mut(&file_id) else {
+        return;
+    };
+    let mut updated = (**node).clone();
+    updated["properties"]["ownerSources"] = json!(header.owner_sources);
+    updated["properties"]["ownershipEvidence"] =
+        serde_json::to_value(&header.ownership_evidence).unwrap_or(serde_json::Value::Null);
+    *node = Arc::new(updated);
+}
+
+/// 补一条与全量同构的 INCLUDES 边（file:<owner .m> -> file:<header>）。
+///
+/// 端点必须已存在（绝不产悬空边）；同 (source,target) 去重。
+#[cfg(feature = "tree-sitter-objc")]
+fn insert_objc_includes_edges(entry: &mut CacheEntry, header: &gitnexus_objc::ObjcHeaderOwnership) {
+    let gv = graph_view_arc_mut(&mut entry.graph_view);
+    let target_id = format!("file:{}", header.relative_path);
+    for owner in &header.owner_sources {
+        let source_id = format!("file:{owner}");
+        if !gv.nodes_by_id.contains_key(&source_id) || !gv.nodes_by_id.contains_key(&target_id) {
+            continue;
+        }
+        let already = gv
+            .outgoing
+            .get(&source_id)
+            .map(|edges| {
+                edges.iter().any(|edge| {
+                    edge["type"].as_str() == Some("INCLUDES")
+                        && edge["target"].as_str() == Some(target_id.as_str())
+                })
+            })
+            .unwrap_or(false);
+        if already {
+            continue;
+        }
+        let evidence = header
+            .ownership_evidence
+            .iter()
+            .find(|evidence| &evidence.source_file == owner);
+        let mut properties = json!({
+            "reason": "project-header",
+            "sourcePath": owner,
+            "evidenceSource": "fresh_delta",
+        });
+        if let Some(evidence) = evidence {
+            properties["line"] = json!(evidence.line);
+            properties["directive"] = json!(evidence.directive);
+        }
+        let edge = Arc::new(json!({
+            "id": format!("includes:{owner}:{}", header.relative_path),
+            "type": "INCLUDES",
+            "source": source_id,
+            "target": target_id,
+            "properties": properties,
+        }));
+        gv.outgoing
+            .entry(source_id.clone())
+            .or_default()
+            .push(edge.clone());
+        gv.incoming.entry(target_id.clone()).or_default().push(edge);
+    }
+}
+
+/// 写入增量符号节点（原始 JSON 形态）与 DEFINES 边。
+///
+/// 不同语言的节点 ID/属性形状不同（Rust `symbol:<pkg>::...`，ObjC
+/// `sym:objc:...`），所以这里只接收已构造好的节点，避免二次猜身份。
+fn insert_delta_symbol_values(
+    entry: &mut CacheEntry,
+    rel_path: &str,
+    file_kind: &str,
+    nodes: &[Value],
+) {
+    let gv = graph_view_arc_mut(&mut entry.graph_view);
+    let file_id = format!("file:{rel_path}");
+    if !gv.nodes_by_id.contains_key(&file_id) {
+        gv.nodes_by_id.insert(
+            file_id.clone(),
+            Arc::new(json!({
+                "id": file_id,
+                "kind": file_kind,
+                "label": rel_path,
+                "properties": {"sourcePath": rel_path, "file": rel_path}
+            })),
+        );
+    }
+    for node in nodes {
+        let Some(sym_node_id) = node["id"].as_str().map(str::to_string) else {
+            continue;
+        };
+        let shared = Arc::new(node.clone());
+        gv.nodes_by_id.insert(sym_node_id.clone(), shared.clone());
+        if let Some(name) = node["properties"]["name"]
+            .as_str()
+            .or_else(|| node["label"].as_str())
+        {
+            gv.symbols_by_name
+                .entry(name.to_lowercase())
+                .or_default()
+                .push(shared);
+        }
+        let edge = Arc::new(json!({
+            "id": format!("defines:{}:{}", rel_path, sym_node_id),
+            "type": "DEFINES",
+            "source": file_id,
+            "target": sym_node_id,
+            "properties": {"sourcePath": rel_path, "evidenceSource": "fresh_delta"}
+        }));
+        gv.outgoing
+            .entry(file_id.clone())
+            .or_default()
+            .push(edge.clone());
+        gv.incoming.entry(sym_node_id).or_default().push(edge);
+    }
+}
+
+/// 把成功提取的新符号写入 GraphView（Rust 符号 → 节点 + DEFINES 边）。
+fn insert_delta_symbol_nodes(
+    entry: &mut CacheEntry,
+    rel_path: &str,
+    symbols: &[gitnexus_project_model::model::Symbol],
+) {
+    let gv = graph_view_arc_mut(&mut entry.graph_view);
+    let file_id = format!("file:{rel_path}");
+    if !gv.nodes_by_id.contains_key(&file_id) {
+        gv.nodes_by_id.insert(
+            file_id.clone(),
+            Arc::new(json!({
+                "id": file_id,
+                "kind": "source-file",
+                "label": "source-file",
+                "properties": {"sourcePath": rel_path}
+            })),
+        );
+    }
+    for sym in symbols {
+        let sym_node_id = format!("symbol:{}", sym.id);
+        let node = Arc::new(json!({
+            "id": sym_node_id,
+            "label": "symbol",
+            "evidenceSource": "fresh_delta",
+            "properties": {
+                "name": sym.name,
+                "symbolKind": sym.symbol_kind,
+                "sourcePath": sym.source_path,
+                "packageName": sym.package_name,
+                "targetName": sym.target_name,
+                "modulePath": sym.module_path,
+                "visibility": sym.visibility,
+                "lineStart": sym.line_start,
+                "lineEnd": sym.line_end,
+                "genericParams": sym.generic_params,
+                "isAsync": sym.is_async,
+                "isUnsafe": sym.is_unsafe,
+                "isConstFn": sym.is_const_fn,
+                "isPub": sym.is_pub,
+                "implDetails": sym.impl_details,
+                "evidenceSource": "fresh_delta",
+            }
+        }));
+        gv.nodes_by_id.insert(sym_node_id.clone(), node.clone());
+        gv.symbols_by_name
+            .entry(sym.name.to_lowercase())
+            .or_default()
+            .push(node);
+        let edge = Arc::new(json!({
+            "id": format!("defines:{}:{}", rel_path, sym.id),
+            "type": "DEFINES",
+            "source": file_id,
+            "target": sym_node_id,
+            "properties": {"sourcePath": rel_path, "evidenceSource": "fresh_delta"}
+        }));
+        gv.outgoing
+            .entry(file_id.clone())
+            .or_default()
+            .push(edge.clone());
+        gv.incoming.entry(sym_node_id).or_default().push(edge);
+    }
+}
+
+/// 用当前 GraphView 生成有效结果快照：节点/边/诊断 + 混合快照完整性契约。
+///
+/// `complete` 恒为 false：混合快照由“未变文件的旧分析 + 变更文件的新提取”组成，
+/// 不能声称整体重新分析过；旧证据只能在 `historicalFiles` 中作为历史身份出现。
+fn finalize_delta_snapshot(entry: &mut CacheEntry, reason_code: &str) {
+    let baseline_analysis = entry
+        .baseline_analyze_result
+        .get("graph")
+        .and_then(|graph| graph.get("analysis"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut nodes: Vec<Value> = entry
+        .graph_view
+        .nodes_by_id
+        .values()
+        .map(|node| node.as_ref().clone())
+        .collect();
+    nodes.sort_by(|left, right| {
+        left["id"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(right["id"].as_str().unwrap_or(""))
+    });
+    let mut edge_map: BTreeMap<String, Value> = BTreeMap::new();
+    for edges in entry.graph_view.outgoing.values() {
+        for edge in edges {
+            let key = edge["id"].as_str().map(str::to_string).unwrap_or_else(|| {
+                format!(
+                    "{}|{}|{}",
+                    edge["type"].as_str().unwrap_or(""),
+                    edge["source"].as_str().unwrap_or(""),
+                    edge["target"].as_str().unwrap_or("")
+                )
+            });
+            edge_map.entry(key).or_insert_with(|| edge.as_ref().clone());
+        }
+    }
+    let edges: Vec<Value> = edge_map.into_values().collect();
+    let diagnostics: Vec<Value> = entry
+        .graph_view
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.as_ref().clone())
+        .collect();
+    let symbol_count = nodes
+        .iter()
+        .filter(|node| crate::graph_projection::is_symbol_node(node))
+        .count();
+
+    let delta = entry.delta.clone();
+    let baseline_complete = baseline_analysis.get("complete").and_then(Value::as_bool);
+    let baseline_analyzed: Vec<String> = baseline_analysis
+        .get("analyzedFiles")
+        .and_then(Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|file| file.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let baseline_failed: Vec<Value> = baseline_analysis
+        .get("failedFiles")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let baseline_skipped: Vec<Value> = baseline_analysis
+        .get("skippedFiles")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut reasons: Vec<Value> = baseline_analysis
+        .get("reasons")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    reasons.push(json!(format!(
+        "incremental-overlay:{}: mixed snapshot (baseline analysis + fresh delta)",
+        reason_code
+    )));
+    if !delta.replaced_files.is_empty() {
+        reasons.push(json!(format!(
+            "incremental-overlay: replaced {} file(s)",
+            delta.replaced_files.len()
+        )));
+    }
+    if !delta.removed_files.is_empty() {
+        reasons.push(json!(format!(
+            "incremental-overlay: tombstoned {} deleted file(s)",
+            delta.removed_files.len()
+        )));
+    }
+    for notice in &delta.notices {
+        reasons.push(json!(notice.clone()));
+    }
+    let mut failed_files = baseline_failed;
+    for (file, (stage, reason)) in &delta.failures {
+        failed_files.push(json!({"file": file, "stage": stage, "reason": reason}));
+        reasons.push(json!(format!(
+            "{file}: incremental {stage} failed: {reason}"
+        )));
+    }
+    // 失败/删除的文件不再计入 analyzed：当前状态未验证。
+    let analyzed_files: Vec<String> = baseline_analyzed
+        .into_iter()
+        .filter(|file| !delta.removed_files.contains(file) && !delta.failures.contains_key(file))
+        .collect();
+    let mut discarded_files: std::collections::BTreeSet<String> = delta.replaced_files.clone();
+    discarded_files.extend(delta.removed_files.iter().cloned());
+    discarded_files.extend(delta.failures.keys().cloned());
+    let discarded_files: Vec<String> = discarded_files.into_iter().collect();
+    let analysis = json!({
+        "complete": false,
+        "snapshotKind": "mixed_delta_baseline",
+        "baselineComplete": baseline_complete,
+        "staleReason": reason_code,
+        "analyzedFiles": analyzed_files,
+        "failedFiles": failed_files,
+        "skippedFiles": baseline_skipped,
+        "replacedFiles": delta.replaced_files.iter().cloned().collect::<Vec<_>>(),
+        "removedFiles": delta.removed_files.iter().cloned().collect::<Vec<_>>(),
+        // 旧证据已被丢弃（不保留），因此 historicalFiles 为空；丢弃清单单独声明，
+        // 避免把“已删除的旧事实”误读成仍可引用的历史证据。
+        "historicalFiles": Vec::<String>::new(),
+        "discardedFromBaseline": discarded_files,
+        "reasons": reasons,
+        "coverageScope": "changed-files-refreshed; unchanged-files-from-stale-baseline",
+    });
+
+    let node_count = nodes.len();
+    let edge_count = edges.len();
+    let mut effective = (*entry.baseline_analyze_result).clone();
+    if let Some(graph) = effective.get_mut("graph").and_then(Value::as_object_mut) {
+        graph.insert("nodes".to_string(), Value::Array(nodes));
+        graph.insert("edges".to_string(), Value::Array(edges));
+        graph.insert("diagnostics".to_string(), Value::Array(diagnostics));
+        graph.insert("analysis".to_string(), analysis);
+    }
+    if let Some(summary) = effective.get_mut("summary").and_then(Value::as_object_mut) {
+        if summary.contains_key("symbolCount") {
+            summary.insert("symbolCount".to_string(), json!(symbol_count));
+        }
+        if summary.contains_key("nodeCount") {
+            summary.insert("nodeCount".to_string(), json!(node_count));
+        }
+        if summary.contains_key("edgeCount") {
+            summary.insert("edgeCount".to_string(), json!(edge_count));
+        }
+    }
+    entry.analyze_result = Arc::new(effective);
+    entry.delta.applied = true;
+}
+
 /// Default maximum cache entries (LRU eviction kicks in above this).
 const CACHE_MAX_ENTRIES: usize = 16;
 
 /// CodeLattice binary version, embedded in fingerprint for cross-version safety.
 const CODELATTICE_CACHE_VERSION: &str = "0.17.0-beta.1";
+// ObjC 绑定及 canonical 文件身份变更：旧图不能因源码 mtime 未变而复用。
+// 单独版本化 adapter 语义，避免使其它语言的持久缓存全部失效。
+const OBJC_SEMANTICS_VERSION: u32 = 1;
+// 仓颉 parser 与 Calls/Uses 契约更新：源码未变也不能复用旧图，其他语言不失效。
+const CANGJIE_SEMANTICS_VERSION: u32 = 1;
 
 /// 构建可写入 McpCache 的完整图谱缓存条目。
 ///
@@ -1098,7 +1913,7 @@ fn build_facade_digest(
     let mut symbols: Vec<&Value> = graph_view
         .nodes_by_id
         .values()
-        .filter(|node| node["label"].as_str() == Some("symbol"))
+        .filter(|node| crate::graph_projection::is_symbol_node(node))
         .map(Arc::as_ref)
         .collect();
     symbols.sort_by(|a, b| {
@@ -1123,6 +1938,16 @@ fn build_facade_digest(
     let mut top_files: Vec<(String, usize)> = file_symbol_counts.into_iter().collect();
     top_files.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
 
+    // 文件没有符号时仍属于分析范围，不能用 topFiles/符号文件数替代源文件数。
+    let source_file_count = graph_view
+        .nodes_by_id
+        .values()
+        .filter(|node| {
+            matches!(node["kind"].as_str(), Some("sourceFile" | "source-file"))
+                || node["label"].as_str() == Some("source-file")
+        })
+        .count();
+
     let mut kind_counts: HashMap<String, usize> = HashMap::new();
     for node in &symbols {
         let kind = node["properties"]["symbolKind"]
@@ -1139,7 +1964,7 @@ fn build_facade_digest(
         "edgeCount": edge_count,
         "symbolCount": symbol_count,
         "callEdgeCount": call_edge_count,
-        "sourceFileCount": top_files.len(),
+        "sourceFileCount": source_file_count,
         "symbolKinds": kind_counts,
         "topFiles": top_files
             .iter()
@@ -1280,7 +2105,7 @@ fn build_warm_cache_entry_from_result(
     let (_, _, real_symbol_count) = graph_view.stats();
 
     let metadata_start = Instant::now();
-    let file_mtimes = scan_file_mtimes(canonical);
+    let file_mtimes = scan_file_mtimes(canonical, language);
     let manifest_hashes = compute_manifest_hashes(canonical);
     let docs_mtimes: HashMap<String, u64> = file_mtimes
         .iter()
@@ -1336,7 +2161,8 @@ fn build_warm_cache_entry_from_result(
 
     Ok((
         CacheEntry {
-            analyze_result: Arc::new(analyze_value),
+            analyze_result: Arc::new(analyze_value.clone()),
+            baseline_analyze_result: Arc::new(analyze_value),
             graph_view: Arc::new(graph_view),
             scheduler: scheduler.value.clone(),
             scheduler_files: scheduler.file_snapshot.clone(),
@@ -1349,6 +2175,7 @@ fn build_warm_cache_entry_from_result(
             docs_mtimes,
             root_canonical: canonical.to_string_lossy().to_string(),
             stale_reason: None,
+            delta: DeltaState::default(),
         },
         WarmCacheMeta {
             symbol_count: real_symbol_count,
@@ -1450,7 +2277,11 @@ fn scheduler_decision_action(schedule: &Value) -> Option<&str> {
 
 /// All source file extensions tracked for stale detection across all languages.
 const SOURCE_EXTENSIONS: &[&str] = &[
-    "rs", "cj", "ets", "ts", "tsx", "js", "jsx", "json", "json5", "toml", "md",
+    // 所有已支持语言的源文件扩展名都必须参与 mtime 跟踪，否则修改
+    // C/C++/Python/Shell/ObjC 源文件不会触发 stale/delta（会继续用旧快照
+    // 冒充当前代码）。
+    "rs", "cj", "ets", "ts", "tsx", "js", "jsx", "c", "h", "cpp", "cc", "cxx", "hpp", "hh", "hxx",
+    "py", "sh", "bash", "zsh", "m", "mm", "json", "json5", "toml", "md",
 ];
 
 /// Manifest file basenames that trigger re-analysis when changed.
@@ -1532,13 +2363,50 @@ impl StaleReason {
 /// Scan source files under root and collect their mtimes.
 /// Returns a map of relative_path → mtime_ms.
 /// Tracks all language extensions: .rs, .cj, .ets, .ts, .tsx, .js, .jsx, .json, .json5, .toml, .md.
-fn scan_file_mtimes(root: &Path) -> HashMap<String, u64> {
+fn scan_file_mtimes(root: &Path, language: &str) -> HashMap<String, u64> {
     let mut mtimes = HashMap::new();
+    let root_canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    // ObjC 全量图以物理路径命名：快照必须同源，否则 alias 会被误当成新增/
+    // 删除的源码，进而污染 purge 和稳定 ID。其它语言保留既有词法路径键。
+    let canonical_identity = language == "objc";
 
-    fn walk_dir(dir: &Path, root: &Path, mtimes: &mut HashMap<String, u64>) {
+    fn walk_dir(
+        dir: &Path,
+        root: &Path,
+        root_canonical: &Path,
+        canonical_identity: bool,
+        visited: &mut BTreeSet<PathBuf>,
+        mtimes: &mut HashMap<String, u64>,
+    ) {
+        // ObjC 目录别名按物理目录去重，含指回祖先的环；不能只去重最终符号。
+        if canonical_identity && !visited.insert(dir.to_path_buf()) {
+            return;
+        }
+        // Review7 A：watch/mtime 路径遵守 canonical root 链接边界——指向根外的
+        // symlink（目录或文件）不进入变更扫描，与 ObjC 全量/增量源码准入一致。
+        // 根内别名对其它语言仍保留词法键，ObjC 采用完整分析同一物理身份。
+        let outside_root = |path: &Path| {
+            std::fs::symlink_metadata(path)
+                .map(|meta| meta.file_type().is_symlink())
+                .unwrap_or(false)
+                && std::fs::canonicalize(path)
+                    .map(|target| !target.starts_with(root_canonical))
+                    .unwrap_or(true)
+        };
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
+                if outside_root(&path) {
+                    continue;
+                }
+                let effective_path = if canonical_identity {
+                    match path.canonicalize() {
+                        Ok(target) if target.starts_with(root_canonical) => target,
+                        _ => continue,
+                    }
+                } else {
+                    path.clone()
+                };
                 if path.is_dir() {
                     // Skip hidden dirs and common non-source dirs
                     if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
@@ -1546,8 +2414,16 @@ fn scan_file_mtimes(root: &Path) -> HashMap<String, u64> {
                             continue;
                         }
                     }
-                    walk_dir(&path, root, mtimes);
+                    walk_dir(
+                        &effective_path,
+                        root,
+                        root_canonical,
+                        canonical_identity,
+                        visited,
+                        mtimes,
+                    );
                 } else {
+                    let path = effective_path;
                     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                     // Skip temp file suffixes
                     if file_name.ends_with(".tmp")
@@ -1576,7 +2452,19 @@ fn scan_file_mtimes(root: &Path) -> HashMap<String, u64> {
         }
     }
 
-    walk_dir(root, root, &mut mtimes);
+    let snapshot_root = if canonical_identity {
+        root_canonical.as_path()
+    } else {
+        root
+    };
+    walk_dir(
+        snapshot_root,
+        snapshot_root,
+        &root_canonical,
+        canonical_identity,
+        &mut BTreeSet::new(),
+        &mut mtimes,
+    );
     mtimes
 }
 
@@ -1594,6 +2482,10 @@ const IGNORED_DIR_NAMES: &[&str] = &[
     ".codelattice",
     ".codelattice-cache",
     ".DS_Store",
+    // 快照/证据产物目录：与 objc 全量 discovery 的 EXCLUDE_DIRS 一致，
+    // 否则 mtime/delta 会把全量已排除的副本重新带回增量（cjgui 实测）。
+    "artifacts",
+    "evidence",
 ];
 
 /// Temp file suffixes that should not affect fingerprint.
@@ -1663,8 +2555,12 @@ fn compute_manifest_hashes(root: &Path) -> HashMap<String, u64> {
 /// Check if cached mtimes are still fresh by comparing with current filesystem.
 /// Returns Some(StaleReason) if stale, None if fresh.
 /// Paths matching should_ignore_for_fingerprint are excluded from stale detection.
-fn check_stale(root: &Path, cached_mtimes: &HashMap<String, u64>) -> Option<StaleReason> {
-    let current = scan_file_mtimes(root);
+fn check_stale(
+    root: &Path,
+    cached_mtimes: &HashMap<String, u64>,
+    language: &str,
+) -> Option<StaleReason> {
+    let current = scan_file_mtimes(root, language);
 
     // Detect added files (excluding ignored paths)
     let added: Vec<String> = current
@@ -1713,8 +2609,12 @@ fn check_manifest_stale(
 }
 
 /// Check if docs (markdown files) changed since cached.
-fn check_docs_stale(root: &Path, cached_docs: &HashMap<String, u64>) -> Option<StaleReason> {
-    let current: HashMap<String, u64> = scan_file_mtimes(root)
+fn check_docs_stale(
+    root: &Path,
+    cached_docs: &HashMap<String, u64>,
+    language: &str,
+) -> Option<StaleReason> {
+    let current: HashMap<String, u64> = scan_file_mtimes(root, language)
         .into_iter()
         .filter(|(p, _)| p.ends_with(".md"))
         .collect();
@@ -1778,6 +2678,10 @@ struct PersistentCacheEntry {
     root: String,
     /// Language used for analysis.
     language: String,
+    #[serde(default)]
+    objc_semantics_version: Option<u32>,
+    #[serde(default)]
+    cangjie_semantics_version: Option<u32>,
     /// Full analyze result JSON.
     analyze_result: Value,
     /// Legacy typed GraphView payload is deliberately ignored. Schema v3 writers
@@ -1960,6 +2864,13 @@ fn try_load_persistent(
         return PersistentLookupResult::Miss;
     }
 
+    if language == "objc" && entry.objc_semantics_version != Some(OBJC_SEMANTICS_VERSION) {
+        return PersistentLookupResult::Miss;
+    }
+    if language == "cangjie" && entry.cangjie_semantics_version != Some(CANGJIE_SEMANTICS_VERSION) {
+        return PersistentLookupResult::Miss;
+    }
+
     // 缺少 scheduler_fingerprint 视为数据损坏，删除
     let previous_fingerprint = match entry.scheduler_fingerprint.clone() {
         Some(fingerprint) => fingerprint,
@@ -1999,7 +2910,7 @@ fn try_load_persistent(
     }
 
     // 文件 mtime 过时：不删除，返回 StaleHit
-    if let Some(reason) = check_stale(canonical_root, &persistent_hit.file_mtimes) {
+    if let Some(reason) = check_stale(canonical_root, &persistent_hit.file_mtimes, language) {
         let reason_code = reason.reason_code().to_string();
         stale_context.previous_scheduler_fingerprint = entry.scheduler_fingerprint.clone();
         stale_context.previous_scheduler_files = Some(entry.scheduler_files);
@@ -2017,7 +2928,7 @@ fn try_load_persistent(
     }
 
     // docs 过时：不删除，返回 StaleHit
-    if let Some(reason) = check_docs_stale(canonical_root, &persistent_hit.docs_mtimes) {
+    if let Some(reason) = check_docs_stale(canonical_root, &persistent_hit.docs_mtimes, language) {
         let reason_code = reason.reason_code().to_string();
         stale_context.previous_scheduler_fingerprint = entry.scheduler_fingerprint.clone();
         stale_context.previous_scheduler_files = Some(entry.scheduler_files);
@@ -2070,6 +2981,10 @@ fn save_persistent(
         version: &'static str,
         root: &'a str,
         language: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        objc_semantics_version: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cangjie_semantics_version: Option<u32>,
         analyze_result: &'a Value,
         file_mtimes: &'a HashMap<String, u64>,
         manifest_hashes: &'a HashMap<String, u64>,
@@ -2086,6 +3001,8 @@ fn save_persistent(
         version: CODELATTICE_CACHE_VERSION,
         root: canonical_root,
         language,
+        objc_semantics_version: (language == "objc").then_some(OBJC_SEMANTICS_VERSION),
+        cangjie_semantics_version: (language == "cangjie").then_some(CANGJIE_SEMANTICS_VERSION),
         analyze_result,
         file_mtimes,
         manifest_hashes,
@@ -2546,20 +3463,21 @@ impl McpCache {
         let mut previous_scheduler_files_for_fresh: Option<Vec<FileSnapshot>> = None;
 
         // Layer 1: Check process-local memory cache
-        if let Some(entry) = self.entries.get_mut(&key) {
-            let root_path = Path::new(&entry.root_canonical);
-            let file_stale_reason = check_stale(root_path, &entry.file_mtimes);
+        if let Some(mut entry) = self.entries.get_mut(&key) {
+            // 持有 owned path：后续增量要可变借用 entry，不能再借 root_canonical。
+            let root_path = Path::new(&entry.root_canonical).to_path_buf();
+            let file_stale_reason = check_stale(&root_path, &entry.file_mtimes, language);
             let stale_reason_code: Option<String> = if let Some(reason) = &file_stale_reason {
                 Some(reason.reason_code().to_string())
             } else {
-                let manifest_stale = check_manifest_stale(root_path, &entry.manifest_hashes);
-                let docs_stale = check_docs_stale(root_path, &entry.docs_mtimes);
+                let manifest_stale = check_manifest_stale(&root_path, &entry.manifest_hashes);
+                let docs_stale = check_docs_stale(&root_path, &entry.docs_mtimes, language);
                 if let Some(reason) = manifest_stale.or(docs_stale) {
                     Some(reason.reason_code().to_string())
                 } else {
                     let previous_fingerprint = scheduler_fingerprint(&entry.scheduler);
                     let scheduler = build_scheduler_metadata(
-                        root_path,
+                        &root_path,
                         language,
                         strict,
                         previous_fingerprint.clone(),
@@ -2614,85 +3532,130 @@ impl McpCache {
                     _ => Vec::new(),
                 };
 
+                // 增量必须替换而不是追加：先移除同文件旧版本，删除文件做
+                // tombstone。失败/身份不明的文件同样移除旧符号，避免旧信息
+                // 支撑当前结论。
+                let removed_source_files: Vec<String> = match &file_stale_reason {
+                    Some(StaleReason::FileRemoved(files)) => files
+                        .iter()
+                        .filter(|file| is_delta_source_path(file, language))
+                        .cloned()
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                purge_delta_nodes(&mut entry, &files_to_extract);
+                purge_delta_nodes(&mut entry, &removed_source_files);
+                for file in &removed_source_files {
+                    entry.delta.removed_files.insert(file.clone());
+                    entry.delta.replaced_files.remove(file);
+                    entry.delta.failures.remove(file);
+                }
+                for file in &files_to_extract {
+                    entry.delta.replaced_files.insert(file.clone());
+                    entry.delta.removed_files.remove(file);
+                    entry.delta.failures.remove(file);
+                }
+
                 if !files_to_extract.is_empty() {
-                    let delta_result: Result<Vec<gitnexus_project_model::model::Symbol>, String> =
-                        (|| {
-                            let extractor = gitnexus_project_model::item::create_best_extractor();
-                            let mut inputs = Vec::new();
-                            // Rust extractor 只允许处理 Rust 源码。把 TS/JS bundle 交给
-                            // Rust grammar 会触发 tree-sitter 大量错误恢复并造成内存爆炸。
-                            for rel_path in
-                                files_to_extract.iter().filter(|path| path.ends_with(".rs"))
-                            {
-                                let abs_path = root_path.join(rel_path);
-                                let content = std::fs::read_to_string(&abs_path)
-                                    .map_err(|e| format!("read {}: {}", rel_path, e))?;
-                                inputs.push(gitnexus_project_model::item::ItemExtractionInput {
-                                    source_path: rel_path.clone(),
-                                    source_text: content,
-                                    package_name: String::new(),
-                                    target_name: None,
-                                    module_path: None,
-                                });
-                            }
+                    let mut delta_symbols: Vec<gitnexus_project_model::model::Symbol> = Vec::new();
+                    {
+                        let extractor = gitnexus_project_model::item::create_best_extractor();
+                        // Rust extractor 只允许处理 Rust 源码。把 TS/JS bundle 交给
+                        // Rust grammar 会触发 tree-sitter 大量错误恢复并造成内存爆炸。
+                        let rust_files: Vec<String> = files_to_extract
+                            .iter()
+                            .filter(|path| path.ends_with(".rs"))
+                            .cloned()
+                            .collect();
+                        for rel_path in &rust_files {
+                            let abs_path = root_path.join(rel_path);
+                            let content = match std::fs::read_to_string(&abs_path) {
+                                Ok(content) => content,
+                                Err(error) => {
+                                    entry.delta.failures.insert(
+                                        rel_path.clone(),
+                                        ("read".to_string(), error.to_string()),
+                                    );
+                                    continue;
+                                }
+                            };
+                            let Some((package, module_path)) =
+                                delta_symbol_identity(&entry, rel_path)
+                            else {
+                                // 不能凭空生成 `::crate::name`：身份缺失时宁可不输出，
+                                // 也不让 delta 丢失 package 归属。
+                                entry.delta.failures.insert(
+                                    rel_path.clone(),
+                                    (
+                                        "identity".to_string(),
+                                        "package-ownership-unknown".to_string(),
+                                    ),
+                                );
+                                continue;
+                            };
+                            let input = gitnexus_project_model::item::ItemExtractionInput {
+                                source_path: rel_path.clone(),
+                                source_text: content,
+                                package_name: package,
+                                target_name: None,
+                                module_path,
+                            };
                             let output = gitnexus_project_model::item::extract_symbols_from_files(
                                 extractor.as_ref(),
-                                &inputs,
+                                std::slice::from_ref(&input),
                             );
-                            let mut delta_syms: Vec<gitnexus_project_model::model::Symbol> =
-                                Vec::new();
-                            for sym in &output.symbols {
-                                let sym_node_id = format!("symbol:{}", sym.id);
-                                let sym_node = Arc::new(json!({
-                                    "id": sym_node_id,
-                                    "label": "symbol",
-                                    "evidenceSource": "fresh_delta",
-                                    "properties": {
-                                        "name": sym.name,
-                                        "symbolKind": sym.symbol_kind,
-                                        "sourcePath": sym.source_path,
-                                        "packageName": sym.package_name,
-                                        "targetName": sym.target_name,
-                                        "modulePath": sym.module_path,
-                                        "visibility": sym.visibility,
-                                        "lineStart": sym.line_start,
-                                        "lineEnd": sym.line_end,
-                                        "genericParams": sym.generic_params,
-                                        "isAsync": sym.is_async,
-                                        "isUnsafe": sym.is_unsafe,
-                                        "isConstFn": sym.is_const_fn,
-                                        "isPub": sym.is_pub,
-                                        "implDetails": sym.impl_details,
-                                    }
-                                }));
-                                graph_view_arc_mut(&mut entry.graph_view)
-                                    .nodes_by_id
-                                    .insert(sym_node_id.clone(), sym_node.clone());
-                                let name_lower = sym.name.to_lowercase();
-                                graph_view_arc_mut(&mut entry.graph_view)
-                                    .symbols_by_name
-                                    .entry(name_lower)
-                                    .or_default()
-                                    .push(sym_node);
-                                delta_syms.push(sym.clone());
-                                delta_symbol_count += 1;
+                            let parse_error = output.diagnostics.iter().find(|diagnostic| {
+                                diagnostic.code
+                                    == gitnexus_project_model::diagnostic::codes::TREE_SITTER_PARSE_ERROR
+                                    && diagnostic.source_path == *rel_path
+                            });
+                            if let Some(diagnostic) = parse_error {
+                                entry.delta.failures.insert(
+                                    rel_path.clone(),
+                                    ("parse".to_string(), diagnostic.message.clone()),
+                                );
+                                continue;
                             }
-                            Ok(delta_syms)
-                        })();
-                    let mut delta_symbols = match delta_result {
-                        Ok(syms) => {
-                            delta_files = files_to_extract.clone();
-                            syms
+                            insert_delta_symbol_nodes(&mut entry, rel_path, &output.symbols);
+                            delta_symbol_count += output.symbols.len() as u32;
+                            delta_files.push(rel_path.clone());
+                            delta_symbols.extend(output.symbols);
                         }
-                        Err(_) => Vec::new(),
-                    };
+                    }
+
+                    #[cfg(feature = "tree-sitter-objc")]
+                    if language == "objc" {
+                        // Review5 R5：全量/增量共用头文件准入（同一 resolve_project_headers）。
+                        let admission = gitnexus_objc::project_header_admission(&root_path);
+                        let (objc_nodes, objc_failures, objc_notices, objc_files) =
+                            extract_objc_delta_files(&files_to_extract, &root_path, &admission);
+                        for (file, failure) in objc_failures {
+                            entry.delta.failures.insert(file, failure);
+                        }
+                        entry.delta.notices.extend(objc_notices);
+                        for (file, nodes) in &objc_nodes {
+                            let file_kind = if file.ends_with(".h") {
+                                "header-file"
+                            } else {
+                                "source-file"
+                            };
+                            insert_delta_symbol_values(&mut entry, file, file_kind, nodes);
+                            delta_symbol_count += nodes.len() as u32;
+                        }
+                        delta_files.extend(objc_files);
+                        // import 增删改后同步头文件集合与 INCLUDES 配对关系。
+                        let (synced, sync_notices) =
+                            sync_objc_header_admission(&mut entry, &root_path, &admission);
+                        delta_symbol_count += synced;
+                        entry.delta.notices.extend(sync_notices);
+                    }
 
                     // TypeScript / JavaScript delta 符号提取：
                     // Rust extractor 对 .ts/.tsx/.js/.jsx 返回 0 symbols，
                     // 使用 TS/JS tree-sitter extractor 补充。
                     if files_to_extract.iter().any(|f| is_tsjs_path(f)) {
                         let (tsjs_nodes, _tsjs_count) =
-                            extract_tsjs_delta_symbols(&files_to_extract, root_path, language);
+                            extract_tsjs_delta_symbols(&files_to_extract, &root_path, language);
                         for (node, sym) in &tsjs_nodes {
                             let node_id = node["id"].as_str().unwrap_or("").to_string();
                             let shared_node = Arc::new(node.clone());
@@ -3112,6 +4075,14 @@ impl McpCache {
                     }
                 }
 
+                // 增量改动过文件后，有效结果必须与当前快照一致：重建
+                // 节点/边/诊断并声明 mixed_delta_baseline 完整性。
+                if !entry.delta.replaced_files.is_empty()
+                    || !entry.delta.removed_files.is_empty()
+                    || !entry.delta.failures.is_empty()
+                {
+                    finalize_delta_snapshot(&mut entry, reason_code);
+                }
                 let freshness = if delta_symbol_count > 0 || delta_call_count > 0 {
                     "fresh_delta_plus_stale_baseline"
                 } else {
@@ -3241,7 +4212,7 @@ impl McpCache {
                 let mut delta_symbol_count: u32 = 0;
                 let mut delta_call_count: u32 = 0;
                 let mut delta_files: Vec<String> = Vec::new();
-                let file_stale_reason = check_stale(&canonical, &persistent.file_mtimes);
+                let file_stale_reason = check_stale(&canonical, &persistent.file_mtimes, language);
                 let files_to_extract: Vec<String> = match &file_stale_reason {
                     Some(StaleReason::FileAdded(files)) => files
                         .iter()
@@ -3255,80 +4226,136 @@ impl McpCache {
                         .collect(),
                     _ => Vec::new(),
                 };
+                // 与内存缓存路径共用同一增量语义：替换/删除/失败都先清理旧节点。
+                let removed_source_files: Vec<String> = match &file_stale_reason {
+                    Some(StaleReason::FileRemoved(files)) => files
+                        .iter()
+                        .filter(|file| is_delta_source_path(file, language))
+                        .cloned()
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if let Some(entry) = self.entries.get_mut(&key) {
+                    purge_delta_nodes(entry, &files_to_extract);
+                    purge_delta_nodes(entry, &removed_source_files);
+                    for file in &removed_source_files {
+                        entry.delta.removed_files.insert(file.clone());
+                        entry.delta.replaced_files.remove(file);
+                        entry.delta.failures.remove(file);
+                    }
+                    for file in &files_to_extract {
+                        entry.delta.replaced_files.insert(file.clone());
+                        entry.delta.removed_files.remove(file);
+                        entry.delta.failures.remove(file);
+                    }
+                }
                 if !files_to_extract.is_empty() {
-                    let delta_result: Result<Vec<gitnexus_project_model::model::Symbol>, String> =
-                        (|| {
-                            let extractor = gitnexus_project_model::item::create_best_extractor();
-                            let mut inputs = Vec::new();
-                            // 持久缓存路径与内存缓存路径必须保持相同的语言隔离；
-                            // 禁止用 Rust grammar 解析 TS/JS stale delta。
-                            for rel_path in
-                                files_to_extract.iter().filter(|path| path.ends_with(".rs"))
-                            {
-                                let abs_path = canonical.join(rel_path);
-                                let content = std::fs::read_to_string(&abs_path)
-                                    .map_err(|e| format!("read {}: {}", rel_path, e))?;
-                                inputs.push(gitnexus_project_model::item::ItemExtractionInput {
-                                    source_path: rel_path.clone(),
-                                    source_text: content,
-                                    package_name: String::new(),
-                                    target_name: None,
-                                    module_path: None,
-                                });
-                            }
+                    let mut delta_symbols: Vec<gitnexus_project_model::model::Symbol> = Vec::new();
+                    {
+                        let extractor = gitnexus_project_model::item::create_best_extractor();
+                        // 持久缓存路径与内存缓存路径必须保持相同的语言隔离；
+                        // 禁止用 Rust grammar 解析 TS/JS stale delta。
+                        let rust_files: Vec<String> = files_to_extract
+                            .iter()
+                            .filter(|path| path.ends_with(".rs"))
+                            .cloned()
+                            .collect();
+                        for rel_path in &rust_files {
+                            let abs_path = canonical.join(rel_path);
+                            let content = match std::fs::read_to_string(&abs_path) {
+                                Ok(content) => content,
+                                Err(error) => {
+                                    if let Some(entry) = self.entries.get_mut(&key) {
+                                        entry.delta.failures.insert(
+                                            rel_path.clone(),
+                                            ("read".to_string(), error.to_string()),
+                                        );
+                                    }
+                                    continue;
+                                }
+                            };
+                            let identity = self
+                                .entries
+                                .get(&key)
+                                .and_then(|entry| delta_symbol_identity(entry, rel_path));
+                            let Some((package, module_path)) = identity else {
+                                // 不能凭空生成 `::crate::name`：身份缺失时宁可不输出，
+                                // 也不让 delta 丢失 package 归属。
+                                if let Some(entry) = self.entries.get_mut(&key) {
+                                    entry.delta.failures.insert(
+                                        rel_path.clone(),
+                                        (
+                                            "identity".to_string(),
+                                            "package-ownership-unknown".to_string(),
+                                        ),
+                                    );
+                                }
+                                continue;
+                            };
+                            let input = gitnexus_project_model::item::ItemExtractionInput {
+                                source_path: rel_path.clone(),
+                                source_text: content,
+                                package_name: package,
+                                target_name: None,
+                                module_path,
+                            };
                             let output = gitnexus_project_model::item::extract_symbols_from_files(
                                 extractor.as_ref(),
-                                &inputs,
+                                std::slice::from_ref(&input),
                             );
-                            let mut delta_syms: Vec<gitnexus_project_model::model::Symbol> =
-                                Vec::new();
-                            for sym in &output.symbols {
-                                let sym_node_id = format!("symbol:{}", sym.id);
-                                let sym_node = Arc::new(json!({
-                                    "id": sym_node_id,
-                                    "label": "symbol",
-                                    "evidenceSource": "fresh_delta",
-                                    "properties": {
-                                        "name": sym.name,
-                                        "symbolKind": sym.symbol_kind,
-                                        "sourcePath": sym.source_path,
-                                        "packageName": sym.package_name,
-                                        "targetName": sym.target_name,
-                                        "modulePath": sym.module_path,
-                                        "visibility": sym.visibility,
-                                        "lineStart": sym.line_start,
-                                        "lineEnd": sym.line_end,
-                                        "genericParams": sym.generic_params,
-                                        "isAsync": sym.is_async,
-                                        "isUnsafe": sym.is_unsafe,
-                                        "isConstFn": sym.is_const_fn,
-                                        "isPub": sym.is_pub,
-                                        "implDetails": sym.impl_details,
-                                    }
-                                }));
+                            let parse_error = output.diagnostics.iter().find(|diagnostic| {
+                                diagnostic.code
+                                    == gitnexus_project_model::diagnostic::codes::TREE_SITTER_PARSE_ERROR
+                                    && diagnostic.source_path == *rel_path
+                            });
+                            if let Some(diagnostic) = parse_error {
                                 if let Some(entry) = self.entries.get_mut(&key) {
-                                    graph_view_arc_mut(&mut entry.graph_view)
-                                        .nodes_by_id
-                                        .insert(sym_node_id.clone(), sym_node.clone());
-                                    let name_lower = sym.name.to_lowercase();
-                                    graph_view_arc_mut(&mut entry.graph_view)
-                                        .symbols_by_name
-                                        .entry(name_lower)
-                                        .or_default()
-                                        .push(sym_node);
+                                    entry.delta.failures.insert(
+                                        rel_path.clone(),
+                                        ("parse".to_string(), diagnostic.message.clone()),
+                                    );
                                 }
-                                delta_syms.push(sym.clone());
-                                delta_symbol_count += 1;
+                                continue;
                             }
-                            Ok(delta_syms)
-                        })();
-                    let mut delta_symbols = match delta_result {
-                        Ok(syms) => {
-                            delta_files = files_to_extract.clone();
-                            syms
+                            if let Some(entry) = self.entries.get_mut(&key) {
+                                insert_delta_symbol_nodes(entry, rel_path, &output.symbols);
+                            }
+                            delta_symbol_count += output.symbols.len() as u32;
+                            delta_files.push(rel_path.clone());
+                            delta_symbols.extend(output.symbols);
                         }
-                        Err(_) => Vec::new(),
-                    };
+                    }
+
+                    #[cfg(feature = "tree-sitter-objc")]
+                    if language == "objc" {
+                        // Review5 R5：全量/增量共用头文件准入（同一 resolve_project_headers）。
+                        let admission = gitnexus_objc::project_header_admission(&canonical);
+                        let (objc_nodes, objc_failures, objc_notices, objc_files) =
+                            extract_objc_delta_files(&files_to_extract, &canonical, &admission);
+                        if let Some(entry) = self.entries.get_mut(&key) {
+                            for (file, failure) in objc_failures {
+                                entry.delta.failures.insert(file, failure);
+                            }
+                            entry.delta.notices.extend(objc_notices);
+                            for (file, nodes) in &objc_nodes {
+                                let file_kind = if file.ends_with(".h") {
+                                    "header-file"
+                                } else {
+                                    "source-file"
+                                };
+                                insert_delta_symbol_values(entry, file, file_kind, nodes);
+                            }
+                            // import 增删改后同步头文件集合与 INCLUDES 配对关系。
+                            let (synced, sync_notices) =
+                                sync_objc_header_admission(entry, &canonical, &admission);
+                            delta_symbol_count += synced;
+                            entry.delta.notices.extend(sync_notices);
+                        }
+                        for (_, nodes) in &objc_nodes {
+                            delta_symbol_count += nodes.len() as u32;
+                        }
+                        delta_files.extend(objc_files);
+                    }
 
                     // TypeScript / JavaScript delta 符号提取（persistent 路径）
                     if files_to_extract.iter().any(|f| is_tsjs_path(f)) {
@@ -3776,6 +4803,16 @@ impl McpCache {
                 self.persistent_hits += 1;
                 self.total_hits += 1;
 
+                // 增量改动过文件后，有效结果必须与当前快照一致：重建
+                // 节点/边/诊断并声明 mixed_delta_baseline 完整性。
+                if let Some(entry) = self.entries.get_mut(&key) {
+                    if !entry.delta.replaced_files.is_empty()
+                        || !entry.delta.removed_files.is_empty()
+                        || !entry.delta.failures.is_empty()
+                    {
+                        finalize_delta_snapshot(entry, &reason);
+                    }
+                }
                 let freshness = if delta_symbol_count > 0 || delta_call_count > 0 {
                     "fresh_delta_plus_stale_baseline"
                 } else {
@@ -3879,7 +4916,7 @@ impl McpCache {
         let mut graph_view = GraphView::build(&result);
 
         // Scan file mtimes for future freshness checks
-        let file_mtimes = scan_file_mtimes(&canonical);
+        let file_mtimes = scan_file_mtimes(&canonical, language);
 
         // Compute manifest and docs hashes
         let manifest_hashes = compute_manifest_hashes(&canonical);
@@ -3899,6 +4936,7 @@ impl McpCache {
             key.clone(),
             CacheEntry {
                 analyze_result: result.clone(),
+                baseline_analyze_result: result.clone(),
                 graph_view: graph_view.clone(),
                 scheduler: scheduler.value.clone(),
                 scheduler_files: scheduler.file_snapshot.clone(),
@@ -3911,6 +4949,7 @@ impl McpCache {
                 docs_mtimes: docs_mtimes.clone(),
                 root_canonical: canonical.to_string_lossy().to_string(),
                 stale_reason: None,
+                delta: DeltaState::default(),
             },
         );
 
@@ -3966,7 +5005,7 @@ impl McpCache {
 
         if let Some(entry) = self.entries.get(&key) {
             let root_path = Path::new(&entry.root_canonical);
-            if let Some(reason) = check_stale(root_path, &entry.file_mtimes) {
+            if let Some(reason) = check_stale(root_path, &entry.file_mtimes, language) {
                 return json!({
                     "status": "stale",
                     "cacheLayer": "memory",
@@ -3975,7 +5014,7 @@ impl McpCache {
                 });
             }
             let manifest_stale = check_manifest_stale(root_path, &entry.manifest_hashes);
-            let docs_stale = check_docs_stale(root_path, &entry.docs_mtimes);
+            let docs_stale = check_docs_stale(root_path, &entry.docs_mtimes, language);
             if manifest_stale.is_some() || docs_stale.is_some() {
                 return json!({
                     "status": "stale",
@@ -4050,7 +5089,8 @@ impl McpCache {
         self.entries.insert(
             key,
             CacheEntry {
-                analyze_result,
+                analyze_result: analyze_result.clone(),
+                baseline_analyze_result: analyze_result,
                 graph_view,
                 scheduler,
                 scheduler_files,
@@ -4063,6 +5103,7 @@ impl McpCache {
                 docs_mtimes,
                 root_canonical: canonical.to_string_lossy().to_string(),
                 stale_reason: None,
+                delta: DeltaState::default(),
             },
         );
     }
@@ -4350,6 +5391,17 @@ fn check_language_feature(language: &str) -> Result<(), Value> {
             ));
         }
     }
+    if language == "objc" {
+        #[cfg(not(feature = "tree-sitter-objc"))]
+        {
+            return Err(mcp_error_with_hint(
+                "objc_disabled",
+                "Objective-C support not compiled",
+                "Objective-C language was requested but tree-sitter-objc feature is not enabled",
+                "Rebuild with --features tree-sitter-objc",
+            ));
+        }
+    }
     if language == "arkts" {
         #[cfg(not(feature = "tree-sitter-arkts"))]
         {
@@ -4440,6 +5492,7 @@ fn resolve_auto_language_for_root(root: &Path, language: &str) -> Result<String,
         | crate::unified_types::DetectedLanguage::C
         | crate::unified_types::DetectedLanguage::Cpp
         | crate::unified_types::DetectedLanguage::Python
+        | crate::unified_types::DetectedLanguage::Objc
         | crate::unified_types::DetectedLanguage::Shell => detected.as_str(),
         crate::unified_types::DetectedLanguage::Ambiguous => {
             return Err(mcp_error_with_hint(
@@ -4817,13 +5870,13 @@ fn handle_unresolved_report(_cache: &mut McpCache, params: &Value) -> Result<Val
     // Run analyze with json format to get graph
     let result = run_analyze_subprocess(&validated, language, "json", false)?;
 
-    // Check if language is cangjie — no unresolved call concept
+    // 仓颉只发已解析 Calls；尚无 unresolved-call 记录，空列表不是“不存在”的证明。
     let detected_lang = result["language"].as_str().unwrap_or(language);
     if detected_lang == "cangjie" {
         return Ok(tool_result(&json!({
             "language": detected_lang,
             "supported": false,
-            "reason": "Cangjie does not track unresolved calls in v0.1 (no CALLS edge confidence/reason classification)",
+            "reason": "Cangjie emits resolved CALLS with confidence/reason, but unresolved-call records are not available; unresolved targets are omitted.",
             "total": 0,
             "items": []
         })));
@@ -4939,7 +5992,37 @@ fn handle_unresolved_report(_cache: &mut McpCache, params: &Value) -> Result<Val
     }
 }
 
+fn get_scoped_analysis(
+    cache: &mut McpCache,
+    root: &Path,
+    language: &str,
+    params: &Value,
+) -> Result<(Arc<GraphView>, Arc<Value>, Value, ProjectSourceBoundary), Value> {
+    let (gv, result, cache_meta) = cache.get_or_analyze(root, language, false)?;
+    let boundary = ProjectSourceBoundary::from_params(params);
+    if boundary.is_empty() {
+        return Ok((gv, result, cache_meta, boundary));
+    }
+    let scoped_result = boundary.scope_analysis_result(&result);
+    Ok((
+        Arc::new(gv.scoped_to(&boundary)),
+        Arc::new(scoped_result),
+        cache_meta,
+        boundary,
+    ))
+}
+
 fn handle_symbol_search(cache: &mut McpCache, params: &Value) -> Result<Value, Value> {
+    handle_symbol_search_with_boundary(cache, params, &ProjectSourceBoundary::default())
+}
+
+/// `boundary` 是派生/路由出的项目源码边界（含项目身份声明）。过滤必须在
+/// `limit` 截断前完成，否则边界外的同名符号会挤掉边界内的真实结果。
+fn handle_symbol_search_with_boundary(
+    cache: &mut McpCache,
+    params: &Value,
+    boundary: &ProjectSourceBoundary,
+) -> Result<Value, Value> {
     let root = params["root"]
         .as_str()
         .ok_or_else(|| mcp_error("missing_parameter", "Missing required parameter: root"))?;
@@ -4956,97 +6039,86 @@ fn handle_symbol_search(cache: &mut McpCache, params: &Value) -> Result<Value, V
     check_language_feature(language)?;
 
     let (gv, result, cache_meta) = cache.get_or_analyze(&validated, language, false)?;
+    let boundary = boundary.clone();
 
-    // 使用 GraphView::find_symbols（已建索引），避免重复扫描原始 JSON
-    let raw_matches = gv.find_symbols_multi_token_enabled(query, kind_filter, limit);
-
+    // CLI symbols 与 MCP search 共用同一投影和 matcher，保证 foo()/限定名/
+    // 符号 ID/kind 归一化在同一输入范围下给出一致结果。
+    let mut projected = crate::graph_projection::extract_symbols_from_result(&result);
+    // 增量 overlay 只存在于 GraphView，不在 analyze result 图里；
+    // 不合并会丢失刚修改文件的符号（delta acceptance）。
+    let known_ids: BTreeSet<String> = projected
+        .iter()
+        .filter_map(|symbol| symbol["id"].as_str().map(str::to_string))
+        .collect();
+    let delta_nodes: Vec<Value> = gv
+        .nodes_by_id
+        .iter()
+        .filter(|(id, node)| node["label"].as_str() == Some("symbol") && !known_ids.contains(*id))
+        .map(|(_, node)| node.as_ref().clone())
+        .collect();
+    if !delta_nodes.is_empty() {
+        projected.extend(crate::graph_projection::extract_symbols_from_result(
+            &json!({"graph": {"nodes": delta_nodes, "edges": []}}),
+        ));
+        crate::graph_projection::sort_symbols(&mut projected);
+    }
+    if !boundary.is_empty() {
+        projected.retain(|symbol| {
+            symbol["file"]
+                .as_str()
+                .is_none_or(|file| !boundary.excludes_path(file))
+        });
+    }
+    let kind_filter_normalized = kind_filter
+        .map(crate::graph_projection::normalize_symbol_kind)
+        .filter(|kind| !kind.is_empty());
     let mut matches = Vec::new();
-    for node in &raw_matches {
-        let kind = node["kind"].as_str().unwrap_or("");
-        let label = node["label"].as_str().unwrap_or("");
-
-        // Name is already resolved by find_symbols
-        let name = node["properties"]["name"]
-            .as_str()
-            .or_else(|| {
-                if kind == "symbol" && !label.is_empty() && !label.contains('/') {
-                    Some(label)
-                } else {
-                    None
-                }
-            })
-            .or_else(|| node["id"].as_str().and_then(|id| id.split("::").last()))
-            .unwrap_or("");
-
-        let file_val = node["properties"]["sourcePath"]
-            .as_str()
-            .map(|s| json!(s))
-            .or_else(|| {
-                node["properties"]["manifestPath"]
-                    .as_str()
-                    .map(|s| json!(s))
-            })
-            .or_else(|| {
-                node["properties"]["fileId"].as_str().and_then(|file_id| {
-                    let raw_path = file_id.strip_prefix("file:").unwrap_or(file_id);
-                    let path = std::path::Path::new(raw_path);
-                    let display_path = path
-                        .strip_prefix(&validated)
-                        .map(|rel| rel.to_string_lossy().to_string())
-                        .unwrap_or_else(|_| raw_path.to_string());
-                    if display_path.is_empty() {
-                        None
-                    } else {
-                        Some(json!(display_path))
-                    }
-                })
-            })
-            .unwrap_or(Value::Null);
-
-        let line_val = node["properties"]["lineStart"]
-            .as_u64()
-            .or_else(|| node["properties"]["startLine"].as_u64());
-
-        let kind_val = node["properties"]["symbolKind"]
-            .as_str()
-            .or_else(|| node["properties"]["kind"].as_str())
-            .unwrap_or(label);
-
+    for symbol in projected
+        .iter()
+        .filter(|symbol| crate::graph_projection::symbol_matches_query(symbol, query))
+        .filter(|symbol| {
+            kind_filter_normalized
+                .as_deref()
+                .is_none_or(|wanted| symbol["kind"].as_str() == Some(wanted))
+        })
+        .take(limit)
+    {
+        let id = symbol["id"].clone();
         if compact {
-            let confidence = node
-                .get("confidence")
-                .and_then(|c| c.as_f64())
-                .or_else(|| {
-                    node["properties"]
-                        .get("confidence")
-                        .and_then(|c| c.as_f64())
-                })
-                .unwrap_or(0.0);
             let mut compact_obj = json!({
-                "id": node["id"],
-                "name": name,
-                "kind": kind_val,
-                "file": file_val,
-                "line": line_val
+                "id": id,
+                "name": symbol["name"],
+                "kind": symbol["kind"],
+                "file": symbol["file"],
+                "line": symbol["line"],
+                "visibility": symbol["visibility"],
             });
-            if confidence > 0.0 {
+            if let Some(confidence) = symbol["confidence"].as_f64().filter(|c| *c > 0.0) {
                 compact_obj["confidence"] = json!(confidence);
             }
             matches.push(compact_obj);
         } else {
+            let label = id
+                .as_str()
+                .and_then(|id| gv.nodes_by_id.get(id))
+                .map(|node| node["label"].clone())
+                .unwrap_or_else(|| json!("symbol"));
             matches.push(json!({
-                "id": node["id"],
-                "name": name,
-                "kind": kind_val,
-                "file": file_val,
-                "line": line_val,
-                "label": label
+                "id": id,
+                "name": symbol["name"],
+                "kind": symbol["kind"],
+                "file": symbol["file"],
+                "line": symbol["line"],
+                "label": label,
+                "visibility": symbol["visibility"],
+                "owner": symbol["owner"],
+                "modulePath": symbol["modulePath"],
             }));
         }
     }
     let query_tokens = tokenize_for_match(query);
     let suggestions = if matches.is_empty() {
-        fuzzy_symbol_suggestions(&gv, query, kind_filter, limit.min(5))
+        fuzzy_symbol_suggestions(&gv, query, kind_filter, limit.min(5), Some(&boundary))
     } else {
         Vec::new()
     };
@@ -5063,6 +6135,73 @@ fn handle_symbol_search(cache: &mut McpCache, params: &Value) -> Result<Value, V
         "no_match"
     };
 
+    let unknown_visibility = matches
+        .iter()
+        .filter(|item| item["visibility"].as_str() == Some("unknown"))
+        .count();
+    let truncated_by_limit = !matches.is_empty() && matches.len() >= limit;
+    let analysis_report = result
+        .get("analysis")
+        .or_else(|| result.get("graph").and_then(|graph| graph.get("analysis")));
+    let analysis_complete = analysis_report
+        .and_then(|report| report.get("complete"))
+        .and_then(Value::as_bool);
+    // 没有 analyzer report 时分析状态未知；扫描成功不能替它作证。
+    let analysis_status = match analysis_complete {
+        Some(true) => "complete",
+        Some(false) => "partial",
+        None => "unknown",
+    };
+    let analysis_complete_claim = analysis_complete == Some(true);
+    let mut completeness_reasons: Vec<Value> = analysis_report
+        .and_then(|report| report.get("reasons"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if analysis_complete.is_none() {
+        completeness_reasons.push(json!("language-analysis:not-reported"));
+    }
+    if truncated_by_limit {
+        completeness_reasons.push(json!(format!("limit: returned at most {limit} matches")));
+    }
+    let no_match_status = if analysis_complete_claim {
+        "no_matches"
+    } else {
+        "no_matches_incomplete_analysis"
+    };
+    // 增量 overlay 的完整性必须对应实际输出的混合快照：旧 complete 不能
+    // 支撑当前代码的“不存在”结论。
+    let snapshot_kind = analysis_report
+        .and_then(|report| report.get("snapshotKind"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mixed_snapshot = snapshot_kind.as_str() == Some("mixed_delta_baseline");
+    let replaced_files = analysis_report
+        .and_then(|report| report.get("replacedFiles"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let removed_files = analysis_report
+        .and_then(|report| report.get("removedFiles"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let historical_files = analysis_report
+        .and_then(|report| report.get("historicalFiles"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let discarded_from_baseline = analysis_report
+        .and_then(|report| report.get("discardedFromBaseline"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let conclusion_scope = match (analysis_status, mixed_snapshot) {
+        ("complete", _) => {
+            "within this complete supported analysis graph; results may be truncated by limit"
+        }
+        ("partial", true) => {
+            "incremental overlay refreshed only changed files; unchanged parts come from a stale baseline; absence was not established for the whole project; results may be truncated by limit"
+        }
+        ("partial", false) => "analysis was partial; absence was not established for the whole project; results may be truncated by limit",
+        _ => "analysis completeness was not reported; absence was not established for the whole project; results may be truncated by limit",
+    };
     Ok(merge_cache_and_result(
         &json!({
             "language": result["language"],
@@ -5071,6 +6210,32 @@ fn handle_symbol_search(cache: &mut McpCache, params: &Value) -> Result<Value, V
             "matches": matches,
             "queryTokens": query_tokens,
             "matchReason": match_reason,
+            "resultContract": {
+                "capability": {"status": "supported", "language": result["language"], "reason": Value::Null},
+                "completeness": {
+                    "analysisComplete": analysis_complete,
+                    "analysisStatus": analysis_status,
+                    "analysisCompleteSource": if analysis_complete.is_some() { "language-analyzer" } else { "not-reported" },
+                    "analyzedFiles": analysis_report.and_then(|report| report.get("analyzedFiles")).cloned().unwrap_or(Value::Null),
+                    "failedFiles": analysis_report.and_then(|report| report.get("failedFiles")).cloned().unwrap_or(Value::Null),
+                    "skippedFiles": analysis_report.and_then(|report| report.get("skippedFiles")).cloned().unwrap_or(Value::Null),
+                    "snapshotKind": snapshot_kind,
+                    "replacedFiles": replaced_files,
+                    "removedFiles": removed_files,
+                    "historicalFiles": historical_files,
+                    "discardedFromBaseline": discarded_from_baseline,
+                    "resultTruncatedByLimit": truncated_by_limit,
+                    "limit": limit,
+                    "reasons": completeness_reasons
+                },
+                "match": {
+                    "status": if matches.is_empty() { no_match_status } else { "matches" },
+                    "returned": matches.len(),
+                    "unknownVisibility": unknown_visibility
+                },
+                "scopeSelection": boundary.scope_selection_json().unwrap_or(Value::Null),
+                "conclusionScope": conclusion_scope
+            },
             "suggestions": suggestions,
             "missingEvidence": if has_suggestions {
                 json!([{
@@ -5123,6 +6288,7 @@ fn fuzzy_symbol_suggestions(
     query: &str,
     kind_filter: Option<&str>,
     limit: usize,
+    boundary: Option<&ProjectSourceBoundary>,
 ) -> Vec<Value> {
     let query = query
         .trim()
@@ -5141,6 +6307,11 @@ fn fuzzy_symbol_suggestions(
             continue;
         }
         for node in nodes.iter().take(2) {
+            // 先限定项目边界，再评分/排序/截断；否则边界外同名符号会
+            // 挤掉边界内的合法 suggestion。
+            if boundary.is_some_and(|boundary| boundary.excludes_node(node)) {
+                continue;
+            }
             if let Some(kind) = kind_filter {
                 let node_kind = node_symbol_kind(node);
                 if !node_kind.eq_ignore_ascii_case(kind) {
@@ -5244,44 +6415,7 @@ fn handle_export_bridge(_cache: &mut McpCache, params: &Value) -> Result<Value, 
 /// 将输入字符串按空格/下划线/短横线/camelCase 边界拆分为 token 并转小写。
 /// 用于多词搜索的 token 覆盖匹配。
 fn tokenize_for_match(input: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut buf = String::new();
-    let chars: Vec<char> = input.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
-        let prev = if i == 0 {
-            None
-        } else {
-            chars.get(i - 1).copied()
-        };
-        let next = chars.get(i + 1).copied();
-        let is_sep = matches!(
-            c,
-            ' ' | '\t' | '\n' | '\r' | '_' | '-' | ':' | '.' | '/' | '\\'
-        );
-        let camel_split =
-            c.is_ascii_uppercase() && prev.map(|p| p.is_ascii_lowercase()).unwrap_or(false);
-        let acronym_split = c.is_ascii_uppercase()
-            && prev.map(|p| p.is_ascii_uppercase()).unwrap_or(false)
-            && next.map(|n| n.is_ascii_lowercase()).unwrap_or(false);
-        if is_sep {
-            if !buf.is_empty() {
-                out.push(std::mem::take(&mut buf).to_lowercase());
-            }
-            continue;
-        }
-        if camel_split || acronym_split {
-            if !buf.is_empty() {
-                out.push(std::mem::take(&mut buf).to_lowercase());
-            }
-            // camelCase / acronym 边界：大写字母属于下一个 token，不跳过
-        }
-        buf.push(c);
-    }
-    if !buf.is_empty() {
-        out.push(buf.to_lowercase());
-    }
-    out.retain(|t| t.len() >= 2);
-    out
+    crate::graph_projection::tokenize_for_match(input)
 }
 
 /// 判断文件路径是否为 TypeScript / JavaScript 源文件
@@ -5301,6 +6435,7 @@ fn is_delta_source_path(path: &str, language: &str) -> bool {
         "typescript" | "ts" => path.ends_with(".ts") || path.ends_with(".tsx"),
         "javascript" | "js" => path.ends_with(".js") || path.ends_with(".jsx"),
         "arkts" => path.ends_with(".ets"),
+        "objc" => path.ends_with(".m") || path.ends_with(".h") || path.ends_with(".mm"),
         // auto 保留跨语言兼容，但后续 extractor 仍严格按扩展名分流。
         "auto" => path.ends_with(".rs") || is_tsjs_path(path) || path.ends_with(".ets"),
         _ => false,
@@ -5564,6 +6699,8 @@ fn extract_tsjs_symbols_fallback(content: &str) -> Vec<(String, String, String, 
 /// - 其他语言已是 SCREAMING_SNAKE_CASE，原样返回
 fn normalize_edge_kind(raw: &str) -> String {
     match raw {
+        // 仓颉仅显式 Calls 进入调用查询；Uses 仍是引用，不做类型推断补边。
+        "calls" => "CALLS".to_string(),
         // Cangjie 参考边（含类型注解引用、字段读写、赋值）统一归 REFERENCES。
         // 语义注意：Cangjie 的 fan 因此是 "referenced-by"（含类型引用），
         // 不是严格 "callers"。诊断输出需注明此差异。
@@ -5708,6 +6845,184 @@ struct GraphView {
     doc_scanner: Option<std::sync::Arc<DocScanner>>,
 }
 
+/// 选中项目的源码边界。边界内文件才可作为查询候选、片段和关系端点。
+///
+/// `project_scope` 保存派生出的项目身份/依据（`scopeSelection` 原样返回）。
+/// 即使没有排除前缀，只要存在项目身份也必须显式声明作用域：普通单项目入口
+/// （`routed=false`）同样需要边界，不能因为“没路由”就返回 null。
+#[derive(Debug, Clone, Default)]
+struct ProjectSourceBoundary {
+    excluded_prefixes: Vec<String>,
+    project_scope: Option<Value>,
+}
+
+impl ProjectSourceBoundary {
+    fn from_params(params: &Value) -> Self {
+        let excluded_prefixes = params["sourceBoundaryExcludedPrefixes"]
+            .as_array()
+            .map(|prefixes| {
+                prefixes
+                    .iter()
+                    .filter_map(|prefix| prefix.as_str())
+                    .map(|prefix| {
+                        prefix
+                            .trim_start_matches("./")
+                            .trim_end_matches('/')
+                            .to_string()
+                    })
+                    .filter(|prefix| !prefix.is_empty() && prefix != ".")
+                    .collect()
+            })
+            .unwrap_or_default();
+        let project_scope = params
+            .get("projectScopeSelection")
+            .filter(|value| value.is_object())
+            .cloned();
+        Self {
+            excluded_prefixes,
+            project_scope,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.excluded_prefixes.is_empty() && self.project_scope.is_none()
+    }
+
+    fn excludes_path(&self, path: &str) -> bool {
+        let path = path.trim_start_matches("./");
+        !path.is_empty()
+            && self.excluded_prefixes.iter().any(|prefix| {
+                path == prefix || workspace_evidence_path_matches_prefix(path, prefix)
+            })
+    }
+
+    fn excludes_node(&self, node: &Value) -> bool {
+        let properties = &node["properties"];
+        let mut paths = vec![node_source_path(node)];
+        for key in [
+            "sourcePath",
+            "file",
+            "path",
+            "manifestPath",
+            "packageRoot",
+            "sourceRootDir",
+            "crateRootFile",
+            "repoRoot",
+            "workspaceRoot",
+            "moduleDir",
+        ] {
+            if let Some(path) = properties[key].as_str() {
+                paths.push(path.to_string());
+            }
+        }
+        paths
+            .iter()
+            .any(|path| !path.is_empty() && self.excludes_path(path))
+    }
+
+    fn scope_analysis_result(&self, result: &Value) -> Value {
+        if self.is_empty() {
+            return result.clone();
+        }
+        let mut scoped = result.clone();
+        let Some(graph) = scoped.get_mut("graph").and_then(Value::as_object_mut) else {
+            return scoped;
+        };
+        let nodes = graph
+            .get("nodes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let kept_nodes: Vec<Value> = nodes
+            .into_iter()
+            .filter(|node| !self.excludes_node(node))
+            .collect();
+        let kept_ids: BTreeSet<String> = kept_nodes
+            .iter()
+            .filter_map(|node| node["id"].as_str().map(str::to_string))
+            .collect();
+        let edges = graph
+            .get("edges")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        // 只保留两端仍在边界内的边，避免边界裁剪产生 dangling edge。
+        let kept_edges: Vec<Value> = edges
+            .into_iter()
+            .filter(|edge| {
+                edge["source"]
+                    .as_str()
+                    .is_some_and(|id| kept_ids.contains(id))
+                    && edge["target"]
+                        .as_str()
+                        .is_some_and(|id| kept_ids.contains(id))
+            })
+            .collect();
+        graph.insert("nodes".to_string(), Value::Array(kept_nodes));
+        graph.insert("edges".to_string(), Value::Array(kept_edges));
+        if let Some(diagnostics) = graph.get("diagnostics").and_then(Value::as_array) {
+            let kept: Vec<Value> = diagnostics
+                .iter()
+                .filter(|diagnostic| {
+                    diagnostic["sourcePath"]
+                        .as_str()
+                        .or_else(|| diagnostic["file"].as_str())
+                        .is_none_or(|path| !self.excludes_path(path))
+                })
+                .cloned()
+                .collect();
+            graph.insert("diagnostics".to_string(), Value::Array(kept));
+        }
+        scoped
+    }
+
+    fn scope_selection_json(&self) -> Option<Value> {
+        if let Some(scope) = &self.project_scope {
+            return Some(scope.clone());
+        }
+        if self.excluded_prefixes.is_empty() {
+            return None;
+        }
+        Some(json!({
+            "kind": "project-source-boundary",
+            "scope": "selected-project",
+            "excludedSourcePrefixes": self.excluded_prefixes,
+            "explanation": "Candidates, snippets, relationship edges and recommendations are restricted to the selected project's source boundary."
+        }))
+    }
+}
+
+fn graph_indexed_symbol_name(node: &Value) -> Option<String> {
+    let kind = node["kind"].as_str().unwrap_or("");
+    let label = node["label"].as_str().unwrap_or("");
+    node["properties"]["name"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| {
+            if kind == "symbol" && !label.is_empty() && !label.contains('/') {
+                Some(label.to_string())
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            node["id"].as_str().and_then(|nid| {
+                if let Some(rust_name) = nid.split("::").last() {
+                    if !rust_name.is_empty() {
+                        return Some(rust_name.to_string());
+                    }
+                }
+                let without_arity = nid.split('#').next().unwrap_or(nid);
+                if let Some(cj_name) = without_arity.rsplit(':').next() {
+                    if !cj_name.is_empty() {
+                        return Some(cj_name.to_string());
+                    }
+                }
+                None
+            })
+        })
+}
+
 impl GraphView {
     fn build(analyze_result: &Value) -> Self {
         let graph = analyze_result.get("graph").unwrap_or(&Value::Null);
@@ -5732,18 +7047,39 @@ impl GraphView {
         let mut outgoing: HashMap<String, Vec<Arc<Value>>> = HashMap::new();
         let mut incoming: HashMap<String, Vec<Arc<Value>>> = HashMap::new();
 
+        // 与 CLI profile 共用同一套符号识别/字段归一化：仓颉无
+        // properties.sourcePath，需要 DEFINES edge 找回文件归属。
+        let projected_by_id: HashMap<String, Value> =
+            crate::graph_projection::extract_symbols_from_result(analyze_result)
+                .into_iter()
+                .filter_map(|symbol| {
+                    symbol["id"]
+                        .as_str()
+                        .map(|id| (id.to_string(), symbol.clone()))
+                })
+                .collect();
+
         for node in nodes {
             // 归一化 node properties（Cangjie 字段名 → GraphView 标准字段名）。
             // 对 Rust/TS 是 no-op；存入 nodes_by_id 的是归一化后的版本，
             // 下游所有诊断读取的都是统一字段名。
-            let node = Arc::new(normalize_node_properties(node));
+            let normalized = normalize_node_properties(node);
+            let node = if let Some(symbol) = normalized["id"]
+                .as_str()
+                .and_then(|id| projected_by_id.get(id))
+            {
+                crate::graph_projection::apply_projection_to_node(&normalized, symbol)
+            } else {
+                normalized
+            };
+            let node = Arc::new(node);
             if let Some(id) = node["id"].as_str() {
                 nodes_by_id.insert(id.to_string(), node.clone());
 
                 // Index symbols by name (supports both Rust and Cangjie nodes)
                 let kind = node["kind"].as_str().unwrap_or("");
                 let label = node["label"].as_str().unwrap_or("");
-                let is_searchable = kind == "symbol"
+                let is_searchable = crate::graph_projection::is_symbol_node(&node)
                     || kind == "function"
                     || kind == "method"
                     || kind == "associated-function"
@@ -5752,38 +7088,9 @@ impl GraphView {
                     || kind == "enum"
                     || kind == "trait"
                     || kind == "const"
-                    || kind == "static"
-                    || label == "symbol";
+                    || kind == "static";
                 if is_searchable {
-                    // Name extraction cascade: properties.name → label (Cangjie) → id parsing
-                    let name = node["properties"]["name"]
-                        .as_str()
-                        .or_else(|| {
-                            // Cangjie nodes: label holds display name
-                            if kind == "symbol" && !label.is_empty() && !label.contains('/') {
-                                Some(label)
-                            } else {
-                                None
-                            }
-                        })
-                        .or_else(|| {
-                            // Parse from id: Rust "::", Cangjie ":" with "#arity" suffix
-                            node["id"].as_str().and_then(|nid| {
-                                if let Some(rust_name) = nid.split("::").last() {
-                                    if !rust_name.is_empty() {
-                                        return Some(rust_name);
-                                    }
-                                }
-                                let without_arity = nid.split('#').next().unwrap_or(nid);
-                                if let Some(cj_name) = without_arity.rsplit(':').next() {
-                                    if !cj_name.is_empty() {
-                                        return Some(cj_name);
-                                    }
-                                }
-                                None
-                            })
-                        });
-                    if let Some(name) = name {
+                    if let Some(name) = graph_indexed_symbol_name(&node) {
                         symbols_by_name
                             .entry(name.to_lowercase())
                             .or_default()
@@ -5834,6 +7141,77 @@ impl GraphView {
             outgoing: self.outgoing.clone(),
             incoming: self.incoming.clone(),
             diagnostics: self.diagnostics.clone(),
+            language: self.language.clone(),
+            root: self.root.clone(),
+            doc_scanner: self.doc_scanner.clone(),
+        }
+    }
+
+    /// 返回只包含项目源码边界内节点/边的视图。所有 mode 复用同一约束；
+    /// 边仅在两端都保留时保留，保证结果子图无 dangling endpoint。
+    fn scoped_to(&self, boundary: &ProjectSourceBoundary) -> Self {
+        if boundary.is_empty() {
+            return self.clone_shallow();
+        }
+        let nodes_by_id: HashMap<String, Arc<Value>> = self
+            .nodes_by_id
+            .iter()
+            .filter(|(_, node)| !boundary.excludes_node(node))
+            .map(|(id, node)| (id.clone(), node.clone()))
+            .collect();
+        let kept_ids: std::collections::HashSet<String> = nodes_by_id.keys().cloned().collect();
+        // 保留原索引的 symbol 判定口径，只剔除边界外节点；重建索引会
+        // 改变搜索可接受性（尤其仓颉归一化 kind）。
+        let symbols_by_name: HashMap<String, Vec<Arc<Value>>> = self
+            .symbols_by_name
+            .iter()
+            .filter_map(|(name, nodes)| {
+                let kept: Vec<Arc<Value>> = nodes
+                    .iter()
+                    .filter(|node| node["id"].as_str().is_some_and(|id| kept_ids.contains(id)))
+                    .cloned()
+                    .collect();
+                (!kept.is_empty()).then(|| (name.clone(), kept))
+            })
+            .collect();
+        let filter_edges = |edges: &HashMap<String, Vec<Arc<Value>>>| {
+            edges
+                .iter()
+                .filter_map(|(key, list)| {
+                    let kept: Vec<Arc<Value>> = list
+                        .iter()
+                        .filter(|edge| {
+                            let source_kept = edge["source"]
+                                .as_str()
+                                .is_some_and(|id| kept_ids.contains(id));
+                            let target_kept = edge["target"]
+                                .as_str()
+                                .is_some_and(|id| kept_ids.contains(id));
+                            source_kept && target_kept
+                        })
+                        .cloned()
+                        .collect();
+                    (!kept.is_empty()).then(|| (key.clone(), kept))
+                })
+                .collect()
+        };
+        let diagnostics = self
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic["sourcePath"]
+                    .as_str()
+                    .or_else(|| diagnostic["file"].as_str())
+                    .is_none_or(|path| !boundary.excludes_path(path))
+            })
+            .cloned()
+            .collect();
+        GraphView {
+            nodes_by_id,
+            symbols_by_name,
+            outgoing: filter_edges(&self.outgoing),
+            incoming: filter_edges(&self.incoming),
+            diagnostics,
             language: self.language.clone(),
             root: self.root.clone(),
             doc_scanner: self.doc_scanner.clone(),
@@ -6175,7 +7553,7 @@ impl GraphView {
         let symbol_count = self
             .nodes_by_id
             .values()
-            .filter(|n| n["label"].as_str() == Some("symbol"))
+            .filter(|n| crate::graph_projection::is_symbol_node(n))
             .count();
         (node_count, edge_count, symbol_count)
     }
@@ -6520,7 +7898,8 @@ fn handle_symbol_context(cache: &mut McpCache, params: &Value) -> Result<Value, 
         .min(snippet_context_max) as usize;
     check_language_feature(language)?;
 
-    let (gv, _result, cache_meta) = cache.get_or_analyze(&validated, language, false)?;
+    let (gv, _result, cache_meta, boundary) =
+        get_scoped_analysis(cache, &validated, language, params)?;
 
     let matches = gv.find_symbols(name, kind_filter, limit);
 
@@ -6530,6 +7909,7 @@ fn handle_symbol_context(cache: &mut McpCache, params: &Value) -> Result<Value, 
                 "query": name,
                 "matchCount": 0,
                 "selected": null,
+                "scopeSelection": boundary.scope_selection_json(),
                 "note": "No symbols found matching the query"
             }),
             &cache_meta,
@@ -6756,7 +8136,14 @@ fn handle_symbol_context(cache: &mut McpCache, params: &Value) -> Result<Value, 
         })
     };
     let disambiguation = if ambiguous {
-        symbol_disambiguation_payload(root, language, name, &matches, heuristic_selected)
+        symbol_disambiguation_payload(
+            root,
+            language,
+            name,
+            &matches,
+            heuristic_selected,
+            Some(&boundary),
+        )
     } else {
         Value::Null
     };
@@ -6798,6 +8185,7 @@ fn handle_symbol_context(cache: &mut McpCache, params: &Value) -> Result<Value, 
             "candidates": match_summaries,
             "selectionPolicy": selection_policy,
             "disambiguation": disambiguation,
+            "scopeSelection": boundary.scope_selection_json(),
             "relatedDocs": related_docs,
             "note": if ambiguous && heuristic_selected.is_none() {
                 "Multiple symbols match. Use disambiguation.recommendedNextCalls with an exact symbol id."
@@ -6836,7 +8224,8 @@ fn handle_calls_from(cache: &mut McpCache, params: &Value) -> Result<Value, Valu
     let snippet_ctx = params["snippetContext"].as_u64().unwrap_or(3).min(10) as usize;
     check_language_feature(language)?;
 
-    let (gv, _result, cache_meta) = cache.get_or_analyze(&validated, language, false)?;
+    let (gv, _result, cache_meta, boundary) =
+        get_scoped_analysis(cache, &validated, language, params)?;
     let root_str = validated.to_string_lossy();
 
     // Find source symbols
@@ -6848,6 +8237,7 @@ fn handle_calls_from(cache: &mut McpCache, params: &Value) -> Result<Value, Valu
                 "sourceCandidates": [],
                 "edges": [],
                 "truncated": false,
+                "scopeSelection": boundary.scope_selection_json(),
                 "note": "No symbols found matching the query"
             }),
             &cache_meta,
@@ -6966,6 +8356,7 @@ fn handle_calls_from(cache: &mut McpCache, params: &Value) -> Result<Value, Valu
         "hasMore": has_more,
         "edges": page_edges,
         "truncated": truncated || has_more,
+        "scopeSelection": boundary.scope_selection_json(),
         "pagination": {
             "page": page,
             "pageSize": page_size,
@@ -7010,7 +8401,8 @@ fn handle_calls_to(cache: &mut McpCache, params: &Value) -> Result<Value, Value>
     let snippet_ctx = params["snippetContext"].as_u64().unwrap_or(3).min(10) as usize;
     check_language_feature(language)?;
 
-    let (gv, _result, cache_meta) = cache.get_or_analyze(&validated, language, false)?;
+    let (gv, _result, cache_meta, boundary) =
+        get_scoped_analysis(cache, &validated, language, params)?;
     let root_str = validated.to_string_lossy();
 
     let targets = gv.find_symbols(symbol, None, 5);
@@ -7021,6 +8413,7 @@ fn handle_calls_to(cache: &mut McpCache, params: &Value) -> Result<Value, Value>
                 "targetCandidates": [],
                 "edges": [],
                 "truncated": false,
+                "scopeSelection": boundary.scope_selection_json(),
                 "note": "No symbols found matching the query"
             }),
             &cache_meta,
@@ -7139,6 +8532,7 @@ fn handle_calls_to(cache: &mut McpCache, params: &Value) -> Result<Value, Value>
         "hasMore": has_more,
         "edges": page_edges,
         "truncated": truncated || has_more,
+        "scopeSelection": boundary.scope_selection_json(),
         "pagination": {
             "page": page,
             "pageSize": page_size,
@@ -8141,7 +9535,7 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
     };
     let target_owned: Value;
     let disambiguation = if targets.len() > 1 {
-        symbol_disambiguation_payload(root, language, symbol, &targets, heuristic_selected)
+        symbol_disambiguation_payload(root, language, symbol, &targets, heuristic_selected, None)
     } else {
         Value::Null
     };
@@ -8537,7 +9931,8 @@ fn handle_query_graph(cache: &mut McpCache, params: &Value) -> Result<Value, Val
     let snippet_ctx = params["snippetContext"].as_u64().unwrap_or(2).min(10) as usize;
     check_language_feature(language)?;
 
-    let (gv, _result, cache_meta) = cache.get_or_analyze(&validated, language, false)?;
+    let (gv, _result, cache_meta, boundary) =
+        get_scoped_analysis(cache, &validated, language, params)?;
     let root_str = validated.to_string_lossy();
 
     let node_kind = params["nodeKind"].as_str();
@@ -8602,6 +9997,15 @@ fn handle_query_graph(cache: &mut McpCache, params: &Value) -> Result<Value, Val
                 "kind": node["properties"]["symbolKind"].as_str().or_else(|| node["label"].as_str()),
                 "file": node["properties"]["sourcePath"].as_str().or_else(|| node["properties"]["manifestPath"].as_str())
             });
+            // Review6 S2：头文件归属事实透传（与全量分析节点属性同构）。
+            // 只有节点本身携带这些字段时才输出，不改变其它语言的节点形状。
+            if let Some(obj) = obj.as_object_mut() {
+                for key in ["ownerSources", "ownershipEvidence"] {
+                    if !node["properties"][key].is_null() {
+                        obj.insert(key.to_string(), node["properties"][key].clone());
+                    }
+                }
+            }
             if include_snippet {
                 let file = node["properties"]["sourcePath"]
                     .as_str()
@@ -8624,6 +10028,10 @@ fn handle_query_graph(cache: &mut McpCache, params: &Value) -> Result<Value, Val
     }
 
     // Match edges
+    let matched_node_ids: std::collections::HashSet<&str> = matched_nodes
+        .iter()
+        .filter_map(|node| node["id"].as_str())
+        .collect();
     let mut matched_edges = Vec::new();
     if edge_kind.is_some() {
         for edges in gv.outgoing.values() {
@@ -8638,6 +10046,17 @@ fn handle_query_graph(cache: &mut McpCache, params: &Value) -> Result<Value, Val
                     if edge["type"].as_str().unwrap_or("").to_lowercase() != ek.to_lowercase() {
                         continue;
                     }
+                }
+                // 输出子图必须闭合：两端都未出现在 matchedNodes 的边不输出，
+                // 避免调用方拿到 dangling endpoint。
+                let endpoints_emitted = edge["source"]
+                    .as_str()
+                    .is_some_and(|id| matched_node_ids.contains(id))
+                    && edge["target"]
+                        .as_str()
+                        .is_some_and(|id| matched_node_ids.contains(id));
+                if !endpoints_emitted {
+                    continue;
                 }
                 matched_edges.push(if compact {
                     json!({
@@ -8667,6 +10086,7 @@ fn handle_query_graph(cache: &mut McpCache, params: &Value) -> Result<Value, Val
         "matchedEdgeCount": matched_edges.len(),
         "matchedNodes": matched_nodes,
         "matchedEdges": matched_edges,
+        "scopeSelection": boundary.scope_selection_json(),
         "truncated": truncated
     });
     if compact {
@@ -11735,6 +13155,14 @@ fn detect_entry_like(name: &str, kind: &str, file: &str, language: &str, fan_out
                 || (file.ends_with("main.cc") && kind == "function")
                 || (kind == "function" && fan_out > 8)
         }
+        "objc" => {
+            // ObjC 入口只有 main 与 AppDelegate 生命周期方法是可靠证据；
+            // 不做 selector 语义推断。
+            name == "main"
+                || (name == "application:didFinishLaunchingWithOptions:" && kind == "method")
+                || (file.ends_with("main.m") && kind == "function")
+                || (kind == "function" && fan_out > 8)
+        }
         _ => {
             // Auto-detect: generic heuristics
             name == "main" || (kind == "function" && fan_out > 8)
@@ -12612,7 +14040,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "strict": { "type": "boolean", "default": true, "description": "Mark quality gate failures as errors" },
                        "includeGraph": { "type": "boolean", "default": false, "description": "Include full graph in output (large, default off)" }
                    },
@@ -12626,7 +14054,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to check" }
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to check" }
                    },
                    "required": ["root"]
                }
@@ -12638,7 +14066,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to summarize" }
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to summarize" }
                    },
                    "required": ["root"]
                }
@@ -12660,7 +14088,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" }
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" }
                    },
                    "required": ["root"]
                }
@@ -12672,7 +14100,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 100, "description": "Max unresolved items to return" },
                        "compact": { "type": "boolean", "default": false, "description": "Compact mode: omit item detail arrays, return counts and reason breakdown only" },
                        "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" }
@@ -12687,7 +14115,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to search" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to search" },
                        "query": { "type": "string", "description": "Search query (case-insensitive substring match)" },
                        "kind": { "type": "string", "description": "Filter by symbol kind (function, struct, class, enum, interface, etc)" },
                        "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 100, "description": "Max results to return" },
@@ -12704,7 +14132,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell"], "description": "Language (must be explicit, not auto)" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc"], "description": "Language (must be explicit, not auto)" },
                        "outputPath": { "type": "string", "description": "Output file path (must be under /tmp). Default: auto-generated in /tmp" }
                    },
                    "required": ["root", "language"]
@@ -12717,7 +14145,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                        "name": { "type": "string", "description": "Symbol name to look up" },
                        "kind": { "type": "string", "description": "Filter by symbol kind (function, struct, class, etc)" },
                        "limit": { "type": "integer", "default": 10, "maximum": 50 },
@@ -12734,7 +14162,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                        "symbol": { "type": "string", "description": "Source symbol name" },
                        "depth": { "type": "integer", "default": 1, "minimum": 1, "maximum": 3 },
                        "limit": { "type": "integer", "default": 20, "maximum": 100 },
@@ -12753,7 +14181,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                        "symbol": { "type": "string", "description": "Target symbol name" },
                        "depth": { "type": "integer", "default": 1, "minimum": 1, "maximum": 3 },
                        "limit": { "type": "integer", "default": 20, "maximum": 100 },
@@ -12772,7 +14200,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                        "symbol": { "type": "string", "description": "Symbol name to analyze impact for" },
                        "direction": { "type": "string", "enum": ["upstream", "downstream", "both"], "default": "both" },
                        "depth": { "type": "integer", "default": 2, "minimum": 1, "maximum": 3 },
@@ -12790,7 +14218,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                        "nodeKind": { "type": "string", "description": "Filter nodes by kind (function, struct, class, package, etc)" },
                        "edgeKind": { "type": "string", "description": "Filter edges by type (CALLS, DEFINES, IMPORTS, etc)" },
                        "nameContains": { "type": "string", "description": "Filter nodes by name (case-insensitive substring)" },
@@ -12811,7 +14239,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                        "compact": { "type": "boolean", "default": false, "description": "Compact mode: omit hotspots, dense files, top kinds; return counts only" },
                        "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" }
                    },
@@ -12826,7 +14254,7 @@ fn tools_list() -> Value {
                    "properties": {
                        "action": { "type": "string", "enum": ["list", "status"], "default": "status" },
                        "root": { "type": "string", "description": "Project root (required for status action)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" }
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" }
                    }
                }
            },
@@ -12837,7 +14265,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                        "symbol": { "type": "string", "description": "Current symbol name" },
                        "newName": { "type": "string", "description": "Proposed new name" },
                        "kind": { "type": "string", "description": "Symbol kind to disambiguate" }
@@ -12875,7 +14303,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "changedSymbols": {
                            "type": "array",
                            "items": { "type": "string" },
@@ -12892,7 +14320,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root (compares cached vs fresh if no bridge files provided)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "beforeBridgeJson": { "type": "string", "description": "Path to 'before' bridge JSON file (must be under /tmp)" },
                        "afterBridgeJson": { "type": "string", "description": "Path to 'after' bridge JSON file (must be under /tmp)" }
                    }
@@ -12905,7 +14333,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "strict": { "type": "boolean", "default": false, "description": "Strict mode (quality gate failures as errors). Default false to match most other tools." }
                    },
                     "required": ["root"]
@@ -12918,7 +14346,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact output — each item retains id/name/kind/file/line/riskScore/reasons only" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "limit": { "type": "integer", "default": 10, "maximum": 100, "description": "Max items per category" },
@@ -12935,7 +14363,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "mode": { "type": "string", "enum": ["onboarding", "before_edit", "after_edit", "release_check"], "default": "onboarding", "description": "Review plan mode" },
                        "symbol": { "type": "string", "description": "Target symbol name (used in before_edit mode)" },
                        "changedSymbols": { "type": "array", "items": { "type": "string" }, "description": "Explicit changed symbol names (after_edit mode; auto-detected if omitted)" },
@@ -12956,7 +14384,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path, must be a git repo)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "diffMode": { "type": "string", "enum": ["working-tree", "staged", "unstaged", "head"], "default": "working-tree", "description": "What to diff: working-tree (default, staged+unstaged), staged only, unstaged only, or HEAD" },
                        "baseRef": { "type": "string", "description": "Optional git ref to compare against (e.g., 'main', 'HEAD~3')" },
                        "compact": { "type": "boolean", "default": true, "description": "Compact output — only id/name/kind/file/line/risk per symbol" },
@@ -12976,7 +14404,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "compact": { "type": "boolean", "default": true, "description": "Compact mode: keep only id/name/kind/file/line/score/confidence/reasons/cautions per item" },
                        "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                        "limit": { "type": "integer", "default": 50, "minimum": 1, "maximum": 200, "description": "Max candidates to return" },
@@ -12998,7 +14426,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "target": { "type": "string", "description": "Symbol name, file path, or symbol ID to analyze" },
                        "includeIndirect": { "type": "boolean", "default": true, "description": "Include indirect (transitive) impact paths" },
                        "maxDepth": { "type": "integer", "default": 3, "minimum": 1, "maximum": 6, "description": "Max BFS depth for indirect paths" },
@@ -13018,7 +14446,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "scope": { "type": "string", "enum": ["all", "symbols", "files"], "default": "all", "description": "Scope of hotspot analysis" },
                        "maxResults": { "type": "integer", "default": 20, "minimum": 1, "maximum": 100, "description": "Max hotspots per category" },
                        "includeTests": { "type": "boolean", "default": false, "description": "Include test files and test symbols" },
@@ -13037,7 +14465,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "layerRules": { "type": "array", "items": { "type": "string" }, "description": "Layer ordering rules, e.g. ['api>service>domain>infra']" },
                        "moduleGlobs": { "type": "array", "items": { "type": "string" }, "description": "Module path globs to scope analysis" },
                        "maxCycles": { "type": "integer", "default": 10, "minimum": 1, "maximum": 50, "description": "Max cycle candidates to report" },
@@ -13056,7 +14484,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                         "maxResults": { "type": "integer", "default": 50, "minimum": 1, "maximum": 200, "description": "Max hotspots to return" },
                         "includeTests": { "type": "boolean", "default": false, "description": "Include test functions (tests are naturally long, excluded by default to reduce noise)" },
                         "minLevel": { "type": "string", "enum": ["low", "medium", "high", "critical"], "default": "medium", "description": "Minimum complexity level to report" },
@@ -13073,7 +14501,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                         "task": { "type": "string", "description": "Description of the editing task (keywords extracted for symbol/file matching)" },
                         "targets": { "type": "array", "items": { "type": "string" }, "description": "Symbol name substrings to target" },
                         "maxFiles": { "type": "integer", "default": 15, "minimum": 1, "maximum": 100, "description": "Max context files to return" },
@@ -13092,7 +14520,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                         "changedFiles": { "type": "array", "items": { "type": "string" }, "description": "Explicit list of changed file paths (relative to root)" },
                         "useGitDiff": { "type": "boolean", "default": false, "description": "Run git diff --name-only to detect changed files" },
                         "includeUntracked": { "type": "boolean", "default": false, "description": "Include untracked files when using git diff" },
@@ -13110,7 +14538,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto", "description": "Language to analyze" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                         "issue": { "type": "string", "description": "Bug report, symptom, or debugging question" },
                         "observedError": { "type": "string", "description": "Optional error message, stack trace summary, or visible symptom" },
                         "reproductionSteps": { "type": "array", "items": { "type": "string" }, "description": "Optional known reproduction steps" },
@@ -13136,7 +14564,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true },
                         "limit": { "type": "integer", "default": 100, "maximum": 500 },
                         "maxDepth": { "type": "integer", "default": 8, "minimum": 1, "maximum": 20 },
@@ -13156,7 +14584,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact mode" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "limit": { "type": "integer", "default": 50, "maximum": 200 },
@@ -13175,7 +14603,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact mode" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "limit": { "type": "integer", "default": 50, "maximum": 200 },
@@ -13194,7 +14622,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact mode" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "limit": { "type": "integer", "default": 50, "maximum": 200 },
@@ -13215,7 +14643,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact mode" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "limit": { "type": "integer", "default": 50, "maximum": 200 },
@@ -13236,7 +14664,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact mode" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "limit": { "type": "integer", "default": 50, "maximum": 200 },
@@ -13256,7 +14684,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact mode: omit full steps/edges and keep summary/workflows/risks" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "limit": { "type": "integer", "default": 80, "minimum": 1, "maximum": 300 },
@@ -13275,7 +14703,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "scenario": { "type": "string", "enum": ["onboarding", "before_edit", "after_edit", "delete_code", "release_check", "legacy_cleanup", "public_api_change", "framework_route_change", "docs_tests_sync", "config_examples_sync"] },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact mode (omit workflow detail)" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "includeExamples": { "type": "boolean", "default": true, "description": "Include example args" }
@@ -13331,7 +14759,7 @@ fn tools_list() -> Value {
                     "properties": {
                         "root": { "type": "string", "description": "Absolute path to project root. Required for overview/quick/standard/deep/quality/insights/diagnose/ai_context/full/job; not needed for job_status/job_detail." },
                         "mode": { "type": "string", "enum": ["overview", "quick", "standard", "deep", "quality", "insights", "diagnose", "ai_context", "snapshot", "full", "job", "job_status", "job_detail", "job_cancel"], "default": "overview", "description": "Analysis mode. quick = orientation/read-first/top risks; standard = component and review-first map; deep = full static detail; diagnose = issue localization from symptom/error/query; job = non-blocking large project analysis." },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": false },
                         "detail": { "type": "string", "enum": ["compact", "medium", "full"], "default": "compact", "description": "Output detail tier for compact project responses. medium adds bounded dependency/framework digest and top navigation hints without returning the full graph." },
                         "symptom": { "type": "string", "description": "Bug symptom or user report for diagnose mode" },
@@ -13354,7 +14782,7 @@ fn tools_list() -> Value {
                     "properties": {
                         "root": { "type": "string", "description": "Absolute path to project root. Required for search/context/callers/callees/graph/job; not needed for job_status/job_detail." },
                         "mode": { "type": "string", "enum": ["search", "context", "callers", "callees", "call_chains", "graph", "job", "job_status", "job_detail", "job_cancel"], "default": "search", "description": "Query mode. call_chains returns readable static paths; job_status/job_detail use jobId only after a job response." },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": false },
                         "jobId": { "type": "string", "description": "Required for job_status and job_detail; root is not required for these modes" },
                         "page": { "type": "integer", "default": 0, "minimum": 0, "description": "job_detail page index" },
@@ -13378,7 +14806,7 @@ fn tools_list() -> Value {
                     "properties": {
                         "root": { "type": "string", "description": "Absolute path to project root — must be a single project directory, not a workspace root. Required except for job_status/job_detail." },
                         "mode": { "type": "string", "enum": ["changed_symbols", "impact", "production_assist", "breaking_change", "consistency", "full_review", "native_review", "safe_cleanup_review", "dead_code", "reachability", "external_api", "framework_entries", "release_check", "docs_tests", "config_examples", "root_cause", "job", "job_status", "job_detail", "job_cancel"], "default": "impact", "description": "Review mode. job_status/job_detail use jobId and do not need root." },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": false },
                         "jobId": { "type": "string", "description": "Required for job_status and job_detail; root is not required for these modes" },
                         "page": { "type": "integer", "default": 0, "minimum": 0, "description": "job_detail page index" },
@@ -13398,7 +14826,7 @@ fn tools_list() -> Value {
                     "properties": {
                         "root": { "type": "string", "description": "Absolute path to project root" },
                         "mode": { "type": "string", "enum": ["dead_code", "reachability", "external_api", "framework_entries", "safe_cleanup_review"], "default": "dead_code", "description": "Analysis mode" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": false },
                         "limit": { "type": "integer", "default": 50, "description": "Max results" }
                     },
@@ -13441,7 +14869,7 @@ fn tools_list() -> Value {
                     "properties": {
                         "root": { "type": "string", "description": "Absolute path to project root" },
                         "mode": { "type": "string", "enum": ["quick", "full", "config", "docs_tests", "breaking_changes"], "default": "quick", "description": "Release check mode" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": false }
                     },
                     "required": ["root"]
@@ -13467,7 +14895,7 @@ fn tools_list() -> Value {
                         "mode": { "type": "string", "enum": ["ask", "onboarding", "explore", "before_edit", "after_edit", "delete_code", "release_check", "legacy_cleanup", "workspace_review", "cross_project_impact", "diagnose_issue", "explain_symbol", "root_cause", "docs_tests_sync", "config_examples_sync", "public_api_change", "framework_route_change"], "default": "onboarding", "description": "Workflow scenario / intent. ask routes a natural-language question; explore classifies root and recommends depth; before_edit routes to concrete review guidance." },
                         "intent": { "type": "string", "description": "Optional natural intent alias; when present it is treated like mode" },
                         "root": { "type": "string", "description": "Project or workspace root when a next action needs analysis" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "symbol": { "type": "string", "description": "Target symbol for before_edit, delete_code, explain_symbol, or impact flows" },
                         "symptom": { "type": "string", "description": "Bug symptom or user report for diagnose_issue" },
                         "errorText": { "type": "string", "description": "Observed error text/log excerpt for diagnose_issue" },
@@ -13745,6 +15173,7 @@ fn detect_entry_points(
             "cli.py",
         ],
         "c" | "cpp" => &["main.c", "main.cpp", "main.cc"],
+        "objc" => &["main.m", "Main.m"],
         _ => &["main"],
     };
 
@@ -17764,6 +19193,7 @@ fn detect_entry_points_rich(
             "__init__.py",
         ],
         "c" | "cpp" => &["main.c", "main.cpp", "main.cc"],
+        "objc" => &["main.m", "Main.m"],
         _ => &["main"],
     };
     let mut results: Vec<(
@@ -18616,6 +20046,16 @@ fn handle_request(request: &Value, cache: &mut McpCache) -> Option<Value> {
                     false
                 }
             };
+            let objc_support = {
+                #[cfg(feature = "tree-sitter-objc")]
+                {
+                    true
+                }
+                #[cfg(not(feature = "tree-sitter-objc"))]
+                {
+                    false
+                }
+            };
             let toolset = current_toolset();
             let full_tool_count = tools_list()["tools"]
                 .as_array()
@@ -18638,6 +20078,7 @@ fn handle_request(request: &Value, cache: &mut McpCache) -> Option<Value> {
                         "cppSupport": cpp_support,
                         "pythonSupport": python_support,
                         "javascriptSupport": javascript_support,
+                        "objcSupport": objc_support,
                         "shellSupport": true,
                         "toolset": toolset.as_str(),
                         "toolCount": tool_count,
@@ -18796,11 +20237,13 @@ fn compute_external_api_surface(
     limit: usize,
 ) -> Value {
     let mut surface_symbols: Vec<Value> = Vec::new();
+    let mut public_declarations: Vec<Value> = Vec::new();
     let mut surface_files: Vec<String> = Vec::new();
     let mut package_export_count: usize = 0;
     let mut header_api_count: usize = 0;
     let mut documented_api_count: usize = 0;
     let mut high_caution_count: usize = 0;
+    let mut unknown_visibility_count: usize = 0;
 
     // Package metadata signals — scan package.json, pyproject.toml etc.
     let pkg_entry_files = detect_package_entry_files(gv, language);
@@ -18818,8 +20261,33 @@ fn compute_external_api_surface(
             .or_else(|| node["id"].as_str().and_then(|id| id.split("::").last()))
             .unwrap_or("");
         let file = node["properties"]["sourcePath"].as_str().unwrap_or("");
-        let line = node["properties"]["startLine"].as_u64().unwrap_or(0);
+        let line = node["properties"]["startLine"]
+            .as_u64()
+            .or_else(|| node["properties"]["lineStart"].as_u64())
+            .unwrap_or(0);
         let id = node["id"].as_str().unwrap_or("").to_string();
+        let raw_kind = node["properties"]["symbolKind"]
+            .as_str()
+            .or_else(|| node["properties"]["kind"].as_str())
+            .unwrap_or(kind);
+        let normalized_kind = crate::graph_projection::normalize_symbol_kind(raw_kind);
+        let visibility = crate::graph_projection::normalize_visibility(
+            node["properties"]["visibility"].as_str(),
+        );
+        let visibility_source = node["properties"]["visibilitySource"]
+            .as_str()
+            .unwrap_or(if node["properties"]["visibility"].is_string() {
+                "explicit"
+            } else {
+                "unknown"
+            })
+            .to_string();
+        let owner = node["properties"]["ownerName"].as_str().unwrap_or("");
+        // 确定公开声明：有效可见性为 public（仓颉 owner-derived 已收敛），
+        // 或 TS/ArkTS 显式 export。与下面的启发式评分候选分离记录。
+        let confirmed_public = visibility == "public"
+            || (matches!(language, "typescript" | "arkts")
+                && node["properties"]["exported"].as_bool() == Some(true));
 
         // Skip test/generated/vendor paths
         if !include_tests && is_test_like_path(file) {
@@ -18837,6 +20305,27 @@ fn compute_external_api_surface(
             continue;
         }
 
+        if visibility == crate::graph_projection::UNKNOWN_VISIBILITY {
+            unknown_visibility_count += 1;
+        }
+        if confirmed_public {
+            public_declarations.push(json!({
+                "id": id,
+                "name": name,
+                "kind": normalized_kind,
+                "rawKind": raw_kind,
+                "file": file,
+                "line": line,
+                "visibility": visibility,
+                "declaredVisibility": node["properties"]["declaredVisibility"]
+                    .as_str()
+                    .map(|v| crate::graph_projection::normalize_visibility(Some(v)))
+                    .unwrap_or_else(|| visibility.clone()),
+                "visibilitySource": visibility_source,
+                "owner": if owner.is_empty() { Value::Null } else { json!(owner) },
+            }));
+        }
+
         let mut score: f64 = 0.0;
         let mut reasons: Vec<String> = Vec::new();
         let mut caution_key = "";
@@ -18844,8 +20333,7 @@ fn compute_external_api_surface(
         // === Language-specific heuristics ===
         match language {
             "rust" => {
-                // pub visibility
-                let visibility = node["properties"]["visibility"].as_str().unwrap_or("");
+                // pub visibility（已归一化：pub → public）
                 if visibility == "public" {
                     score += 0.30;
                     reasons.push("rust-pub-visibility".to_string());
@@ -18940,6 +20428,18 @@ fn compute_external_api_surface(
                 }
                 caution_key = "c-header-api-may-have-external-callers";
             }
+            "objc" => {
+                // 头文件声明是唯一可用证据；ObjC 无可靠 public/private 语义，
+                // 不把 header 声明等同于 public API 稳定性。
+                if node["properties"]["apiSurfaceEvidence"].as_str()
+                    == Some("declared-in-project-header")
+                {
+                    score += 0.30;
+                    reasons.push("objc-declared-in-project-header".to_string());
+                    header_api_count += 1;
+                }
+                caution_key = "objc-header-api-no-visibility-semantics";
+            }
             "cpp" => {
                 // Header under include/
                 if file.contains("/include/")
@@ -18958,14 +20458,12 @@ fn compute_external_api_surface(
             }
             "cangjie" => {
                 // Public package symbol
-                let visibility = node["properties"]["visibility"].as_str().unwrap_or("");
                 if visibility == "public" {
                     score += 0.30;
                     reasons.push("cangjie-public-visibility".to_string());
                 }
                 // Package root
-                if file.ends_with("package.cj") || file.contains("/src/") && !file.contains("/src/")
-                {
+                if file.ends_with("package.cj") {
                     score += 0.25;
                     reasons.push("cangjie-package-root".to_string());
                 }
@@ -19027,6 +20525,17 @@ fn compute_external_api_surface(
             score -= 0.25;
         }
 
+        // 确定公开声明不得被候选阈值丢掉：给它至少 medium 的确定性下限，
+        // 并显式标 reason，供消费者区分“确定声明”与“评分候选”。
+        if confirmed_public {
+            if score < 0.45 {
+                score = 0.45;
+            }
+            if reasons.iter().all(|r| r != "confirmed-public-declaration") {
+                reasons.push("confirmed-public-declaration".to_string());
+            }
+        }
+
         // Clamp
         score = score.max(0.0).min(1.0);
 
@@ -19065,9 +20574,13 @@ fn compute_external_api_surface(
         surface_symbols.push(json!({
             "id": id,
             "name": name,
-            "kind": kind,
+            "kind": normalized_kind,
+            "rawKind": raw_kind,
             "file": file,
             "line": line,
+            "visibility": visibility,
+            "visibilitySource": visibility_source,
+            "confirmedPublic": confirmed_public,
             "score": (score * 100.0).round() / 100.0,
             "cautionLevel": caution_level,
             "reasons": reasons,
@@ -19086,19 +20599,60 @@ fn compute_external_api_surface(
             .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
     });
 
+    let candidate_count_before_limit = surface_symbols.len();
     surface_symbols.truncate(limit);
+    let surface_truncated = candidate_count_before_limit > surface_symbols.len();
+
+    crate::graph_projection::sort_symbols(&mut public_declarations);
+
+    let match_status = if surface_symbols.is_empty() && public_declarations.is_empty() {
+        "no_matches"
+    } else {
+        "matches"
+    };
+    let mut completeness_reasons: Vec<Value> = Vec::new();
+    if surface_truncated {
+        completeness_reasons.push(json!(format!(
+            "candidate-limit: {candidate_count_before_limit} scored candidates reduced to {limit}"
+        )));
+    }
 
     json!({
         "summary": {
             "externalSurfaceSymbolCount": surface_symbols.len(),
             "externalSurfaceFileCount": surface_files.len(),
+            "confirmedPublicDeclarationCount": public_declarations.len(),
+            "unknownVisibilityCount": unknown_visibility_count,
+            "candidateCountBeforeLimit": candidate_count_before_limit,
+            "surfaceSymbolsTruncatedByLimit": surface_truncated,
             "packageExportCount": package_export_count,
             "headerApiCount": header_api_count,
             "documentedApiCount": documented_api_count,
             "highCautionCount": high_caution_count
         },
+        "publicDeclarations": public_declarations,
+        "publicDeclarationsSource": "effective-visibility",
         "externalSurfaceSymbols": surface_symbols,
-        "externalSurfaceFiles": surface_files.into_iter().take(limit).collect::<Vec<String>>()
+        "externalSurfaceFiles": surface_files.into_iter().take(limit).collect::<Vec<String>>(),
+        "resultContract": {
+            "capability": {
+                "status": "supported",
+                "language": language,
+                "reason": Value::Null
+            },
+            "completeness": {
+                "complete": true,
+                "partial": false,
+                "truncated": surface_truncated,
+                "reasons": completeness_reasons
+            },
+            "match": {
+                "status": match_status,
+                "returned": surface_symbols.len(),
+                "confirmedPublicDeclarations": public_declarations.len()
+            },
+            "conclusion": "publicDeclarations is the complete effective-public declaration list within this supported analysis scan (subject to includeTests/includeHeaders path filters). externalSurfaceSymbols is a scored heuristic candidate set and may omit declarations that are neither confirmed public nor high-scoring."
+        }
     })
 }
 
@@ -19246,6 +20800,10 @@ fn build_external_verification(reasons: &[String], language: &str) -> Vec<String
             steps.push("search external include usage".to_string());
             steps.push("check header consumers in dependent projects".to_string());
         }
+        "objc" => {
+            steps.push("search #import consumers and Xcode targets".to_string());
+            steps.push("check header consumers in dependent projects".to_string());
+        }
         "cangjie" => {
             steps.push("check package public API surface".to_string());
         }
@@ -19275,7 +20833,7 @@ fn handle_external_api_surface(cache: &mut McpCache, params: &Value) -> Result<V
     let include_headers = params["includeHeaders"].as_bool().unwrap_or(true);
     let include_pkg_meta = params["includePackageMetadata"].as_bool().unwrap_or(true);
 
-    let (gv, _result, cache_meta) = cache.get_or_analyze(&validated, language, false)?;
+    let (gv, analysis_result, cache_meta) = cache.get_or_analyze(&validated, language, false)?;
 
     let doc_scanner = if include_docs {
         let scanner = DocScanner::build(&std::path::PathBuf::from(&validated));
@@ -19295,20 +20853,120 @@ fn handle_external_api_surface(cache: &mut McpCache, params: &Value) -> Result<V
         limit,
     );
 
+    let compact_declaration = |s: &Value| {
+        json!({
+            "name": s["name"],
+            "kind": s["kind"],
+            "file": s["file"],
+            "line": s["line"],
+            "visibility": s["visibility"],
+            "visibilitySource": s["visibilitySource"],
+            "owner": s["owner"]
+        })
+    };
+    let compact_candidate = |s: &Value| {
+        json!({
+            "name": s["name"],
+            "kind": s["kind"],
+            "file": s["file"],
+            "line": s["line"],
+            "visibility": s["visibility"],
+            "visibilitySource": s["visibilitySource"],
+            "score": s["score"],
+            "cautionLevel": s["cautionLevel"]
+        })
+    };
+    // Objective-C 没有可靠的 public/protected/private 语义：头文件声明只是证据，
+    // 不等于稳定 API surface。这里必须明确 unsupported，绝不能返回空集冒充
+    // “没有公开声明”，也不能把 C/C++ 的头文件规则直接套过来。
+    if language == "objc" {
+        let analysis_report = analysis_result
+            .get("graph")
+            .and_then(|graph| graph.get("analysis"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        // 只保留实际声明在项目头文件里的符号；crate 的 headerDeclaredSymbols
+        // 含配对定义，直接当 surface 证据会误导（.m 定义不是头文件声明）。
+        let header_declared: Vec<Value> = analysis_report
+            .get("headerDeclaredSymbols")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter(|id| {
+                        id.as_str()
+                            .and_then(|id| gv.nodes_by_id.get(id))
+                            .and_then(|node| {
+                                node["properties"]["file"]
+                                    .as_str()
+                                    .or_else(|| node["properties"]["sourcePath"].as_str())
+                            })
+                            .is_some_and(|file| file.ends_with(".h"))
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let result = json!({
+            "language": language,
+            "root": validated,
+            "summary": {
+                "publicDeclarations": Value::Null,
+                "externalSurfaceSymbols": Value::Null,
+                "headerDeclaredSymbols": header_declared.len(),
+            },
+            "publicDeclarations": Value::Null,
+            "publicDeclarationsSource": "unsupported-objc-visibility-not-modeled",
+            "externalSurfaceSymbols": Value::Null,
+            "externalSurfaceFiles": Value::Null,
+            "headerDeclaredEvidence": json!(header_declared),
+            "apiSurfaceEvidence": "declared-in-project-header-only",
+            "resultContract": {
+                "capability": {
+                    "status": "unsupported",
+                    "language": "objc",
+                    "reason": "objc-visibility-not-modeled"
+                },
+                "completeness": {
+                    "complete": analysis_report.get("complete").cloned().unwrap_or(Value::Bool(false)),
+                    "partial": !analysis_report.get("complete").and_then(Value::as_bool).unwrap_or(false),
+                    "reasons": analysis_report.get("reasons").cloned().unwrap_or_else(|| json!([])),
+                    "truncated": false
+                },
+                "match": {
+                    "status": "unsupported",
+                    "returned": 0,
+                    "confirmedPublicDeclarations": Value::Null
+                },
+                "conclusion": "Objective-C visibility semantics are not modeled; no public declaration set is claimed. headerDeclaredEvidence lists symbols declared in project headers as evidence only (not a stability guarantee)."
+            },
+            "generatedFrom": {
+                "graphBased": true,
+                "compilerVerified": false,
+                "externalUsageVerified": false,
+                "publicDeclarationsGraphDerived": false,
+                "candidateScoringHeuristic": false,
+                "visibilitySemantics": "unsupported",
+                "heuristic": false
+            }
+        });
+        return Ok(merge_cache_and_result(&result, &cache_meta));
+    }
+
     let result = json!({
         "language": language,
         "root": validated,
         "summary": surface["summary"],
+        "publicDeclarations": if compact {
+            json!(surface["publicDeclarations"].as_array().map(|arr| {
+                arr.iter().map(compact_declaration).collect::<Vec<Value>>()
+            }).unwrap_or_default())
+        } else {
+            surface["publicDeclarations"].clone()
+        },
+        "publicDeclarationsSource": surface["publicDeclarationsSource"],
         "externalSurfaceSymbols": if compact {
             json!(surface["externalSurfaceSymbols"].as_array().map(|arr| {
-                arr.iter().map(|s| json!({
-                    "name": s["name"],
-                    "kind": s["kind"],
-                    "file": s["file"],
-                    "line": s["line"],
-                    "score": s["score"],
-                    "cautionLevel": s["cautionLevel"]
-                })).collect::<Vec<Value>>()
+                arr.iter().map(compact_candidate).collect::<Vec<Value>>()
             }).unwrap_or_default())
         } else {
             surface["externalSurfaceSymbols"].clone()
@@ -19318,10 +20976,13 @@ fn handle_external_api_surface(cache: &mut McpCache, params: &Value) -> Result<V
         } else {
             surface["externalSurfaceFiles"].clone()
         },
+        "resultContract": surface["resultContract"],
         "generatedFrom": {
             "graphBased": true,
             "compilerVerified": false,
             "externalUsageVerified": false,
+            "publicDeclarationsGraphDerived": true,
+            "candidateScoringHeuristic": true,
             "heuristic": true
         }
     });
@@ -19721,6 +21382,17 @@ fn score_framework_entry_hint(
                 hint_kind = "handler".to_string();
                 framework = "rust-generic".to_string();
             }
+        }
+        "objc" => {
+            // 框架推断不代表动态派发语义；只标注 header/generic 证据。
+            hint_kind = "callback".to_string();
+            framework = if file.contains("AppDelegate") || name.contains("application:") {
+                "objc-app-lifecycle".to_string()
+            } else if file.ends_with(".h") {
+                "objc-header-api".to_string()
+            } else {
+                "objc-generic".to_string()
+            };
         }
         "c" | "cpp" => {
             if has_framework_name_pattern(name) {
@@ -20154,7 +21826,7 @@ fn classify_ext_api(
         reasons.push("documented-in-readme".to_string());
     }
 
-    // C/C++ header API
+    // C/C++ header API（ObjC 单独走 apiSurfaceEvidence，不套用此规则）
     if (language == "c" || language == "cpp") && file.contains("include/") {
         score += 0.30;
         reasons.push("c-cpp-header-api".to_string());
@@ -21675,6 +23347,91 @@ mod tests {
     }
 
     #[test]
+    fn project_boundary_scopes_candidates_edges_and_diagnostics() {
+        let analyze = json!({
+            "language": "rust",
+            "root": "/tmp/root",
+            "graph": {
+                "nodes": [
+                    {"id": "a", "label": "symbol", "properties": {"name": "rootEntry", "sourcePath": "src/lib.rs", "symbolKind": "function"}},
+                    {"id": "b", "label": "symbol", "properties": {"name": "rootHelper", "sourcePath": "src/lib.rs", "symbolKind": "function"}},
+                    {"id": "c", "label": "symbol", "properties": {"name": "rootEntry", "sourcePath": "artifacts/src/lib.rs", "symbolKind": "function"}},
+                    {"id": "d", "label": "symbol", "properties": {"name": "artifactHelper", "sourcePath": "artifacts/src/lib.rs", "symbolKind": "function"}}
+                ],
+                "edges": [
+                    {"type": "CALLS", "source": "a", "target": "b", "properties": {}},
+                    {"type": "CALLS", "source": "c", "target": "d", "properties": {}},
+                    {"type": "CALLS", "source": "a", "target": "d", "properties": {}}
+                ],
+                "diagnostics": [
+                    {"sourcePath": "artifacts/src/lib.rs", "properties": {"code": "in_excluded"}},
+                    {"sourcePath": "src/lib.rs", "properties": {"code": "in_scope"}}
+                ]
+            }
+        });
+        let boundary = ProjectSourceBoundary {
+            excluded_prefixes: vec!["artifacts".to_string()],
+            project_scope: None,
+        };
+
+        let graph = GraphView::build(&analyze).scoped_to(&boundary);
+        assert!(graph.nodes_by_id.contains_key("a"));
+        assert!(graph.nodes_by_id.contains_key("b"));
+        assert!(!graph.nodes_by_id.contains_key("c"));
+        assert!(!graph.nodes_by_id.contains_key("d"));
+        assert!(
+            graph.symbols_by_name["rootentry"]
+                .iter()
+                .all(|node| node["id"] != "c"),
+            "excluded same-name symbol must not remain indexed"
+        );
+        let outgoing: Vec<&str> = graph.outgoing["a"]
+            .iter()
+            .filter_map(|edge| edge["target"].as_str())
+            .collect();
+        assert_eq!(outgoing, vec!["b"], "cross-boundary edge must be dropped");
+        assert_eq!(graph.diagnostics.len(), 1);
+
+        let scoped = boundary.scope_analysis_result(&analyze);
+        assert_eq!(scoped["graph"]["nodes"].as_array().unwrap().len(), 2);
+        assert_eq!(scoped["graph"]["edges"].as_array().unwrap().len(), 1);
+        assert_eq!(scoped["graph"]["diagnostics"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn resume_call_preserves_project_source_boundary() {
+        let scope = json!({
+            "kind": "project-source-boundary",
+            "scope": "single-project",
+            "basis": "single-project:project-identity",
+            "projectIdentity": {"name": "rootpkg", "relativePath": ".", "manifestFile": "Cargo.toml"},
+            "excludedSourcePrefixes": ["artifacts", "member"]
+        });
+        let params = json!({
+            "query": "rootEntry",
+            "sourceBoundaryExcludedPrefixes": ["artifacts", "member"],
+            "projectScopeSelection": scope,
+            "asyncOnMiss": true
+        });
+        let call = build_resume_call("codelattice_symbol", "search", &params, "/root", "rust");
+        assert_eq!(
+            call["arguments"]["sourceBoundaryExcludedPrefixes"],
+            json!(["artifacts", "member"])
+        );
+        // 未路由入口同样必须把项目身份随恢复调用透传，避免恢复后重新路由到
+        // 边界外项目。
+        assert_eq!(
+            call["arguments"]["projectScopeSelection"]["basis"],
+            "single-project:project-identity"
+        );
+        assert_eq!(
+            call["arguments"]["projectScopeSelection"]["projectIdentity"]["name"],
+            "rootpkg"
+        );
+        assert!(call["arguments"].get("asyncOnMiss").is_none());
+    }
+
+    #[test]
     fn memory_cache_hits_share_graph_and_analyze_allocations() {
         let fixture = tempfile::tempdir().expect("memory cache fixture");
         std::fs::create_dir_all(fixture.path().join("src")).expect("create src");
@@ -21692,7 +23449,7 @@ mod tests {
         let canonical = fixture.path().canonicalize().expect("canonical fixture");
         let mut analyze_result = shared_graph_fixture();
         analyze_result["root"] = json!(canonical.to_string_lossy());
-        let file_mtimes = scan_file_mtimes(&canonical);
+        let file_mtimes = scan_file_mtimes(&canonical, "rust");
         let manifest_hashes = compute_manifest_hashes(&canonical);
 
         let scheduler = build_scheduler_metadata(&canonical, "rust", false, None, None);
@@ -21997,7 +23754,7 @@ mod tests {
             std::fs::write(root.join(path), "generated\n").unwrap();
         }
 
-        let mtimes = scan_file_mtimes(root);
+        let mtimes = scan_file_mtimes(root, "typescript");
 
         assert!(mtimes.contains_key("src/use_chat.ts"));
         for generated in [
@@ -22011,6 +23768,91 @@ mod tests {
                 "generated output must not invalidate the source cache: {generated}"
             );
         }
+    }
+
+    #[cfg(all(unix, feature = "tree-sitter-objc"))]
+    #[test]
+    fn review8_objc_snapshot_identity_leaves_other_languages_lexical() {
+        use std::os::unix::fs::symlink;
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/Real.m"), "int entry(void) { return 0; }").unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn entry() {}").unwrap();
+        symlink(root.join("src/Real.m"), root.join("Alias.m")).unwrap();
+        symlink(root.join("src/lib.rs"), root.join("alias.rs")).unwrap();
+        symlink(root.join("src"), root.join("DirectoryAlias")).unwrap();
+        let lexical: BTreeSet<_> = [
+            "src/Real.m",
+            "src/lib.rs",
+            "Alias.m",
+            "alias.rs",
+            "DirectoryAlias/Real.m",
+            "DirectoryAlias/lib.rs",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        for language in ["rust", "cangjie", "typescript"] {
+            assert_eq!(
+                scan_file_mtimes(root, language)
+                    .into_keys()
+                    .collect::<BTreeSet<_>>(),
+                lexical
+            );
+        }
+        symlink(root, root.join("src/cycle")).unwrap();
+        assert_eq!(
+            scan_file_mtimes(root, "objc")
+                .into_keys()
+                .collect::<BTreeSet<_>>(),
+            ["src/Real.m", "src/lib.rs"]
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        );
+    }
+
+    #[cfg(all(unix, feature = "tree-sitter-objc"))]
+    #[test]
+    fn review8_objc_delta_header_and_source_aliases_share_physical_ids() {
+        use std::os::unix::fs::symlink;
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        std::fs::write(root.join("Real.h"), "@interface Foo\n- (void)ping;\n@end\n").unwrap();
+        std::fs::write(
+            root.join("Real.m"),
+            "#import \"Alias.h\"\n@implementation Foo\n- (void)ping {}\n@end\n",
+        )
+        .unwrap();
+        symlink(root.join("Real.h"), root.join("Alias.h")).unwrap();
+        symlink(root.join("Real.m"), root.join("Alias.m")).unwrap();
+        let admission = gitnexus_objc::project_header_admission(root);
+        let paths: Vec<_> = ["Alias.h", "Real.h", "Alias.m", "Real.m"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let (files, failures, notices, _) = extract_objc_delta_files(&paths, root, &admission);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(files.len(), 2);
+        assert_eq!(
+            files
+                .iter()
+                .map(|(file, _)| file.as_str())
+                .collect::<BTreeSet<_>>(),
+            ["Real.h", "Real.m"].into_iter().collect()
+        );
+        let expected = gitnexus_objc::analyze_objc_project(root).unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .flat_map(|(_, nodes)| nodes
+                    .iter()
+                    .map(|node| node["id"].as_str().unwrap().to_owned()))
+                .collect::<BTreeSet<_>>(),
+            expected.symbols().map(|symbol| symbol.id.clone()).collect()
+        );
     }
 
     // ═══ 综合测试：ask 对 no cache 也返回 evidence + confidence ═══
@@ -23275,8 +25117,12 @@ fn diagnose_root_with_source_only_limit(
         }
     };
 
-    let inventory = match scan_workspace_inventory(&path, true) {
-        Ok(inv) => inv,
+    let (inventory, scan) = match gitnexus_workspace_model::scan_workspace_inventory_detailed(
+        &path,
+        true,
+        &gitnexus_workspace_model::ScanOptions::default(),
+    ) {
+        Ok(result) => result,
         Err(e) => {
             return json!({
                 "kind": "unknown",
@@ -23325,18 +25171,14 @@ fn diagnose_root_with_source_only_limit(
         .iter()
         .filter(|p| p.relative_path != ".")
         .count();
+    let root_scope = gitnexus_workspace_model::classify_root_scope(&path, &inventory);
 
-    // 判断 root 类型
-    let (kind, explanation) = if root_project.is_some() && child_manifest_count == 0 {
-        (
-            "single_project",
-            "Root contains a single detected project with a manifest.".to_string(),
-        )
-    } else if root_project.is_some() && child_manifest_count >= 1 {
-        ("workspace", format!(
-            "Root contains a manifest-backed project at the root plus {} child manifest-backed project(s). Treat it as a workspace root.",
-            child_manifest_count
-        ))
+    // 判断 root 类型。根 manifest 未声明 workspace 时，子 manifest 只能作为
+    // nestedProjects 证据，不能把 requested root 静默改成某个子项目。
+    let (kind, explanation) = if root_scope.scope == "single-project" {
+        ("single_project", root_scope.reason.clone())
+    } else if root_scope.scope == "workspace" {
+        ("workspace", root_scope.reason.clone())
     } else if child_manifest_count >= 2 || (root_project.is_none() && manifest_count >= 2) {
         (
             "workspace",
@@ -23378,10 +25220,41 @@ fn diagnose_root_with_source_only_limit(
     };
 
     // 收集推荐的项目 roots
+    let single_effective_relative = if kind == "single_project" {
+        if root_project.is_some() {
+            ".".to_string()
+        } else if child_manifest_count == 1 {
+            supported_manifest_projects
+                .iter()
+                .find(|p| p.relative_path != ".")
+                .map(|p| p.relative_path.clone())
+                .unwrap_or_else(|| ".".to_string())
+        } else {
+            ".".to_string()
+        }
+    } else {
+        String::new()
+    };
     let mut recommended_candidates: Vec<&ProjectInfo> = supported_manifest_projects
         .iter()
         .copied()
-        .filter(|p| p.relative_path != "." || kind == "single_project")
+        .filter(|p| {
+            if kind == "single_project" {
+                p.relative_path == single_effective_relative
+            } else {
+                // workspace 候选必须来自 members/exclude + 根 package 身份；
+                // 被 exclude 或非成员项目不能进入 recommendedProjectRoots。
+                let absolute = if p.relative_path == "." {
+                    path.clone()
+                } else {
+                    path.join(&p.relative_path)
+                };
+                root_scope
+                    .candidates
+                    .iter()
+                    .any(|candidate| std::path::Path::new(candidate) == absolute)
+            }
+        })
         .collect();
     if recommended_candidates.is_empty() && kind == "single_project" {
         if let Some(p) = root_source_project {
@@ -23440,6 +25313,24 @@ fn diagnose_root_with_source_only_limit(
         "kind": kind,
         "inputRoot": root,
         "canonicalRoot": path.to_string_lossy(),
+        "requestedRoot": root_scope.requested_root,
+        "effectiveRoot": root_scope.effective_root,
+        "scope": root_scope.scope,
+        "rootScope": {
+            "reason": root_scope.reason,
+            "workspaceManifest": root_scope.workspace_manifest,
+            "nestedProjectCount": root_scope.nested_project_count,
+            "nestedProjects": root_scope.nested_projects,
+            "candidates": root_scope.candidates,
+        },
+        "completeness": {
+            "complete": scan.complete,
+            "partial": scan.partial,
+            "truncated": scan.truncated,
+            "reasons": scan.reasons,
+            "readErrors": scan.read_errors,
+        },
+        "scanScope": scan.scope_json(&path),
         "recommendedTool": recommended_tool,
         "recommendedProjectRoots": recommended_project_roots,
         "detectedProjects": detected_projects,
@@ -24838,6 +26729,9 @@ fn build_resume_call(
         "task",
         "changedPath",
         "changedSymbols",
+        "sourceBoundaryExcludedPrefixes",
+        "projectScopeSelection",
+        "projectIdentity",
         "language",
         "root",
     ];
@@ -25220,6 +27114,17 @@ fn handle_project(cache: &mut McpCache, params: &Value) -> Result<Value, Value> 
     let mut effective_params = params.clone();
     effective_params["language"] = json!(language);
     effective_params["compact"] = json!(compact);
+    // 项目边界不能依赖“发生了 workspace 路由”。普通单项目入口同样派生
+    // 项目身份与源码边界，并随分析参数进入所有查询 mode / 建议 / 异步恢复。
+    if effective_params
+        .get("sourceBoundaryExcludedPrefixes")
+        .is_none()
+    {
+        let derived = derive_unrouted_source_boundary(&validated_root);
+        effective_params["sourceBoundaryExcludedPrefixes"] = json!(derived.excluded_prefixes);
+        effective_params["projectScopeSelection"] = derived.scope_selection;
+        effective_params["projectIdentity"] = derived.project_identity;
+    }
     let analysis_params = &effective_params;
 
     // ═══ P4：显式 opt-in 的 webui.snapshot.v1 出口。与桌面/CLI 共用
@@ -25900,11 +27805,50 @@ fn workspace_semantic_project_bias(
     (score, reasons)
 }
 
-fn workspace_symbol_evidence(gv: &GraphView, query: &str) -> (usize, Vec<Value>) {
+/// 根 package 的源码边界止于嵌套 manifest 项目（member 或 excluded）。
+/// 路由证据必须同样排除，否则 excluded 项目的符号会经根 package 命中。
+fn workspace_nested_project_prefixes(diag: &Value) -> Vec<String> {
+    diag.get("rootScope")
+        .and_then(|scope| scope.get("nestedProjects"))
+        .and_then(Value::as_array)
+        .map(|projects| {
+            projects
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|path| {
+                    path.trim_start_matches("./")
+                        .trim_end_matches('/')
+                        .to_string()
+                })
+                .filter(|path| !path.is_empty() && path != ".")
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn workspace_evidence_path_matches_prefix(file: &str, prefix: &str) -> bool {
+    let file = file.trim_start_matches("./");
+    file.starts_with(&format!("{prefix}/")) || file.contains(&format!("/{prefix}/"))
+}
+
+fn workspace_symbol_evidence(
+    gv: &GraphView,
+    query: &str,
+    excluded_prefixes: &[String],
+) -> (usize, Vec<Value>) {
     if query.trim().is_empty() {
         return (0, Vec::new());
     }
-    let matches = gv.find_symbols(query, None, 5);
+    let matches = gv
+        .find_symbols(query, None, 50)
+        .into_iter()
+        .filter(|node| {
+            let file = node_source_path(node);
+            !excluded_prefixes
+                .iter()
+                .any(|prefix| workspace_evidence_path_matches_prefix(&file, prefix))
+        })
+        .collect::<Vec<_>>();
     let evidence = matches
         .iter()
         .take(3)
@@ -25930,6 +27874,7 @@ fn workspace_source_extensions(language: &str) -> &'static [&'static str] {
         "shell" => &["sh", "bash", "zsh"],
         "c" => &["c", "h"],
         "cpp" => &["cpp", "cc", "cxx", "hpp", "hh", "hxx"],
+        "objc" => &["m", "mm", "h"],
         "arkts" => &["ets", "ts", "tsx"],
         "cangjie" => &["cj"],
         _ => &[],
@@ -25940,6 +27885,7 @@ fn workspace_lightweight_source_evidence(
     project_root: &str,
     language: &str,
     query: &str,
+    excluded_prefixes: &[String],
 ) -> (usize, Vec<Value>) {
     // workspace 自动路由不能为了找归属项目触发大项目全量分析；
     // 这里只做有界源码文本探测，用作低成本路由证据，真正分析仍交给 routed tool/job。
@@ -25985,6 +27931,17 @@ fn workspace_lightweight_source_evidence(
                         | ".cache"
                         | "coverage"
                 ) {
+                    continue;
+                }
+                let relative = path
+                    .strip_prefix(root_path)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .to_string();
+                if excluded_prefixes
+                    .iter()
+                    .any(|prefix| workspace_evidence_path_matches_prefix(&relative, prefix))
+                {
                     continue;
                 }
                 stack.push(path);
@@ -26302,6 +28259,48 @@ fn workspace_root_selection_error(
     workspace_root_selection_guidance(root, requested_language, tool_name, mode)
 }
 
+/// 候选证据打平时的显式歧义响应：不静默选第一名，返回候选与原因，
+/// 让调用方指定 project root 后重试（历史副本/同名符号常见）。
+fn workspace_ambiguity_guidance(
+    root: &str,
+    requested_language: &str,
+    tool_name: &str,
+    mode: &str,
+    reason: &str,
+    candidates: &[Value],
+) -> Option<Value> {
+    let mut guidance =
+        workspace_root_selection_guidance(root, requested_language, tool_name, mode)?;
+    let top_candidates: Vec<Value> = candidates.iter().take(5).cloned().collect();
+    if let Some(router) = guidance
+        .get_mut("rootRouter")
+        .and_then(Value::as_object_mut)
+    {
+        router.insert("routed".to_string(), json!(false));
+        router.insert(
+            "reason".to_string(),
+            json!(format!("ambiguous candidate evidence: {reason}")),
+        );
+        router.insert(
+            "ambiguity".to_string(),
+            json!({
+                "detected": true,
+                "reason": reason,
+                "candidates": top_candidates,
+            }),
+        );
+    }
+    guidance["ambiguity"] = json!({
+        "detected": true,
+        "reason": reason,
+        "candidates": top_candidates,
+    });
+    guidance["aiGuidance"] = json!(
+        "Multiple projects have equivalent evidence for this query. Retry with one explicit project root; do not assume the first candidate is correct."
+    );
+    Some(guidance)
+}
+
 fn workspace_auto_route_decision(
     cache: &mut McpCache,
     root: &str,
@@ -26324,6 +28323,7 @@ fn workspace_auto_route_decision(
     let query = workspace_route_query(params);
     let query_lower = query.to_lowercase();
     let query_tokens = workspace_query_tokens(&query);
+    let nested_project_prefixes = workspace_nested_project_prefixes(&diag);
     let mut candidates = Vec::new();
 
     // 有明确 query/symbol 时扩大探测范围（不再只看 top-5），
@@ -26344,6 +28344,24 @@ fn workspace_auto_route_decision(
             .filter(|s| !s.is_empty())
             .unwrap_or(requested_language)
             .to_string();
+        // 根 package 与 workspace 共用目录；其源码边界必须排除嵌套项目，
+        // 否则 excluded/member 的符号会被误算进根 package 的路由证据。
+        let project_relative = project["relativePath"]
+            .as_str()
+            .or_else(|| project["path"].as_str())
+            .unwrap_or("")
+            .trim_start_matches("./")
+            .trim_end_matches('/');
+        let excluded_prefixes: Vec<String> =
+            if project_relative.is_empty() || project_relative == "." {
+                nested_project_prefixes.clone()
+            } else {
+                let own_prefix = format!("{project_relative}/");
+                nested_project_prefixes
+                    .iter()
+                    .filter_map(|prefix| prefix.strip_prefix(&own_prefix).map(str::to_string))
+                    .collect()
+            };
         let mut score = project["score"].as_f64().unwrap_or(0.0) / 10.0;
         let mut reasons: Vec<String> = vec!["workspace recommended project root".to_string()];
         let mut evidence: Vec<Value> = Vec::new();
@@ -26377,6 +28395,7 @@ fn workspace_auto_route_decision(
                     &selected_root,
                     &selected_language,
                     &query,
+                    &excluded_prefixes,
                 );
                 if matches > 0 {
                     score += 90.0 + matches as f64;
@@ -26389,7 +28408,8 @@ fn workspace_auto_route_decision(
             } else if let Ok((gv, _result, _cache_meta)) =
                 cache.get_or_analyze(&PathBuf::from(&selected_root), &selected_language, false)
             {
-                let (matches, match_evidence) = workspace_symbol_evidence(&gv, &query);
+                let (matches, match_evidence) =
+                    workspace_symbol_evidence(&gv, &query, &excluded_prefixes);
                 if matches > 0 {
                     score += 100.0 + matches as f64;
                     symbol_match_count = matches;
@@ -26430,6 +28450,41 @@ fn workspace_auto_route_decision(
     let best_score = best["score"].as_f64().unwrap_or(0.0);
     let best_matches = best["symbolMatchCount"].as_u64().unwrap_or(0);
     let best_large_deferred = best["largeProjectDeferred"].as_bool().unwrap_or(false);
+
+    // 同名符号/历史副本：多个项目命中同样数量的符号时，排序第一不是证据。
+    // 同样，无符号命中且推荐分完全打平时也不自动选根。
+    let tied_match_count = best_matches > 0
+        && candidates
+            .iter()
+            .filter(|c| c["symbolMatchCount"].as_u64().unwrap_or(0) == best_matches)
+            .count()
+            > 1;
+    let tied_top_score = candidates
+        .iter()
+        .filter(|c| (c["score"].as_f64().unwrap_or(0.0) - best_score).abs() < f64::EPSILON)
+        .count()
+        > 1;
+    let ambiguity_reason = if tied_match_count {
+        Some(format!(
+            "{best_matches} symbol match(es) found in multiple projects with equal evidence"
+        ))
+    } else if best_matches == 0 && tied_top_score {
+        Some("multiple projects share the same top recommendation score".to_string())
+    } else {
+        None
+    };
+    if let Some(reason) = ambiguity_reason {
+        return workspace_ambiguity_guidance(
+            root,
+            requested_language,
+            tool_name,
+            mode,
+            &reason,
+            &candidates,
+        )
+        .map(|guidance| Err(guidance));
+    }
+
     let confident = best_matches > 0
         || (!query.is_empty() && best_score >= 30.0)
         || (recommended.len() == 1 && (best_score > 0.0 || best_large_deferred));
@@ -26444,6 +28499,26 @@ fn workspace_auto_route_decision(
         .as_str()
         .unwrap_or(requested_language)
         .to_string();
+    // 选中根 package 时，源码边界止于嵌套 project；这条边界必须随
+    // routed 查询一起下发，不能只用于路由证据。
+    let selected_project_relative = best["project"]["relativePath"]
+        .as_str()
+        .or_else(|| best["project"]["path"].as_str())
+        .unwrap_or("")
+        .trim_start_matches("./")
+        .trim_end_matches('/');
+    let source_boundary_excluded =
+        if selected_project_relative.is_empty() || selected_project_relative == "." {
+            nested_project_prefixes.clone()
+        } else {
+            // 选中子项目时只排除它边界内的嵌套项目；workspace 前缀先
+            // 剥离，因为结果 file 是相对选中项目根目录的。
+            let own_prefix = format!("{selected_project_relative}/");
+            nested_project_prefixes
+                .iter()
+                .filter_map(|prefix| prefix.strip_prefix(&own_prefix).map(str::to_string))
+                .collect()
+        };
     let confidence = if best_matches > 0 {
         "high"
     } else if best_large_deferred {
@@ -26460,6 +28535,26 @@ fn workspace_auto_route_decision(
         "selectedRoot": selected_root,
         "selectedLanguage": selected_language,
         "selectedProject": best["project"].clone(),
+        "selectedProjectIdentity": {
+            "name": best["project"]["name"],
+            "path": best["project"]["path"],
+            "relativePath": best["project"]["relativePath"],
+            "manifestFile": best["project"]["manifestFile"],
+        },
+        "sourceBoundary": {
+            "kind": "project-source-boundary",
+            "root": selected_root,
+            "scope": "workspace-selected-project",
+            "basis": "workspace-routing:members-exclude-and-selected-project",
+            "projectIdentity": {
+                "name": best["project"]["name"],
+                "relativePath": best["project"]["relativePath"],
+                "manifestFile": best["project"]["manifestFile"],
+                "language": best["project"]["language"],
+            },
+            "excludedSourcePrefixes": source_boundary_excluded,
+            "explanation": "Candidates, snippets, relationship edges and recommendations are restricted to the selected project's source boundary."
+        },
         "query": query,
         "confidence": confidence,
         "reason": if best_matches > 0 {
@@ -26498,7 +28593,57 @@ fn attach_root_router_to_tool_result(result: Value, router: Value) -> Value {
     tool_result(&inner)
 }
 
+/// 未路由入口的派生边界：普通单项目根（even with nested manifests）也要有
+/// 项目身份与源码边界。失败时返回 unknown-scope，不冒充项目查询。
+struct DerivedSourceBoundary {
+    excluded_prefixes: Vec<String>,
+    scope_selection: Value,
+    project_identity: Value,
+}
+
+fn derive_unrouted_source_boundary(root: &Path) -> DerivedSourceBoundary {
+    let unknown = |reason: &str| DerivedSourceBoundary {
+        excluded_prefixes: Vec::new(),
+        scope_selection: json!({
+            "kind": "unknown-scope",
+            "scope": "unknown",
+            "basis": reason,
+            "projectIdentity": Value::Null,
+            "excludedSourcePrefixes": [],
+            "explanation": "Project identity could not be derived; results cover the requested root as reported and do not claim a selected-project scope."
+        }),
+        project_identity: Value::Null,
+    };
+    let (inventory, _scan) = match gitnexus_workspace_model::scan_workspace_inventory_detailed(
+        root,
+        true,
+        &gitnexus_workspace_model::ScanOptions::default(),
+    ) {
+        Ok(result) => result,
+        Err(_) => return unknown("root-inventory-failed"),
+    };
+    let classified = gitnexus_workspace_model::classify_root_scope(root, &inventory);
+    let boundary =
+        gitnexus_workspace_model::derive_project_source_boundary(root, &inventory, &classified);
+    let scope_selection = crate::graph_projection::project_scope_selection_json(&boundary);
+    DerivedSourceBoundary {
+        excluded_prefixes: boundary.excluded_prefixes.clone(),
+        project_identity: serde_json::to_value(&boundary.project).unwrap_or(Value::Null),
+        scope_selection,
+    }
+}
+
 fn handle_symbol(cache: &mut McpCache, params: &Value) -> Result<Value, Value> {
+    handle_symbol_with_routing(cache, params, true)
+}
+
+/// `allow_workspace_route=false`：根 package 命中选择后再次进入同一
+/// workspace 根时跳过自动路由，避免 root → root 无限递归。
+fn handle_symbol_with_routing(
+    cache: &mut McpCache,
+    params: &Value,
+    allow_workspace_route: bool,
+) -> Result<Value, Value> {
     let mode = params["mode"].as_str().unwrap_or("search");
     let compact = facade_compact_default(params);
     let requested_language = params["language"].as_str().unwrap_or("auto");
@@ -26544,26 +28689,40 @@ fn handle_symbol(cache: &mut McpCache, params: &Value) -> Result<Value, Value> {
     }
 
     let validated_root = validate_root_path(root)?;
-    if let Some(route) = workspace_auto_route_decision(
-        cache,
-        root,
-        requested_language,
-        params,
-        "codelattice_symbol",
-        mode,
-    ) {
-        match route {
-            Ok(route) => {
-                let mut routed_params = params.clone();
-                routed_params["root"] = json!(route.selected_root);
-                routed_params["language"] = json!(route.selected_language);
-                let routed_result = handle_symbol(cache, &routed_params)?;
-                return Ok(attach_root_router_to_tool_result(
-                    routed_result,
-                    route.router,
-                ));
+    if allow_workspace_route {
+        if let Some(route) = workspace_auto_route_decision(
+            cache,
+            root,
+            requested_language,
+            params,
+            "codelattice_symbol",
+            mode,
+        ) {
+            match route {
+                Ok(route) => {
+                    let selected_root = PathBuf::from(&route.selected_root)
+                        .canonicalize()
+                        .unwrap_or_else(|_| PathBuf::from(&route.selected_root));
+                    let mut routed_params = params.clone();
+                    routed_params["root"] = json!(route.selected_root);
+                    routed_params["language"] = json!(route.selected_language);
+                    routed_params["sourceBoundaryExcludedPrefixes"] =
+                        route.router["sourceBoundary"]["excludedSourcePrefixes"].clone();
+                    routed_params["projectScopeSelection"] = route.router["sourceBoundary"].clone();
+                    routed_params["projectIdentity"] =
+                        route.router["sourceBoundary"]["projectIdentity"].clone();
+                    let routed_result = handle_symbol_with_routing(
+                        cache,
+                        &routed_params,
+                        selected_root != validated_root,
+                    )?;
+                    return Ok(attach_root_router_to_tool_result(
+                        routed_result,
+                        route.router,
+                    ));
+                }
+                Err(guidance) => return Ok(tool_result(&guidance)),
             }
-            Err(guidance) => return Ok(tool_result(&guidance)),
         }
     }
     let language_owned = resolve_auto_language_for_root(&validated_root, requested_language)?;
@@ -26579,6 +28738,17 @@ fn handle_symbol(cache: &mut McpCache, params: &Value) -> Result<Value, Value> {
     let mut effective_params = params.clone();
     effective_params["language"] = json!(language);
     effective_params["compact"] = json!(compact);
+    // 项目边界不能依赖“发生了 workspace 路由”：普通单项目入口同样派生
+    // 项目身份与源码边界，并随分析参数进入所有查询 mode、建议与异步恢复。
+    if effective_params
+        .get("sourceBoundaryExcludedPrefixes")
+        .is_none()
+    {
+        let derived = derive_unrouted_source_boundary(&validated_root);
+        effective_params["sourceBoundaryExcludedPrefixes"] = json!(derived.excluded_prefixes);
+        effective_params["projectScopeSelection"] = derived.scope_selection;
+        effective_params["projectIdentity"] = derived.project_identity;
+    }
     let analysis_params = &effective_params;
 
     // 分析面 mode 的自动 job 化：大项目 cache miss → 异步 job
@@ -26600,7 +28770,8 @@ fn handle_symbol(cache: &mut McpCache, params: &Value) -> Result<Value, Value> {
 
     let (inner, underlying): (Value, Vec<&str>) = match mode {
         "search" => {
-            let r = handle_symbol_search(cache, analysis_params)?;
+            let boundary = ProjectSourceBoundary::from_params(analysis_params);
+            let r = handle_symbol_search_with_boundary(cache, analysis_params, &boundary)?;
             (unwrap_tool_result(&r), vec!["codelattice_symbol_search"])
         }
         "context" => {
@@ -26649,14 +28820,20 @@ fn handle_symbol(cache: &mut McpCache, params: &Value) -> Result<Value, Value> {
                 .unwrap_or("")
                 .to_string();
             let root_path = PathBuf::from(root);
+            let chain_boundary = ProjectSourceBoundary::from_params(analysis_params);
 
             if let Some((file_count, sample_files)) = call_chains_large_project_info(root, language)
             {
+                let sample_files: Vec<String> = sample_files
+                    .into_iter()
+                    .filter(|path| !chain_boundary.excludes_path(path))
+                    .collect();
                 let result_body = json!({
                     "schemaVersion": "codelattice.callChains.v1",
                     "target": query,
                     "candidates": [],
                     "callChains": [],
+                    "scopeSelection": chain_boundary.scope_selection_json(),
                     "readFirst": sample_files.iter().take(5).map(|path| json!({
                         "kind": "source-sample",
                         "path": path,
@@ -26700,7 +28877,15 @@ fn handle_symbol(cache: &mut McpCache, params: &Value) -> Result<Value, Value> {
                 entry_points,
                 exit_points,
                 chain_summary,
-            ) = build_call_chains_result(&root_path, language, &query, direction, max_depth, limit);
+            ) = build_call_chains_result(
+                &root_path,
+                language,
+                &query,
+                direction,
+                max_depth,
+                limit,
+                &chain_boundary.excluded_prefixes,
+            );
 
             let chain_count = call_chains.len();
             let chains_output = if compact {
@@ -26714,6 +28899,7 @@ fn handle_symbol(cache: &mut McpCache, params: &Value) -> Result<Value, Value> {
                 "target": query,
                 "candidates": candidates,
                 "callChains": chains_output,
+                "scopeSelection": chain_boundary.scope_selection_json(),
                 "readFirst": chain_read_first,
                 "readOrder": read_order,
                 "filesInvolved": files_involved,
@@ -31053,6 +33239,7 @@ fn build_call_chains_result(
     direction: &str,
     max_depth: usize,
     limit: usize,
+    excluded_prefixes: &[String],
 ) -> (
     Vec<Value>,
     Vec<Value>,
@@ -31079,16 +33266,38 @@ fn build_call_chains_result(
     match analyze_result {
         Some(graph_data) => {
             let graph = graph_data.get("graph").unwrap_or(&Value::Null);
-            let nodes = graph
+            let boundary = ProjectSourceBoundary {
+                excluded_prefixes: excluded_prefixes.to_vec(),
+                project_scope: None,
+            };
+            let nodes: Vec<Value> = graph
                 .get("nodes")
                 .and_then(|n| n.as_array())
                 .cloned()
-                .unwrap_or_default();
-            let edges = graph
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|node| !boundary.excludes_node(node))
+                .collect();
+            let kept_ids: BTreeSet<&str> = nodes
+                .iter()
+                .filter_map(|node| node["id"].as_str())
+                .collect();
+            // 边界裁剪后只保留两端仍存在的边，链条不会跨入 excluded 项目。
+            let edges: Vec<Value> = graph
                 .get("edges")
                 .and_then(|e| e.as_array())
                 .cloned()
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|edge| {
+                    edge["source"]
+                        .as_str()
+                        .is_some_and(|id| kept_ids.contains(id))
+                        && edge["target"]
+                            .as_str()
+                            .is_some_and(|id| kept_ids.contains(id))
+                })
+                .collect();
 
             let query_lower = query.to_lowercase();
             for node in &nodes {
@@ -31967,7 +34176,7 @@ fn route_ask_intent(
             } else {
                 let root_path = Path::new(root);
                 let (candidates, chains, rf, me, na, ro, fi, _, _, _) =
-                    build_call_chains_result(root_path, language, &query, "both", 4, 8);
+                    build_call_chains_result(root_path, language, &query, "both", 4, 8, &[]);
                 call_chains = chains;
                 read_first = rf;
                 missing_evidence = me;
@@ -32508,7 +34717,7 @@ fn route_ask_intent(
         } else if !root.is_empty() && !query.is_empty() {
             let root_path = Path::new(root);
             let (_, chains, _, me, _, ro, fi, _, _, _) =
-                build_call_chains_result(root_path, language, &query, "both", 4, 8);
+                build_call_chains_result(root_path, language, &query, "both", 4, 8, &[]);
             if !chains.is_empty() {
                 answer_summary = format!(
                     "Located {} call chains involving '{}' for issue triage.",
@@ -32940,7 +35149,7 @@ fn build_whatif_result(
 
     if !target_query.is_empty() && !root.is_empty() {
         let (candidates, chains, _, me, _, ro, fi, _, _, _) =
-            build_call_chains_result(Path::new(root), language, &target_query, "both", 3, 10);
+            build_call_chains_result(Path::new(root), language, &target_query, "both", 3, 10, &[]);
 
         target_candidates = candidates;
 

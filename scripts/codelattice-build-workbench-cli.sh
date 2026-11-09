@@ -25,4 +25,5 @@ tree-sitter-python,\
 tree-sitter-c,\
 tree-sitter-cpp,\
 tree-sitter-cangjie,\
-tree-sitter-arkts"
+tree-sitter-arkts,\
+tree-sitter-objc"

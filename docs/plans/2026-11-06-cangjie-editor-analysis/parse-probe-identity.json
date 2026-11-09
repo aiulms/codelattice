@@ -1,0 +1,5 @@
+{
+  "binary": "/var/folders/ky/dv5j49rn7mlfjt54k3bqp83c0000gn/T/codelattice-cangjie-probe-qvvb472v/parse-probe",
+  "linkedCangjieRlib": "/Users/jiangxuanyang/Desktop/codelattice/target/debug/deps/libgitnexus_cangjie-8e31ea4ffac847ce.rlib",
+  "source": "/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/parse_probe.rs"
+}

@@ -1,0 +1,7 @@
+{
+  "path": "/Users/jiangxuanyang/Desktop/codelattice/target/cangjie-editor-fix/codelattice",
+  "sha256": "8edf0475161268bc0b79cfea46101a5dd03dc7759c3e1bec001ae5793efa60b3",
+  "features": "tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python,tree-sitter-objc",
+  "buildProfile": "dev",
+  "installedCopyChanged": false
+}

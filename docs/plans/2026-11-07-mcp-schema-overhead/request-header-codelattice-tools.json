@@ -1,0 +1,3221 @@
+[
+  {
+    "name": "mcp__codelattice__codelattice_ai_context_pack",
+    "description": "AI editing context — what should I read before changing code? Returns context files, key symbols, call chains, dependency notes, risk notes, suggested read order, and useful commands for a given task. Static analysis heuristic, not semantic understanding.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": true,
+          "description": "Compact mode: omit callChains details",
+          "type": "boolean"
+        },
+        "includeTests": {
+          "default": false,
+          "description": "Include test files in context",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "maxFiles": {
+          "default": 15,
+          "description": "Max context files to return",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxSymbols": {
+          "default": 30,
+          "description": "Max key symbols to return",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        },
+        "targets": {
+          "description": "Symbol name substrings to target",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "task": {
+          "description": "Description of the editing task (keywords extracted for symbol/file matching)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_analyze",
+    "description": "Analyze a Rust or Cangjie project. Returns graph summary, quality gates, and optionally the full graph. Compact by default (graph excluded unless includeGraph=true).",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "includeGraph": {
+          "default": false,
+          "description": "Include full graph in output (large, default off)",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        },
+        "strict": {
+          "default": true,
+          "description": "Mark quality gate failures as errors",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_architecture_drift",
+    "description": "Architecture health — detect dependency cycles, cross-layer calls, boundary leaks, and coupling issues. Static analysis heuristic, not compiler-verified.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": true,
+          "description": "Compact mode",
+          "type": "boolean"
+        },
+        "includeTests": {
+          "default": false,
+          "description": "Include test files",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "layerRules": {
+          "description": "Layer ordering rules, e.g. ['api>service>domain>infra']",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "maxCycles": {
+          "default": 10,
+          "description": "Max cycle candidates to report",
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxFindings": {
+          "default": 50,
+          "description": "Max total findings",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "moduleGlobs": {
+          "description": "Module path globs to scope analysis",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_automation_graph",
+    "description": "Static automation graph for CI workflows, package scripts, Makefile targets, Dockerfile steps, and shell scripts. It never executes scripts/builds and returns workflow nodes, step edges, and risky automation candidates.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": true,
+          "description": "Compact mode: omit full steps/edges and keep summary/workflows/risks",
+          "type": "boolean"
+        },
+        "includeCi": {
+          "default": true,
+          "description": "Scan CI workflow files",
+          "type": "boolean"
+        },
+        "includeDocker": {
+          "default": true,
+          "description": "Scan Dockerfile files",
+          "type": "boolean"
+        },
+        "includePackageScripts": {
+          "default": true,
+          "description": "Scan package.json scripts",
+          "type": "boolean"
+        },
+        "includeShellScripts": {
+          "default": true,
+          "description": "Scan .sh/.bash/.zsh scripts",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 80,
+          "maximum": 300,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_breaking_change_review",
+    "description": "Static compatibility risk review for code changes. Cross-references changed symbols against public API surface, framework entry hints, and documentation. Does not prove runtime breakage. Use before release, deletion, or changing public APIs.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "changedSymbols": {
+          "default": [],
+          "description": "Changed symbol names/IDs/files to review",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "compact": {
+          "default": true,
+          "description": "Compact mode",
+          "type": "boolean"
+        },
+        "diffMode": {
+          "default": "working",
+          "enum": [
+            "working",
+            "staged",
+            "head"
+          ],
+          "type": "string"
+        },
+        "includeDocs": {
+          "default": true,
+          "description": "Check documentation references",
+          "type": "boolean"
+        },
+        "includeExternalApi": {
+          "default": true,
+          "description": "Check external API surface",
+          "type": "boolean"
+        },
+        "includeFrameworkEntries": {
+          "default": true,
+          "description": "Check framework entry hints",
+          "type": "boolean"
+        },
+        "includeReachability": {
+          "default": true,
+          "description": "Check reachability",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "maximum": 200,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_cache",
+    "description": "Cache management (optional performance layer, NOT availability gate): status, clear, explain, prewarm. Disabled persistent cache does NOT prevent fresh static analysis — CodeLattice works fine without it. Use mode=status to check memory and persistent cache state.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": false,
+          "type": "boolean"
+        },
+        "mode": {
+          "default": "status",
+          "description": "Cache operation",
+          "enum": [
+            "status",
+            "clear",
+            "explain",
+            "prewarm"
+          ],
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_cache_clear",
+    "description": "Clear analysis cache entries. Supports memory-only (default), persistent-only, or both layers. Does not affect Tool registry or source files.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "description": "Filter by language. Omit to clear all.",
+          "type": "string"
+        },
+        "layer": {
+          "default": "memory",
+          "description": "Which cache layer to clear. Use 'persistent' or 'both' to also clear disk cache.",
+          "enum": [
+            "memory",
+            "persistent",
+            "both"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Filter by root path (substring match). Omit to clear all.",
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_cache_prewarm",
+    "description": "Pre-warm the process-local analysis cache for a project. Runs analysis and stores the result so subsequent tool calls are fast. Returns cache status after warming. If cache is already fresh (mtime-valid), returns cacheHit=true immediately.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        },
+        "strict": {
+          "default": false,
+          "description": "Strict mode (quality gate failures as errors). Default false to match most other tools.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_cache_status",
+    "description": "Query the analysis cache status for both memory and persistent layers. Shows cached entries, hit/miss counts, stale detection info, and persistent cache file sizes. Does not trigger analysis.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "description": "Filter by language",
+          "type": "string"
+        },
+        "root": {
+          "description": "Filter by root path (substring match)",
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_calls_from",
+    "description": "Trace outgoing calls from a symbol. Returns call tree up to specified depth with confidence/reason per edge. BFS traversal.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": false,
+          "description": "Compact mode: omit snippets and depth, keep id/name/kind/file/line per edge",
+          "type": "boolean"
+        },
+        "depth": {
+          "default": 1,
+          "maximum": 3,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "includeSnippet": {
+          "default": true,
+          "description": "Include source code snippets in results",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "maximum": 100,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        },
+        "snippetContext": {
+          "default": 3,
+          "description": "Lines of context around snippet",
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "symbol": {
+          "description": "Source symbol name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "symbol"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_calls_to",
+    "description": "Trace incoming callers/referrers to a symbol. Returns reverse call tree up to specified depth. Useful for understanding who depends on a symbol.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": false,
+          "description": "Compact mode: omit snippets and depth, keep id/name/kind/file/line per edge",
+          "type": "boolean"
+        },
+        "depth": {
+          "default": 1,
+          "maximum": 3,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "includeSnippet": {
+          "default": true,
+          "description": "Include source code snippets in results",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "maximum": 100,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        },
+        "snippetContext": {
+          "default": 3,
+          "description": "Lines of context around snippet",
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "symbol": {
+          "description": "Target symbol name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "symbol"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_change_review",
+    "description": "Concrete pre/post edit review for a SINGLE project root when the target is known. Use impact before editing a symbol/path, native_review after local diffs, breaking_change for public API concerns, and job modes for large repos. If the target is unclear, use codelattice_workflow first.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "changedSymbols": {
+          "description": "Changed symbol names",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "compact": {
+          "default": false,
+          "type": "boolean"
+        },
+        "direction": {
+          "default": "both",
+          "enum": [
+            "upstream",
+            "downstream",
+            "both"
+          ],
+          "type": "string"
+        },
+        "jobId": {
+          "description": "Required for job_status and job_detail; root is not required for these modes",
+          "type": "string"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "mode": {
+          "default": "impact",
+          "description": "Review mode. job_status/job_detail use jobId and do not need root.",
+          "enum": [
+            "changed_symbols",
+            "impact",
+            "production_assist",
+            "breaking_change",
+            "consistency",
+            "full_review",
+            "native_review",
+            "safe_cleanup_review",
+            "dead_code",
+            "reachability",
+            "external_api",
+            "framework_entries",
+            "release_check",
+            "docs_tests",
+            "config_examples",
+            "root_cause",
+            "job",
+            "job_status",
+            "job_detail",
+            "job_cancel"
+          ],
+          "type": "string"
+        },
+        "page": {
+          "default": 0,
+          "description": "job_detail page index",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pageSize": {
+          "default": 50,
+          "description": "job_detail page size",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "root": {
+          "description": "Absolute path to project root — must be a single project directory, not a workspace root. Required except for job_status/job_detail.",
+          "type": "string"
+        },
+        "symbol": {
+          "description": "Target symbol (for impact mode)",
+          "type": "string"
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_changed_symbols",
+    "description": "Detect changed symbols from git diff. Maps diff hunks to graph symbols, returning changed files, changed symbols, unknown hunks, and deleted/renamed files. Read-only, no writes. Ideal for AI agents to auto-detect what changed before impact analysis.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "baseRef": {
+          "description": "Optional git ref to compare against (e.g., 'main', 'HEAD~3')",
+          "type": "string"
+        },
+        "compact": {
+          "default": true,
+          "description": "Compact output — only id/name/kind/file/line/risk per symbol",
+          "type": "boolean"
+        },
+        "diffMode": {
+          "default": "working-tree",
+          "description": "What to diff: working-tree (default, staged+unstaged), staged only, unstaged only, or HEAD",
+          "enum": [
+            "working-tree",
+            "staged",
+            "unstaged",
+            "head"
+          ],
+          "type": "string"
+        },
+        "includeSnippet": {
+          "default": true,
+          "description": "Include source snippets for changed symbols",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 100,
+          "description": "Max changed symbols to return",
+          "maximum": 500,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path, must be a git repo)",
+          "type": "string"
+        },
+        "snippetContext": {
+          "default": 2,
+          "description": "Lines of context around snippets",
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_cleanup",
+    "description": "Code cleanup analysis: dead code candidates, reachability, external API surface, framework entry hints. Use before deleting code.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": false,
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "description": "Max results",
+          "type": "integer"
+        },
+        "mode": {
+          "default": "dead_code",
+          "description": "Analysis mode",
+          "enum": [
+            "dead_code",
+            "reachability",
+            "external_api",
+            "framework_entries",
+            "safe_cleanup_review"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Absolute path to project root",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_compare_runs",
+    "description": "Compare two analysis results to find differences in nodes, edges, symbols, quality gates, and diagnostics. Provide beforeBridgeJson+afterBridgeJson file paths, or just root to compare cached vs fresh analysis. Useful for CI checks and verifying change impact.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "afterBridgeJson": {
+          "description": "Path to 'after' bridge JSON file (must be under /tmp)",
+          "type": "string"
+        },
+        "beforeBridgeJson": {
+          "description": "Path to 'before' bridge JSON file (must be under /tmp)",
+          "type": "string"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root (compares cached vs fresh if no bridge files provided)",
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_complexity_hotspots",
+    "description": "Complexity hotspot detection — identify functions with the highest internal complexity based on length (raw line span), fan-in/out coupling, and async/unsafe modifiers. Complements risk_hotspots (which measures outward coupling risk) by measuring in-function maintainability burden. Static analysis heuristic, not compiler-verified; paramCount/cyclomaticComplexity deferred to v2.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": true,
+          "description": "Compact mode",
+          "type": "boolean"
+        },
+        "includeTests": {
+          "default": false,
+          "description": "Include test functions (tests are naturally long, excluded by default to reduce noise)",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "maxResults": {
+          "default": 50,
+          "description": "Max hotspots to return",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "minLevel": {
+          "default": "medium",
+          "description": "Minimum complexity level to report",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "type": "string"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_config_examples_review",
+    "description": "Static config/examples consistency review. Scans package.json, tsconfig, Cargo.toml, pyproject.toml, CI, Docker, examples, and docs code blocks for stale references. Does not execute scripts or builds. Returns candidates and recommended verification steps.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": true,
+          "description": "Compact mode",
+          "type": "boolean"
+        },
+        "includeBuildConfig": {
+          "default": true,
+          "description": "Scan tsconfig/CMake/Makefile/compile_commands",
+          "type": "boolean"
+        },
+        "includeCiConfig": {
+          "default": true,
+          "description": "Scan CI workflows and Dockerfile",
+          "type": "boolean"
+        },
+        "includeDocsCodeBlocks": {
+          "default": true,
+          "description": "Scan README/docs code blocks",
+          "type": "boolean"
+        },
+        "includeExamples": {
+          "default": true,
+          "description": "Scan examples/",
+          "type": "boolean"
+        },
+        "includePackageConfig": {
+          "default": true,
+          "description": "Scan package.json/pyproject.toml/Cargo.toml",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "maximum": 200,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_consistency_review",
+    "description": "Static docs/tests consistency review for code changes. Cross-references changed symbols against documentation and test files. Does not run tests or prove coverage. Returns candidates and recommended verification steps.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "changedSymbols": {
+          "default": [],
+          "description": "Changed symbol names/IDs/files to review",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "compact": {
+          "default": true,
+          "description": "Compact mode",
+          "type": "boolean"
+        },
+        "diffMode": {
+          "default": "working",
+          "enum": [
+            "working",
+            "staged",
+            "head"
+          ],
+          "type": "string"
+        },
+        "includeBreakingRisk": {
+          "default": true,
+          "description": "Integrate breaking-change risk",
+          "type": "boolean"
+        },
+        "includeDeadCode": {
+          "default": true,
+          "description": "Check dead code candidates",
+          "type": "boolean"
+        },
+        "includeDocs": {
+          "default": true,
+          "description": "Check documentation",
+          "type": "boolean"
+        },
+        "includeTests": {
+          "default": true,
+          "description": "Check test files",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "maximum": 200,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_cross_project_impact",
+    "description": "Analyze cross-project impact by BFS-traversing the workspace graph from a target node. Returns affected projects, assets, unsupported boundaries, impact paths, risk reasons, and a review checklist. Static-only heuristic — no build execution, no runtime proof.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": false,
+          "description": "Omit paths and affectedAssets arrays",
+          "type": "boolean"
+        },
+        "direction": {
+          "default": "both",
+          "description": "BFS traversal direction",
+          "enum": [
+            "upstream",
+            "downstream",
+            "both"
+          ],
+          "type": "string"
+        },
+        "maxDepth": {
+          "default": 3,
+          "description": "Maximum BFS depth",
+          "maximum": 5,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "redactRoot": {
+          "default": true,
+          "description": "Redact absolute path prefix in output",
+          "type": "boolean"
+        },
+        "root": {
+          "description": "Absolute path to the workspace root directory",
+          "type": "string"
+        },
+        "target": {
+          "description": "Target to analyze: nodeId, projectId, path, or query",
+          "properties": {
+            "nodeId": {
+              "description": "Exact node ID (e.g. 'project:rust-core')",
+              "type": "string"
+            },
+            "path": {
+              "description": "File path (e.g. 'Dockerfile', 'Makefile')",
+              "type": "string"
+            },
+            "projectId": {
+              "description": "Project name or relative path",
+              "type": "string"
+            },
+            "query": {
+              "description": "Fuzzy search by label or path substring",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "root",
+        "target"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_dead_code_candidates",
+    "description": "Identify static dead-code candidates — symbols and files with no incoming edges or unreachable from entry points. Returns candidates with confidence, risk cautions, and verification suggestions. NOT deletion proof. Use impact_preview and project tests before deleting.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": true,
+          "description": "Compact mode: keep only id/name/kind/file/line/score/confidence/reasons/cautions per item",
+          "type": "boolean"
+        },
+        "entryHints": {
+          "description": "Symbol names or file path substrings to treat as entry points",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "excludePatterns": {
+          "description": "File path patterns to exclude (e.g., target/, node_modules/)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "includeFiles": {
+          "default": true,
+          "description": "Include file-level candidates",
+          "type": "boolean"
+        },
+        "includePublicApi": {
+          "default": true,
+          "description": "Include public API candidates (with caution)",
+          "type": "boolean"
+        },
+        "includeSymbols": {
+          "default": true,
+          "description": "Include symbol-level candidates",
+          "type": "boolean"
+        },
+        "includeTests": {
+          "default": false,
+          "description": "Include test files and test symbols",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "description": "Max candidates to return",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_export_bridge",
+    "description": "Export project analysis as GitNexus-RC bridge JSON to /tmp. Returns file path, byte count, and schema/counts summary. Output path must be under /tmp. No Tool import — export only.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "description": "Language (must be explicit, not auto)",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc"
+          ],
+          "type": "string"
+        },
+        "outputPath": {
+          "description": "Output file path (must be under /tmp). Default: auto-generated in /tmp",
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "language"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_external_api_surface",
+    "description": "Find public/external API surface candidates. Does not prove external usage. Use to caution dead-code removal and breaking-change review.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": true,
+          "description": "Compact mode",
+          "type": "boolean"
+        },
+        "includeDocs": {
+          "default": true,
+          "description": "Include docs signal",
+          "type": "boolean"
+        },
+        "includeHeaders": {
+          "default": true,
+          "description": "Include C/C++ header API",
+          "type": "boolean"
+        },
+        "includePackageMetadata": {
+          "default": true,
+          "description": "Include package metadata signals",
+          "type": "boolean"
+        },
+        "includeTests": {
+          "default": false,
+          "description": "Include test files",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "maximum": 200,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_framework_entry_hints",
+    "description": "Static framework/callback entry hint detection. Identifies symbols likely invoked by framework routing, decorators, callback registries, or CLI commands. Not runtime proof. Use to reduce dead-code/reachability false positives.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": true,
+          "description": "Compact mode",
+          "type": "boolean"
+        },
+        "includeCallbacks": {
+          "default": true,
+          "description": "Include callback hints",
+          "type": "boolean"
+        },
+        "includeComponents": {
+          "default": true,
+          "description": "Include component hints",
+          "type": "boolean"
+        },
+        "includeRoutes": {
+          "default": true,
+          "description": "Include route hints",
+          "type": "boolean"
+        },
+        "includeTests": {
+          "default": false,
+          "description": "Include test files",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "maximum": 200,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_graph_overview",
+    "description": "Get a compact overview of the graph: node/edge/symbol/package counts, kind breakdowns, quality and diagnostics summaries. No full graph data. Ideal for AI agents to quickly assess a project.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_impact_analysis",
+    "description": "Change impact analysis — what breaks if I modify a symbol or file? Returns direct callers, callees, upstream/downstream paths, risk score, and prioritized review list. Static analysis heuristic, not compiler-verified.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": true,
+          "description": "Compact mode: omit full snippets",
+          "type": "boolean"
+        },
+        "includeIndirect": {
+          "default": true,
+          "description": "Include indirect (transitive) impact paths",
+          "type": "boolean"
+        },
+        "includeTests": {
+          "default": false,
+          "description": "Include test files and test symbols",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "maxDepth": {
+          "default": 3,
+          "description": "Max BFS depth for indirect paths",
+          "maximum": 6,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxResults": {
+          "default": 50,
+          "description": "Max results per category",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        },
+        "target": {
+          "description": "Symbol name, file path, or symbol ID to analyze",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "target"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_impact_preview",
+    "description": "Preview the blast radius of changing a symbol. Returns impacted nodes/edges grouped by kind, approximate risk level (LOW/MEDIUM/HIGH), impact metrics, confidence summary, risk reasons, and review focus. Read-only, no writes.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": false,
+          "description": "Compact mode: keep risk/riskReasons/impactMetrics/confidenceSummary/reviewFocus, impactedSymbols only id/name/kind/file/line, no snippets",
+          "type": "boolean"
+        },
+        "depth": {
+          "default": 2,
+          "maximum": 3,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "direction": {
+          "default": "both",
+          "enum": [
+            "upstream",
+            "downstream",
+            "both"
+          ],
+          "type": "string"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "maximum": 200,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        },
+        "symbol": {
+          "description": "Symbol name to analyze impact for",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "symbol"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_production_assist",
+    "description": "Dry-run production readiness assistant. Aggregates quality gates, unresolved calls, diagnostics, and changed symbol impact for a quick project health check. Read-only, no file writes. Ideal for AI agents to assess change safety before committing.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "changedSymbols": {
+          "description": "Optional list of symbol names you changed, to get their caller counts and snippets",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_project",
+    "description": "Project-level analysis for a SINGLE project root. Use this for structure, entry points, components, and static risk orientation after root selection. Prefer quick first, standard for module/risk review, deep for detailed static evidence, diagnose for issue localization, and job modes for large repos. For monorepo/workspace roots, use codelattice_workspace or workflow explore first, then switch to a manifest-backed sub-project root.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "changedPath": {
+          "description": "Known changed or suspicious file path for diagnose mode",
+          "type": "string"
+        },
+        "compact": {
+          "default": false,
+          "type": "boolean"
+        },
+        "detail": {
+          "default": "compact",
+          "description": "Output detail tier for compact project responses. medium adds bounded dependency/framework digest and top navigation hints without returning the full graph.",
+          "enum": [
+            "compact",
+            "medium",
+            "full"
+          ],
+          "type": "string"
+        },
+        "errorText": {
+          "description": "Observed error text/log excerpt for diagnose mode",
+          "type": "string"
+        },
+        "jobId": {
+          "description": "Required for job_status and job_detail; root is not required for these modes",
+          "type": "string"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "mode": {
+          "default": "overview",
+          "description": "Analysis mode. quick = orientation/read-first/top risks; standard = component and review-first map; deep = full static detail; diagnose = issue localization from symptom/error/query; job = non-blocking large project analysis.",
+          "enum": [
+            "overview",
+            "quick",
+            "standard",
+            "deep",
+            "quality",
+            "insights",
+            "diagnose",
+            "ai_context",
+            "snapshot",
+            "full",
+            "job",
+            "job_status",
+            "job_detail",
+            "job_cancel"
+          ],
+          "type": "string"
+        },
+        "page": {
+          "default": 0,
+          "description": "job_detail page index",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pageSize": {
+          "default": 50,
+          "description": "job_detail page size",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "parallel": {
+          "default": false,
+          "description": "Use parallel engine execution for job mode when available",
+          "type": "boolean"
+        },
+        "query": {
+          "description": "Keyword query for diagnose mode",
+          "type": "string"
+        },
+        "root": {
+          "description": "Absolute path to project root. Required for overview/quick/standard/deep/quality/insights/diagnose/ai_context/full/job; not needed for job_status/job_detail.",
+          "type": "string"
+        },
+        "symptom": {
+          "description": "Bug symptom or user report for diagnose mode",
+          "type": "string"
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_project_insights",
+    "description": "Large project insight map for AI agents onboarding onto unfamiliar codebases. Identifies entry points, hotspot files/symbols, risk areas, low-confidence zones, and provides read-first/review-first recommendations. Graph-based heuristic — not compiler/IDE-level proof.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": true,
+          "description": "Compact output — each item retains id/name/kind/file/line/riskScore/reasons only",
+          "type": "boolean"
+        },
+        "includeDiagnostics": {
+          "default": true,
+          "description": "Include diagnostic counts in risk scoring",
+          "type": "boolean"
+        },
+        "includeDocs": {
+          "default": true,
+          "description": "Include docs signals (symbol ↔ doc associations)",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 10,
+          "description": "Max items per category",
+          "maximum": 100,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_project_overview",
+    "description": "Get a comprehensive project overview: identity, stats, top kinds, quality, diagnostics, hotspots (high fanout), dense files. Ideal first call when opening a project.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": false,
+          "description": "Compact mode: omit hotspots, dense files, top kinds; return counts only",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_quality",
+    "description": "Run quality gate checks on a project. Returns pass/fail for each gate, with failed gates listed first for quick triage.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "default": "auto",
+          "description": "Language to check",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_query_graph",
+    "description": "Query the graph by node kind, edge kind, name pattern, or file pattern. Safe parameterized query — no arbitrary query strings accepted.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": false,
+          "description": "Compact mode: omit snippets, keep id/name/kind/file/line per node and confidence/reason per edge",
+          "type": "boolean"
+        },
+        "edgeKind": {
+          "description": "Filter edges by type (CALLS, DEFINES, IMPORTS, etc)",
+          "type": "string"
+        },
+        "fileContains": {
+          "description": "Filter nodes by file path (case-insensitive substring)",
+          "type": "string"
+        },
+        "includeSnippet": {
+          "default": false,
+          "description": "Include source code snippets in results",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "maximum": 200,
+          "type": "integer"
+        },
+        "nameContains": {
+          "description": "Filter nodes by name (case-insensitive substring)",
+          "type": "string"
+        },
+        "nodeKind": {
+          "description": "Filter nodes by kind (function, struct, class, package, etc)",
+          "type": "string"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        },
+        "snippetContext": {
+          "default": 2,
+          "description": "Lines of context around snippet",
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_reachability_map",
+    "description": "Static graph reachability from detected entry point candidates. Identifies reachable and unreachable symbols/files via BFS traversal. Not runtime proof.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": true,
+          "type": "boolean"
+        },
+        "entryHints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "excludePatterns": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "includePublicApi": {
+          "default": true,
+          "type": "boolean"
+        },
+        "includeReachableItems": {
+          "default": false,
+          "type": "boolean"
+        },
+        "includeTests": {
+          "default": false,
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 100,
+          "maximum": 500,
+          "type": "integer"
+        },
+        "maxDepth": {
+          "default": 8,
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_release_check",
+    "description": "Pre-release quality and consistency review: quality gates, config drift, breaking changes, docs/tests sync.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": false,
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "mode": {
+          "default": "quick",
+          "description": "Release check mode",
+          "enum": [
+            "quick",
+            "full",
+            "config",
+            "docs_tests",
+            "breaking_changes"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Absolute path to project root",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_rename_preview",
+    "description": "Preview a rename operation: find definition, reference edges, affected files. Read-only — no AST-safe rewrite. Returns applySupported=false. Use IDE/language server for actual renames.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Symbol kind to disambiguate",
+          "type": "string"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "newName": {
+          "description": "Proposed new name",
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        },
+        "symbol": {
+          "description": "Current symbol name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "symbol",
+        "newName"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_repo_registry",
+    "description": "List known repos or check current root status. CodeLattice does not maintain a persistent registry — each call analyzes fresh. Use GitNexus-RC Tool for full registry management.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "default": "status",
+          "enum": [
+            "list",
+            "status"
+          ],
+          "type": "string"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root (required for status action)",
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_review_gate",
+    "description": "Diff-based review gate — does this change touch dangerous areas? Analyzes changed files for touched symbols, hotspots, risk level, and recommended tests. Uses git diff or explicit file list.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "changedFiles": {
+          "description": "Explicit list of changed file paths (relative to root)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "compact": {
+          "default": true,
+          "description": "Compact mode: keep only essential fields per item",
+          "type": "boolean"
+        },
+        "includeUntracked": {
+          "default": false,
+          "description": "Include untracked files when using git diff",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "maxFindings": {
+          "default": 50,
+          "description": "Max findings to return",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        },
+        "useGitDiff": {
+          "default": false,
+          "description": "Run git diff --name-only to detect changed files",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_review_plan",
+    "description": "AI review plan workflow: converts project insights, impact analysis, changed symbols, and doc associations into an actionable engineering checklist. Four modes: onboarding (read-first map), before_edit (impact preview for target symbol), after_edit (changed symbol impact + test/doc hints), release_check (quality gates + diagnostics + full suite). Graph-based heuristic — not compiler/IDE/test-system proof.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "changedSymbols": {
+          "description": "Explicit changed symbol names (after_edit mode; auto-detected if omitted)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "compact": {
+          "default": true,
+          "description": "Compact output",
+          "type": "boolean"
+        },
+        "includeDocs": {
+          "default": true,
+          "description": "Include doc update hints",
+          "type": "boolean"
+        },
+        "includeTests": {
+          "default": true,
+          "description": "Include test hints",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 10,
+          "description": "Max items per category",
+          "maximum": 100,
+          "type": "integer"
+        },
+        "mode": {
+          "default": "onboarding",
+          "description": "Review plan mode",
+          "enum": [
+            "onboarding",
+            "before_edit",
+            "after_edit",
+            "release_check"
+          ],
+          "type": "string"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        },
+        "symbol": {
+          "description": "Target symbol name (used in before_edit mode)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_risk_hotspots",
+    "description": "Project risk hotspot detection — identify symbols and files with the highest risk scores based on fan-in/out, cross-module dependencies, and public API surface. Static analysis heuristic, not compiler-verified.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": true,
+          "description": "Compact mode",
+          "type": "boolean"
+        },
+        "includeTests": {
+          "default": false,
+          "description": "Include test files and test symbols",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "maxResults": {
+          "default": 20,
+          "description": "Max hotspots per category",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "minRiskLevel": {
+          "default": "medium",
+          "description": "Minimum risk level to include",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "type": "string"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        },
+        "scope": {
+          "default": "all",
+          "description": "Scope of hotspot analysis",
+          "enum": [
+            "all",
+            "symbols",
+            "files"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_root_cause_assistant",
+    "description": "Evidence-guided root cause assistant. Combines static code graph signals with already-granted AI capabilities and optional runtime evidence to produce hypotheses, missing evidence, and the smallest next evidence action. Advisory/read-only: it does not run project code or install probes.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "availableCapabilities": {
+          "description": "Capabilities already granted to the AI session. CodeLattice will not ask to reconfirm these.",
+          "items": {
+            "enum": [
+              "read_code",
+              "read_git_diff",
+              "run_commands",
+              "read_logs",
+              "browser",
+              "local_http",
+              "edit_code",
+              "runtime_probe",
+              "trace_files"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "changedFiles": {
+          "description": "Optional changed or suspected files",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "changedSymbols": {
+          "description": "Optional changed or suspected symbols",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "compact": {
+          "default": true,
+          "description": "Compact mode",
+          "type": "boolean"
+        },
+        "issue": {
+          "description": "Bug report, symptom, or debugging question",
+          "type": "string"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 8,
+          "description": "Max static matches/hypotheses to return",
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "observedError": {
+          "description": "Optional error message, stack trace summary, or visible symptom",
+          "type": "string"
+        },
+        "reproductionSteps": {
+          "description": "Optional known reproduction steps",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        },
+        "runtimeEvidence": {
+          "description": "Optional pasted or collected runtime evidence such as logs, snapshots, traces, console output, or stack traces",
+          "type": "object"
+        }
+      },
+      "required": [
+        "root",
+        "issue"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_smoke",
+    "description": "Run end-to-end smoke tests (bridge JSON generation + Tool import). Validates Rust and/or Cangjie analysis pipeline. Includes tail output and failure hints.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "default": "full",
+          "description": "Which smoke mode to run",
+          "enum": [
+            "rust-only",
+            "cangjie-only",
+            "full"
+          ],
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_summary",
+    "description": "Get a compact summary of project graph stats and quality gates without full graph output.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "default": "auto",
+          "description": "Language to summarize",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_symbol",
+    "description": "Symbol-level queries for a SINGLE project root after root selection. Use search/context when you know a symbol or name; use callers/callees/call_chains for relationships and flow. For large projects, use mode=job to submit an engine-backed analysis job with progress tracking, then mode=job_status and mode=job_detail.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": false,
+          "type": "boolean"
+        },
+        "depth": {
+          "default": 1,
+          "description": "Call depth for callers/callees",
+          "type": "integer"
+        },
+        "includeSnippet": {
+          "description": "For context/call modes: include source snippets. Defaults to false in compact mode and true in full mode.",
+          "type": "boolean"
+        },
+        "jobId": {
+          "description": "Required for job_status and job_detail; root is not required for these modes",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Filter by symbol kind",
+          "type": "string"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "description": "Max results",
+          "type": "integer"
+        },
+        "mode": {
+          "default": "search",
+          "description": "Query mode. call_chains returns readable static paths; job_status/job_detail use jobId only after a job response.",
+          "enum": [
+            "search",
+            "context",
+            "callers",
+            "callees",
+            "call_chains",
+            "graph",
+            "job",
+            "job_status",
+            "job_detail",
+            "job_cancel"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "description": "Symbol name (required for context, callers, callees modes)",
+          "type": "string"
+        },
+        "page": {
+          "default": 0,
+          "description": "job_detail page index",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pageSize": {
+          "default": 50,
+          "description": "job_detail page size",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "description": "Search query (for search mode)",
+          "type": "string"
+        },
+        "root": {
+          "description": "Absolute path to project root. Required for search/context/callers/callees/graph/job; not needed for job_status/job_detail.",
+          "type": "string"
+        },
+        "snippetContext": {
+          "default": 3,
+          "description": "Lines of context around source snippets; compact mode caps this to 3.",
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_symbol_context",
+    "description": "Get rich context for a symbol: definition, source snippet, outgoing/incoming edges grouped by kind, related diagnostics, confidence samples. Returns ambiguous candidates if multiple symbols match.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "includeSnippet": {
+          "default": true,
+          "description": "Include source code snippet in the response",
+          "type": "boolean"
+        },
+        "kind": {
+          "description": "Filter by symbol kind (function, struct, class, etc)",
+          "type": "string"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 10,
+          "maximum": 50,
+          "type": "integer"
+        },
+        "name": {
+          "description": "Symbol name to look up",
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        },
+        "snippetContext": {
+          "default": 3,
+          "description": "Number of context lines before/after the symbol",
+          "maximum": 10,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "root",
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_symbol_search",
+    "description": "Search for symbols by name (case-insensitive contains match). Returns matching symbols with name, kind, file, and line. Optionally filter by symbol kind (function, struct, class, etc).",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": false,
+          "description": "Compact mode: omit label, keep id/name/kind/file/line per match",
+          "type": "boolean"
+        },
+        "kind": {
+          "description": "Filter by symbol kind (function, struct, class, enum, interface, etc)",
+          "type": "string"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to search",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "description": "Max results to return",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "description": "Search query (case-insensitive substring match)",
+          "type": "string"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "query"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_unresolved_report",
+    "description": "Report unresolved calls and diagnostics. For Rust: shows CALLS edges with low confidence or unresolved reasons, grouped by reason. For Cangjie: returns supported=false (no unresolved concept in v0.1). Includes stop-line classification note.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": false,
+          "description": "Compact mode: omit item detail arrays, return counts and reason breakdown only",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "description": "Language to analyze",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "description": "Max unresolved items to return",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "root": {
+          "description": "Project root directory (absolute path)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_workflow",
+    "description": "AI intent router and orchestration layer. Use this FIRST when unsure which CodeLattice tool or root to call. Use ask for natural-language routing, explore for progressive project/workspace orientation, diagnose_issue for symptoms, and before_edit only once you have a concrete target.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "changedPath": {
+          "description": "Known changed or suspicious file path for diagnose_issue",
+          "type": "string"
+        },
+        "changedSymbols": {
+          "description": "Changed symbol names for after_edit flows",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "compact": {
+          "default": true,
+          "type": "boolean"
+        },
+        "depth": {
+          "default": 1,
+          "description": "Progressive exploration depth for explore mode",
+          "maximum": 3,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "errorText": {
+          "description": "Observed error text/log excerpt for diagnose_issue",
+          "type": "string"
+        },
+        "execute": {
+          "default": false,
+          "description": "When true, execute non-recursive nextActions and return completedActions, failedActions, evidence, and answerSummary",
+          "type": "boolean"
+        },
+        "focus": {
+          "description": "Optional component/file/symbol focus for explore mode",
+          "type": "string"
+        },
+        "intent": {
+          "description": "Optional natural intent alias; when present it is treated like mode",
+          "type": "string"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "mode": {
+          "default": "onboarding",
+          "description": "Workflow scenario / intent. ask routes a natural-language question; explore classifies root and recommends depth; before_edit routes to concrete review guidance.",
+          "enum": [
+            "ask",
+            "onboarding",
+            "explore",
+            "before_edit",
+            "after_edit",
+            "delete_code",
+            "release_check",
+            "legacy_cleanup",
+            "workspace_review",
+            "cross_project_impact",
+            "diagnose_issue",
+            "explain_symbol",
+            "root_cause",
+            "docs_tests_sync",
+            "config_examples_sync",
+            "public_api_change",
+            "framework_route_change"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "description": "Alias for symbol in explain_symbol flows",
+          "type": "string"
+        },
+        "query": {
+          "description": "Keyword query for diagnose_issue",
+          "type": "string"
+        },
+        "question": {
+          "description": "Natural-language question for ask mode",
+          "type": "string"
+        },
+        "root": {
+          "description": "Project or workspace root when a next action needs analysis",
+          "type": "string"
+        },
+        "symbol": {
+          "description": "Target symbol for before_edit, delete_code, explain_symbol, or impact flows",
+          "type": "string"
+        },
+        "symptom": {
+          "description": "Bug symptom or user report for diagnose_issue",
+          "type": "string"
+        },
+        "target": {
+          "description": "Workspace impact target for cross_project_impact",
+          "properties": {
+            "nodeId": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      }
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_workflow_presets",
+    "description": "Returns suggested MCP workflow steps for common scenarios. Does not execute analysis. Use to learn which CodeLattice tools to call for a given scenario.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": true,
+          "description": "Compact mode (omit workflow detail)",
+          "type": "boolean"
+        },
+        "includeExamples": {
+          "default": true,
+          "description": "Include example args",
+          "type": "boolean"
+        },
+        "language": {
+          "default": "auto",
+          "enum": [
+            "rust",
+            "cangjie",
+            "arkts",
+            "typescript",
+            "javascript",
+            "c",
+            "cpp",
+            "python",
+            "shell",
+            "objc",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "responseProfile": {
+          "default": "default",
+          "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing",
+          "enum": [
+            "default",
+            "minimal"
+          ],
+          "type": "string"
+        },
+        "scenario": {
+          "enum": [
+            "onboarding",
+            "before_edit",
+            "after_edit",
+            "delete_code",
+            "release_check",
+            "legacy_cleanup",
+            "public_api_change",
+            "framework_route_change",
+            "docs_tests_sync",
+            "config_examples_sync"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "scenario"
+      ]
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_workspace",
+    "description": "Workspace/monorepo analysis for project boundaries, dependency graph, cross-project impact, overview, or engine-backed job mode. Use this on workspace roots; use codelattice_project only after selecting a manifest-backed project root.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": false,
+          "type": "boolean"
+        },
+        "direction": {
+          "default": "both",
+          "enum": [
+            "upstream",
+            "downstream",
+            "both"
+          ],
+          "type": "string"
+        },
+        "jobId": {
+          "description": "Required for job_status and job_detail; root is not required for these modes",
+          "type": "string"
+        },
+        "maxDepth": {
+          "default": 3,
+          "maximum": 5,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mode": {
+          "default": "graph",
+          "description": "Analysis mode. inspect = workspace inventory (codelattice.workspaceInspection.v1, same envelope as CLI inspect, milliseconds). Use job for large workspaces, then job_status/job_detail with jobId.",
+          "enum": [
+            "graph",
+            "impact",
+            "overview",
+            "inspect",
+            "full",
+            "job",
+            "job_status",
+            "job_detail",
+            "job_cancel"
+          ],
+          "type": "string"
+        },
+        "page": {
+          "default": 0,
+          "description": "job_detail page index",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pageSize": {
+          "default": 50,
+          "description": "job_detail page size",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "root": {
+          "description": "Absolute path to workspace root. Required except for job_status/job_detail.",
+          "type": "string"
+        },
+        "target": {
+          "description": "Target for impact mode",
+          "properties": {
+            "nodeId": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "mcp__codelattice__codelattice_workspace_graph",
+    "description": "Build a workspace-level dependency graph from a multi-project workspace root. Scans project manifests (Cargo.toml, package.json, cjpm.toml, *.csproj), scripts, CI configs, Dockerfiles, and Makefiles. Returns nodes, edges, summary, and cautions. Static-only heuristic — no build execution, no runtime proof.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "compact": {
+          "default": false,
+          "description": "Omit node/edge arrays, return summary only",
+          "type": "boolean"
+        },
+        "includeConfigRefs": {
+          "default": true,
+          "description": "Include config reference edges (config_refs)",
+          "type": "boolean"
+        },
+        "includeScriptRefs": {
+          "default": true,
+          "description": "Include script reference edges (script_refs)",
+          "type": "boolean"
+        },
+        "redactRoot": {
+          "default": true,
+          "description": "Redact absolute path prefix in output, use relative paths",
+          "type": "boolean"
+        },
+        "root": {
+          "description": "Absolute path to the workspace root directory",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ]
+    }
+  }
+]

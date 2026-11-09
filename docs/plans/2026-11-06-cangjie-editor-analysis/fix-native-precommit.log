@@ -1,0 +1,1353 @@
+
+==> CodeLattice native precommit check
+Repo:     /Users/jiangxuanyang/Desktop/codelattice
+Language: rust
+Scope:    all
+
+==> cargo fmt --check
+
+==> git diff --check
+
+==> cargo test --test productization_commands
+warning: unused imports: `AtomicBool` and `Ordering`
+ --> crates/analysis-engine/src/job.rs:8:25
+  |
+8 | use std::sync::atomic::{AtomicBool, Ordering};
+  |                         ^^^^^^^^^^  ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `Duration` and `Instant`
+  --> crates/analysis-engine/src/job.rs:10:17
+   |
+10 | use std::time::{Duration, Instant};
+   |                 ^^^^^^^^  ^^^^^^^
+
+warning: unused import: `ProgressEvent`
+  --> crates/analysis-engine/src/job.rs:12:23
+   |
+12 | use crate::executor::{ProgressEvent, SerializableResult};
+   |                       ^^^^^^^^^^^^^
+
+warning: unused variable: `unit_id`
+   --> crates/analysis-engine/src/cache.rs:218:9
+    |
+218 |         unit_id: &str,
+    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_unit_id`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `t_start`
+   --> crates/analysis-engine/src/executor.rs:238:29
+    |
+238 |                         let t_start = Instant::now();
+    |                             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_t_start`
+
+warning: field `results` is never read
+  --> crates/analysis-engine/src/job.rs:88:5
+   |
+86 | pub struct JobRuntime {
+   |            ---------- field in this struct
+87 |     jobs: Arc<Mutex<HashMap<String, AnalysisJob>>>,
+88 |     results: Arc<Mutex<HashMap<String, SerializableResult>>>,
+   |     ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `gitnexus-analysis-engine` (lib) generated 6 warnings (run `cargo fix --lib -p gitnexus-analysis-engine` to apply 5 suggestions)
+   Compiling gitnexus-rust-core-cli v0.17.0-beta.2 (/Users/jiangxuanyang/Desktop/codelattice/crates/cli)
+warning: unused import: `crate::cpp_bridge::convert_cpp_graph`
+  --> crates/cli/src/bridge_format.rs:18:9
+   |
+18 | pub use crate::cpp_bridge::convert_cpp_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::python_bridge::convert_python_graph`
+  --> crates/cli/src/bridge_format.rs:19:9
+   |
+19 | pub use crate::python_bridge::convert_python_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::shell_bridge::convert_shell_graph`
+  --> crates/cli/src/bridge_format.rs:21:9
+   |
+21 | pub use crate::shell_bridge::convert_shell_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused variable: `label`
+  --> crates/cli/src/c_bridge.rs:97:13
+   |
+97 |         let label = node
+   |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `e`
+   --> crates/cli/src/engine_bridge.rs:347:17
+    |
+347 |             Err(e) => Ok(SymbolOutput {
+    |                 ^ help: if this is intentional, prefix it with an underscore: `_e`
+
+warning: unused variable: `baseline_symbols`
+    --> crates/cli/src/mcp_server.rs:4389:29
+     |
+4389 |                         let baseline_symbols: Vec<gitnexus_project_model::model::Symbol> = {
+     |                             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_baseline_symbols`
+
+warning: unused variable: `language`
+    --> crates/cli/src/mcp_server.rs:6451:5
+     |
+6451 |     language: &str,
+     |     ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_language`
+
+warning: unused variable: `is_tsx`
+    --> crates/cli/src/mcp_server.rs:6467:17
+     |
+6467 |             let is_tsx = rel_path.ends_with(".tsx");
+     |                 ^^^^^^ help: if this is intentional, prefix it with an underscore: `_is_tsx`
+
+warning: unused variable: `is_js`
+    --> crates/cli/src/mcp_server.rs:6469:17
+     |
+6469 |             let is_js = rel_path.ends_with(".js") || is_jsx;
+     |                 ^^^^^ help: if this is intentional, prefix it with an underscore: `_is_js`
+
+warning: unused variable: `label`
+    --> crates/cli/src/mcp_server.rs:7081:21
+     |
+7081 |                 let label = node["label"].as_str().unwrap_or("");
+     |                     ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+
+warning: unused variable: `command_count`
+    --> crates/cli/src/mcp_server.rs:8633:25
+     |
+8633 |                         command_count,
+     |                         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_command_count`
+
+warning: unused variable: `start_pos`
+    --> crates/cli/src/mcp_server.rs:9022:17
+     |
+9022 |             let start_pos = pos;
+     |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_start_pos`
+
+warning: unused variable: `label`
+    --> crates/cli/src/mcp_server.rs:9103:25
+     |
+9103 |                     let label = &line[label_start..i + bracket_end];
+     |                         ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+
+warning: variable `nodes_with_callers` is assigned to, but never used
+    --> crates/cli/src/mcp_server.rs:9142:9
+     |
+9142 |     let mut nodes_with_callers: u64 = 0;
+     |         ^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: consider using `_nodes_with_callers` instead
+
+warning: value assigned to `nodes_with_callers` is never read
+    --> crates/cli/src/mcp_server.rs:9173:17
+     |
+9173 |                 nodes_with_callers += 1;
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `score`
+     --> crates/cli/src/mcp_server.rs:12447:20
+      |
+12447 |         .map(|(sm, score, reasons)| {
+      |                    ^^^^^ help: if this is intentional, prefix it with an underscore: `_score`
+
+warning: unused variable: `include_package_metadata`
+     --> crates/cli/src/mcp_server.rs:20236:5
+      |
+20236 |     include_package_metadata: bool,
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_include_package_metadata`
+
+warning: unused variable: `reasons`
+     --> crates/cli/src/mcp_server.rs:20784:32
+      |
+20784 | fn build_external_verification(reasons: &[String], language: &str) -> Vec<String> {
+      |                                ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_reasons`
+
+warning: unused variable: `kind`
+     --> crates/cli/src/mcp_server.rs:21243:5
+      |
+21243 |     kind: &str,
+      |     ^^^^ help: if this is intentional, prefix it with an underscore: `_kind`
+
+warning: variable `framework` is assigned to, but never used
+     --> crates/cli/src/mcp_server.rs:21873:9
+      |
+21873 |     let mut framework = String::new();
+      |         ^^^^^^^^^^^^^
+      |
+      = note: consider using `_framework` instead
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21898:17
+      |
+21898 |                 framework = "python-cli".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21893:17
+      |
+21893 |                 framework = "python-web".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21919:17
+      |
+21919 |                 framework = "express/nextjs".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21937:17
+      |
+21937 |                 framework = "react".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21910:17
+      |
+21910 |                 framework = "nextjs".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21945:17
+      |
+21945 |                 framework = "generic".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: unused variable: `a`
+     --> crates/cli/src/mcp_server.rs:24626:9
+      |
+24626 |     let a = json!({"language": lang, "compact": true});
+      |         ^ help: if this is intentional, prefix it with an underscore: `_a`
+
+warning: variable does not need to be mutable
+  --> crates/cli/src/webui_snapshot.rs:82:9
+   |
+82 |     let mut limitation_notes = vec![
+   |         ----^^^^^^^^^^^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `module_graph`
+  --> crates/cli/src/webui_snapshot.rs:61:9
+   |
+61 |     let module_graph = build_module_graph(&graph_section, &language);
+   |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_module_graph`
+
+warning: unused variable: `boundary_excluded`
+   --> crates/cli/src/lib.rs:917:17
+    |
+917 |             let boundary_excluded =
+    |                 ^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_boundary_excluded`
+
+warning: function `analyze_scope_contract` is never used
+   --> crates/cli/src/lib.rs:423:4
+    |
+423 | fn analyze_scope_contract(root: &str) -> Value {
+    |    ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `is_public_visibility` is never used
+  --> crates/cli/src/graph_projection.rs:80:15
+   |
+80 | pub(crate) fn is_public_visibility(raw: &str) -> bool {
+   |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `count_public` is never used
+   --> crates/cli/src/graph_projection.rs:596:15
+    |
+596 | pub(crate) fn count_public(symbols: &[Value]) -> u64 {
+    |               ^^^^^^^^^^^^
+
+warning: fields `mode` and `elapsed_ms` are never read
+   --> crates/cli/src/mcp_job.rs:125:9
+    |
+121 | pub struct RunningJobInfo {
+    |            -------------- fields in this struct
+...
+125 |     pub mode: String,
+    |         ^^^^
+126 |     pub elapsed_ms: u64,
+    |         ^^^^^^^^^^
+    |
+    = note: `RunningJobInfo` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `results` is never read
+   --> crates/cli/src/mcp_job.rs:132:5
+    |
+130 | pub struct McpJobRegistry {
+    |            -------------- field in this struct
+131 |     jobs: Mutex<HashMap<String, McpJobHandle>>,
+132 |     results: Mutex<HashMap<String, SerializableResult>>,
+    |     ^^^^^^^
+
+warning: methods `queue_position` and `submit_queue` are never used
+   --> crates/cli/src/mcp_job.rs:200:12
+    |
+164 | impl McpJobRegistry {
+    | ------------------- methods in this implementation
+...
+200 |     pub fn queue_position(&self, job_id: &str) -> Option<usize> {
+    |            ^^^^^^^^^^^^^^
+...
+379 |     pub fn submit_queue(&self, root: &str, language: &str, mode: &str) -> Value {
+    |            ^^^^^^^^^^^^
+
+warning: function `is_large_project` is never used
+    --> crates/cli/src/mcp_job.rs:1563:8
+     |
+1563 | pub fn is_large_project(root: &str, language: &str) -> bool {
+     |        ^^^^^^^^^^^^^^^^
+
+warning: enum `Freshness` is never used
+   --> crates/cli/src/mcp_server.rs:147:10
+    |
+147 | pub enum Freshness {
+    |          ^^^^^^^^^
+
+warning: function `insert_delta_symbol_values` is never used
+    --> crates/cli/src/mcp_server.rs:1471:4
+     |
+1471 | fn insert_delta_symbol_values(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: variants `VersionChanged`, `CacheMissing`, and `CacheCorrupted` are never constructed
+    --> crates/cli/src/mcp_server.rs:2306:5
+     |
+2299 | enum StaleReason {
+     |      ----------- variants in this enum
+...
+2306 |     VersionChanged,
+     |     ^^^^^^^^^^^^^^
+2307 |     CacheMissing,
+     |     ^^^^^^^^^^^^
+2308 |     CacheCorrupted(String),
+     |     ^^^^^^^^^^^^^^
+     |
+     = note: `StaleReason` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: method `to_json` is never used
+    --> crates/cli/src/mcp_server.rs:2312:8
+     |
+2311 | impl StaleReason {
+     | ---------------- method in this implementation
+2312 |     fn to_json(&self) -> Value {
+     |        ^^^^^^^
+
+warning: fields `language`, `graph_view`, and `created_at` are never read
+    --> crates/cli/src/mcp_server.rs:2680:5
+     |
+2672 | struct PersistentCacheEntry {
+     |        -------------------- fields in this struct
+...
+2680 |     language: String,
+     |     ^^^^^^^^
+...
+2690 |     graph_view: Option<serde::de::IgnoredAny>,
+     |     ^^^^^^^^^^
+...
+2703 |     created_at: String,
+     |     ^^^^^^^^^^
+
+warning: field `0` is never read
+    --> crates/cli/src/mcp_server.rs:2772:15
+     |
+2772 |     Corrupted(String),
+     |     --------- ^^^^^^
+     |     |
+     |     field in this variant
+     |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+     |
+2772 -     Corrupted(String),
+2772 +     Corrupted(()),
+     |
+
+warning: function `delete_persistent` is never used
+    --> crates/cli/src/mcp_server.rs:3045:4
+     |
+3045 | fn delete_persistent(root: &str, language: &str) -> bool {
+     |    ^^^^^^^^^^^^^^^^^
+
+warning: variants `SymbolSearch` and `ConversationContext` are never constructed
+    --> crates/cli/src/mcp_server.rs:3228:5
+     |
+3224 | enum ContextSource {
+     |      ------------- variants in this enum
+...
+3228 |     SymbolSearch,
+     |     ^^^^^^^^^^^^
+3229 |     AskResult,
+3230 |     ConversationContext,
+     |     ^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `ContextSource` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `last_resolved_project_root`, `last_page`, `last_page_size`, and `freshness` are never read
+    --> crates/cli/src/mcp_server.rs:3252:5
+     |
+3248 | struct ConversationContext {
+     |        ------------------- fields in this struct
+...
+3252 |     last_resolved_project_root: Option<String>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+3258 |     last_page: Option<u64>,
+     |     ^^^^^^^^^
+3259 |     last_page_size: Option<u64>,
+     |     ^^^^^^^^^^^^^^
+3260 |     best_pick: Option<Value>,
+3261 |     freshness: Option<String>,
+     |     ^^^^^^^^^
+     |
+     = note: `ConversationContext` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: method `find_symbols_multi_token_enabled` is never used
+    --> crates/cli/src/mcp_server.rs:7230:8
+     |
+7026 | impl GraphView {
+     | -------------- method in this implementation
+...
+7230 |     fn find_symbols_multi_token_enabled(
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: fields `heading`, `heading_level`, `start_line`, and `end_line` are never read
+    --> crates/cli/src/mcp_server.rs:8574:5
+     |
+8573 | struct DocSection {
+     |        ---------- fields in this struct
+8574 |     heading: String,
+     |     ^^^^^^^
+8575 |     heading_level: u8,
+     |     ^^^^^^^^^^^^^
+8576 |     start_line: usize,
+     |     ^^^^^^^^^^
+8577 |     end_line: usize,
+     |     ^^^^^^^^
+     |
+     = note: `DocSection` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `path` is never read
+    --> crates/cli/src/mcp_server.rs:8583:5
+     |
+8582 | struct DocRef {
+     |        ------ field in this struct
+8583 |     path: String,         // repo-relative doc path
+     |     ^^^^
+     |
+     = note: `DocRef` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: `gitnexus-rust-core-cli` (lib) generated 49 warnings (run `cargo fix --lib -p gitnexus-rust-core-cli` to apply 21 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.65s
+     Running tests/productization_commands.rs (target/debug/deps/productization_commands-fe0926d5bcd72c21)
+
+running 22 tests
+test analyze_nonexistent_root_exits_nonzero ... ok
+test analyze_auto_multi_project_root_returns_workspace_auto_entry ... ok
+test analyze_profile_deps_returns_static_dependency_digest ... ok
+test analyze_profile_modules_is_bounded_and_pageable ... ok
+test analyze_profile_symbols_is_bounded_and_pageable ... ok
+test analyze_profile_symbols_public_only_filters_visibility ... ok
+test analyze_rust_auto_detects_language ... ok
+test analyze_rust_bridge_format ... ok
+test analyze_rust_explicit_language ... ok
+test analyze_rust_strict_passes_on_clean_fixture ... ok
+test analyze_rust_bridge_format_vs_json_same_language ... ok
+test analyze_unsupported_format_rejected ... ok
+test analyze_rust_strict_with_bridge_format ... ok
+test analyze_rust_full_and_compact_expose_analysis_trace ... ok
+test analyze_shell_full_and_compact_omit_analysis_trace ... ok
+test codelattice_version_uses_public_name ... ok
+test quality_requires_explicit_language ... ok
+test detect_changes_non_git_repo_exits_nonzero ... ok
+test quality_rust_all_gates_pass ... ok
+test codelattice_binary_alias_runs_analyze ... ok
+test summary_rust_no_full_graph ... ok
+test detect_changes_reports_changed_symbols ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.41s
+
+
+==> cargo test --test mcp_server
+warning: unused imports: `AtomicBool` and `Ordering`
+ --> crates/analysis-engine/src/job.rs:8:25
+  |
+8 | use std::sync::atomic::{AtomicBool, Ordering};
+  |                         ^^^^^^^^^^  ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `Duration` and `Instant`
+  --> crates/analysis-engine/src/job.rs:10:17
+   |
+10 | use std::time::{Duration, Instant};
+   |                 ^^^^^^^^  ^^^^^^^
+
+warning: unused import: `ProgressEvent`
+  --> crates/analysis-engine/src/job.rs:12:23
+   |
+12 | use crate::executor::{ProgressEvent, SerializableResult};
+   |                       ^^^^^^^^^^^^^
+
+warning: unused variable: `unit_id`
+   --> crates/analysis-engine/src/cache.rs:218:9
+    |
+218 |         unit_id: &str,
+    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_unit_id`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `t_start`
+   --> crates/analysis-engine/src/executor.rs:238:29
+    |
+238 |                         let t_start = Instant::now();
+    |                             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_t_start`
+
+warning: field `results` is never read
+  --> crates/analysis-engine/src/job.rs:88:5
+   |
+86 | pub struct JobRuntime {
+   |            ---------- field in this struct
+87 |     jobs: Arc<Mutex<HashMap<String, AnalysisJob>>>,
+88 |     results: Arc<Mutex<HashMap<String, SerializableResult>>>,
+   |     ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `gitnexus-analysis-engine` (lib) generated 6 warnings (run `cargo fix --lib -p gitnexus-analysis-engine` to apply 5 suggestions)
+warning: unused import: `crate::cpp_bridge::convert_cpp_graph`
+  --> crates/cli/src/bridge_format.rs:18:9
+   |
+18 | pub use crate::cpp_bridge::convert_cpp_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::python_bridge::convert_python_graph`
+  --> crates/cli/src/bridge_format.rs:19:9
+   |
+19 | pub use crate::python_bridge::convert_python_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::shell_bridge::convert_shell_graph`
+  --> crates/cli/src/bridge_format.rs:21:9
+   |
+21 | pub use crate::shell_bridge::convert_shell_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused variable: `label`
+  --> crates/cli/src/c_bridge.rs:97:13
+   |
+97 |         let label = node
+   |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `e`
+   --> crates/cli/src/engine_bridge.rs:347:17
+    |
+347 |             Err(e) => Ok(SymbolOutput {
+    |                 ^ help: if this is intentional, prefix it with an underscore: `_e`
+
+warning: unused variable: `baseline_symbols`
+    --> crates/cli/src/mcp_server.rs:4389:29
+     |
+4389 |                         let baseline_symbols: Vec<gitnexus_project_model::model::Symbol> = {
+     |                             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_baseline_symbols`
+
+warning: unused variable: `language`
+    --> crates/cli/src/mcp_server.rs:6451:5
+     |
+6451 |     language: &str,
+     |     ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_language`
+
+warning: unused variable: `is_tsx`
+    --> crates/cli/src/mcp_server.rs:6467:17
+     |
+6467 |             let is_tsx = rel_path.ends_with(".tsx");
+     |                 ^^^^^^ help: if this is intentional, prefix it with an underscore: `_is_tsx`
+
+warning: unused variable: `is_js`
+    --> crates/cli/src/mcp_server.rs:6469:17
+     |
+6469 |             let is_js = rel_path.ends_with(".js") || is_jsx;
+     |                 ^^^^^ help: if this is intentional, prefix it with an underscore: `_is_js`
+
+warning: unused variable: `label`
+    --> crates/cli/src/mcp_server.rs:7081:21
+     |
+7081 |                 let label = node["label"].as_str().unwrap_or("");
+     |                     ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+
+warning: unused variable: `command_count`
+    --> crates/cli/src/mcp_server.rs:8633:25
+     |
+8633 |                         command_count,
+     |                         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_command_count`
+
+warning: unused variable: `start_pos`
+    --> crates/cli/src/mcp_server.rs:9022:17
+     |
+9022 |             let start_pos = pos;
+     |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_start_pos`
+
+warning: unused variable: `label`
+    --> crates/cli/src/mcp_server.rs:9103:25
+     |
+9103 |                     let label = &line[label_start..i + bracket_end];
+     |                         ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+
+warning: variable `nodes_with_callers` is assigned to, but never used
+    --> crates/cli/src/mcp_server.rs:9142:9
+     |
+9142 |     let mut nodes_with_callers: u64 = 0;
+     |         ^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: consider using `_nodes_with_callers` instead
+
+warning: value assigned to `nodes_with_callers` is never read
+    --> crates/cli/src/mcp_server.rs:9173:17
+     |
+9173 |                 nodes_with_callers += 1;
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `score`
+     --> crates/cli/src/mcp_server.rs:12447:20
+      |
+12447 |         .map(|(sm, score, reasons)| {
+      |                    ^^^^^ help: if this is intentional, prefix it with an underscore: `_score`
+
+warning: unused variable: `include_package_metadata`
+     --> crates/cli/src/mcp_server.rs:20236:5
+      |
+20236 |     include_package_metadata: bool,
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_include_package_metadata`
+
+warning: unused variable: `reasons`
+     --> crates/cli/src/mcp_server.rs:20784:32
+      |
+20784 | fn build_external_verification(reasons: &[String], language: &str) -> Vec<String> {
+      |                                ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_reasons`
+
+warning: unused variable: `kind`
+     --> crates/cli/src/mcp_server.rs:21243:5
+      |
+21243 |     kind: &str,
+      |     ^^^^ help: if this is intentional, prefix it with an underscore: `_kind`
+
+warning: variable `framework` is assigned to, but never used
+     --> crates/cli/src/mcp_server.rs:21873:9
+      |
+21873 |     let mut framework = String::new();
+      |         ^^^^^^^^^^^^^
+      |
+      = note: consider using `_framework` instead
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21898:17
+      |
+21898 |                 framework = "python-cli".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21893:17
+      |
+21893 |                 framework = "python-web".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21919:17
+      |
+21919 |                 framework = "express/nextjs".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21937:17
+      |
+21937 |                 framework = "react".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21910:17
+      |
+21910 |                 framework = "nextjs".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21945:17
+      |
+21945 |                 framework = "generic".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: unused variable: `a`
+     --> crates/cli/src/mcp_server.rs:24626:9
+      |
+24626 |     let a = json!({"language": lang, "compact": true});
+      |         ^ help: if this is intentional, prefix it with an underscore: `_a`
+
+warning: variable does not need to be mutable
+  --> crates/cli/src/webui_snapshot.rs:82:9
+   |
+82 |     let mut limitation_notes = vec![
+   |         ----^^^^^^^^^^^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `module_graph`
+  --> crates/cli/src/webui_snapshot.rs:61:9
+   |
+61 |     let module_graph = build_module_graph(&graph_section, &language);
+   |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_module_graph`
+
+warning: unused variable: `boundary_excluded`
+   --> crates/cli/src/lib.rs:917:17
+    |
+917 |             let boundary_excluded =
+    |                 ^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_boundary_excluded`
+
+warning: function `analyze_scope_contract` is never used
+   --> crates/cli/src/lib.rs:423:4
+    |
+423 | fn analyze_scope_contract(root: &str) -> Value {
+    |    ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `is_public_visibility` is never used
+  --> crates/cli/src/graph_projection.rs:80:15
+   |
+80 | pub(crate) fn is_public_visibility(raw: &str) -> bool {
+   |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `count_public` is never used
+   --> crates/cli/src/graph_projection.rs:596:15
+    |
+596 | pub(crate) fn count_public(symbols: &[Value]) -> u64 {
+    |               ^^^^^^^^^^^^
+
+warning: fields `mode` and `elapsed_ms` are never read
+   --> crates/cli/src/mcp_job.rs:125:9
+    |
+121 | pub struct RunningJobInfo {
+    |            -------------- fields in this struct
+...
+125 |     pub mode: String,
+    |         ^^^^
+126 |     pub elapsed_ms: u64,
+    |         ^^^^^^^^^^
+    |
+    = note: `RunningJobInfo` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `results` is never read
+   --> crates/cli/src/mcp_job.rs:132:5
+    |
+130 | pub struct McpJobRegistry {
+    |            -------------- field in this struct
+131 |     jobs: Mutex<HashMap<String, McpJobHandle>>,
+132 |     results: Mutex<HashMap<String, SerializableResult>>,
+    |     ^^^^^^^
+
+warning: methods `queue_position` and `submit_queue` are never used
+   --> crates/cli/src/mcp_job.rs:200:12
+    |
+164 | impl McpJobRegistry {
+    | ------------------- methods in this implementation
+...
+200 |     pub fn queue_position(&self, job_id: &str) -> Option<usize> {
+    |            ^^^^^^^^^^^^^^
+...
+379 |     pub fn submit_queue(&self, root: &str, language: &str, mode: &str) -> Value {
+    |            ^^^^^^^^^^^^
+
+warning: function `is_large_project` is never used
+    --> crates/cli/src/mcp_job.rs:1563:8
+     |
+1563 | pub fn is_large_project(root: &str, language: &str) -> bool {
+     |        ^^^^^^^^^^^^^^^^
+
+warning: enum `Freshness` is never used
+   --> crates/cli/src/mcp_server.rs:147:10
+    |
+147 | pub enum Freshness {
+    |          ^^^^^^^^^
+
+warning: function `insert_delta_symbol_values` is never used
+    --> crates/cli/src/mcp_server.rs:1471:4
+     |
+1471 | fn insert_delta_symbol_values(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: variants `VersionChanged`, `CacheMissing`, and `CacheCorrupted` are never constructed
+    --> crates/cli/src/mcp_server.rs:2306:5
+     |
+2299 | enum StaleReason {
+     |      ----------- variants in this enum
+...
+2306 |     VersionChanged,
+     |     ^^^^^^^^^^^^^^
+2307 |     CacheMissing,
+     |     ^^^^^^^^^^^^
+2308 |     CacheCorrupted(String),
+     |     ^^^^^^^^^^^^^^
+     |
+     = note: `StaleReason` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: method `to_json` is never used
+    --> crates/cli/src/mcp_server.rs:2312:8
+     |
+2311 | impl StaleReason {
+     | ---------------- method in this implementation
+2312 |     fn to_json(&self) -> Value {
+     |        ^^^^^^^
+
+warning: fields `language`, `graph_view`, and `created_at` are never read
+    --> crates/cli/src/mcp_server.rs:2680:5
+     |
+2672 | struct PersistentCacheEntry {
+     |        -------------------- fields in this struct
+...
+2680 |     language: String,
+     |     ^^^^^^^^
+...
+2690 |     graph_view: Option<serde::de::IgnoredAny>,
+     |     ^^^^^^^^^^
+...
+2703 |     created_at: String,
+     |     ^^^^^^^^^^
+
+warning: field `0` is never read
+    --> crates/cli/src/mcp_server.rs:2772:15
+     |
+2772 |     Corrupted(String),
+     |     --------- ^^^^^^
+     |     |
+     |     field in this variant
+     |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+     |
+2772 -     Corrupted(String),
+2772 +     Corrupted(()),
+     |
+
+warning: function `delete_persistent` is never used
+    --> crates/cli/src/mcp_server.rs:3045:4
+     |
+3045 | fn delete_persistent(root: &str, language: &str) -> bool {
+     |    ^^^^^^^^^^^^^^^^^
+
+warning: variants `SymbolSearch` and `ConversationContext` are never constructed
+    --> crates/cli/src/mcp_server.rs:3228:5
+     |
+3224 | enum ContextSource {
+     |      ------------- variants in this enum
+...
+3228 |     SymbolSearch,
+     |     ^^^^^^^^^^^^
+3229 |     AskResult,
+3230 |     ConversationContext,
+     |     ^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `ContextSource` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `last_resolved_project_root`, `last_page`, `last_page_size`, and `freshness` are never read
+    --> crates/cli/src/mcp_server.rs:3252:5
+     |
+3248 | struct ConversationContext {
+     |        ------------------- fields in this struct
+...
+3252 |     last_resolved_project_root: Option<String>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+3258 |     last_page: Option<u64>,
+     |     ^^^^^^^^^
+3259 |     last_page_size: Option<u64>,
+     |     ^^^^^^^^^^^^^^
+3260 |     best_pick: Option<Value>,
+3261 |     freshness: Option<String>,
+     |     ^^^^^^^^^
+     |
+     = note: `ConversationContext` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: method `find_symbols_multi_token_enabled` is never used
+    --> crates/cli/src/mcp_server.rs:7230:8
+     |
+7026 | impl GraphView {
+     | -------------- method in this implementation
+...
+7230 |     fn find_symbols_multi_token_enabled(
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: fields `heading`, `heading_level`, `start_line`, and `end_line` are never read
+    --> crates/cli/src/mcp_server.rs:8574:5
+     |
+8573 | struct DocSection {
+     |        ---------- fields in this struct
+8574 |     heading: String,
+     |     ^^^^^^^
+8575 |     heading_level: u8,
+     |     ^^^^^^^^^^^^^
+8576 |     start_line: usize,
+     |     ^^^^^^^^^^
+8577 |     end_line: usize,
+     |     ^^^^^^^^
+     |
+     = note: `DocSection` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `path` is never read
+    --> crates/cli/src/mcp_server.rs:8583:5
+     |
+8582 | struct DocRef {
+     |        ------ field in this struct
+8583 |     path: String,         // repo-relative doc path
+     |     ^^^^
+     |
+     = note: `DocRef` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: `gitnexus-rust-core-cli` (lib) generated 49 warnings (run `cargo fix --lib -p gitnexus-rust-core-cli` to apply 21 suggestions)
+   Compiling gitnexus-rust-core-cli v0.17.0-beta.2 (/Users/jiangxuanyang/Desktop/codelattice/crates/cli)
+warning: unused variable: `cache_dir_str`
+     --> crates/cli/tests/mcp_server.rs:23911:9
+      |
+23911 |     let cache_dir_str = cache_dir.to_str().unwrap();
+      |         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_cache_dir_str`
+      |
+      = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `reachability_map_dir` is never used
+     --> crates/cli/tests/mcp_server.rs:13687:4
+      |
+13687 | fn reachability_map_dir() -> std::path::PathBuf {
+      |    ^^^^^^^^^^^^^^^^^^^^
+      |
+      = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `create_ts_delta_fixture` is never used
+     --> crates/cli/tests/mcp_server.rs:24499:4
+      |
+24499 | fn create_ts_delta_fixture() -> tempfile::TempDir {
+      |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: calls to `std::mem::drop` with a reference instead of an owned value does nothing
+     --> crates/cli/tests/mcp_server.rs:18035:13
+      |
+18035 |             drop(stdin);
+      |             ^^^^^-----^
+      |                  |
+      |                  argument has type `&mut ChildStdin`
+      |
+      = note: `#[warn(dropping_references)]` on by default
+help: use `let _ = ...` to ignore the expression or result
+      |
+18035 -             drop(stdin);
+18035 +             let _ = stdin;
+      |
+
+warning: `gitnexus-rust-core-cli` (test "mcp_server") generated 4 warnings (run `cargo fix --test "mcp_server" -p gitnexus-rust-core-cli` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.15s
+     Running tests/mcp_server.rs (target/debug/deps/mcp_server-5b5b1e189bbe7b75)
+
+running 347 tests
+test ask_context_compact_output_under_16kb ... ok
+test ask_chinese_flow_still_routes_to_explain_flow ... ok
+test ask_approval_flow_does_not_route_to_explain_flow ... ok
+test ask_all_call_chains_recommendations_have_expected_cost ... ok
+test ask_context_remembers_root_language ... ok
+test ask_context_updates_from_workspace_best_pick ... ok
+test ask_context_reset_clears_state ... ok
+test ask_workspace_returns_best_pick ... ok
+test cli_help_hides_legacy_entries ... ok
+test ask_context_uses_last_job_for_continue ... ok
+test diagnose_ranking_prefers_relevant_over_diagnostics_heavy ... ok
+test deleted_source_returns_stale_not_fresh ... ok
+test background_refresh_singleflight ... ok
+test mcp_analyze_compact_excludes_graph ... ok
+test ignored_cache_dir_does_not_stale_project ... ok
+test ignored_target_node_modules_do_not_stale_project ... ok
+test mcp_analyze_include_graph_returns_graph ... ok
+test mcp_async_job_returns_immediately ... ok
+test mcp_analyze_rust_portable_smoke ... ok
+test mcp_analyze_shell_portable_smoke ... ok
+test ask_wait_true_returns_job_wait ... ok
+test mcp_automation_graph_compact_omits_step_edges ... ok
+test mcp_automation_graph_detects_high_risk_patterns ... ok
+test mcp_automation_graph_portable_smoke ... ok
+test mcp_bounded_queue_queues_when_at_limit ... ok
+test mcp_cache_hit_cross_tool ... ok
+test mcp_cache_clear_empties_cache ... ok
+test mcp_cache_clear_then_miss ... ok
+test mcp_cache_different_roots_are_separate ... ok
+test mcp_cache_hit_on_calls_from ... ok
+test mcp_cache_hit_on_project_overview ... ok
+test mcp_cache_hit_on_second_analyze ... ok
+test mcp_cache_layer_field_in_output ... ok
+test mcp_cache_prewarm_returns_hit_if_fresh ... ok
+test mcp_cache_miss_after_clear_then_re_analyze ... ok
+test mcp_cache_status_default_persistent_cache_enables_engine_cache ... ok
+test mcp_cache_prewarm_warms_cache ... ok
+test mcp_cache_status_empty ... ok
+test mcp_cache_mtime_invalidation ... ok
+test mcp_cache_status_after_analyze ... ok
+test mcp_cache_status_facade_persistent_cache_not_confused_with_engine_artifacts ... ok
+test mcp_calls_from_includes_snippet ... ok
+test mcp_calls_from_main ... ok
+test mcp_calls_to_helper ... ok
+test mcp_change_review_dead_code_compact_strips_duplicate_candidate_lists ... ok
+test mcp_change_review_impact_prefers_unique_production_candidate ... ok
+test mcp_change_review_impact_accepts_symbol_search_id ... ok
+test mcp_cache_status_shows_hit_count ... ok
+test mcp_change_review_native_compact_omits_root_diagnosis_and_snippets ... ok
+test mcp_change_review_modes_share_symbol_resolution ... ok
+test mcp_change_review_request_context_tracks_workspace_route ... ok
+test mcp_change_review_whatif_has_action_plan ... ok
+test mcp_change_review_whatif_delete_helper ... ok
+test mcp_change_review_native_risk_signals_are_not_contradictory ... ok
+test mcp_change_review_whatif_recommended_next_has_root ... ok
+test mcp_change_review_whatif_missing_symbol ... ok
+test mcp_change_review_workspace_root_auto_routes_impact_to_matching_project ... ok
+test mcp_changed_symbols_compact_mode_retains_identity ... ok
+test mcp_changed_symbols_finds_git_root_above_project_root ... ok
+test mcp_changed_symbols_detects_modified_function ... ok
+test mcp_changed_symbols_no_crash_on_new_file ... ok
+test mcp_changed_symbols_non_git_repo_graceful_error ... ok
+test mcp_compact_calls_from_retains_identity ... ok
+test mcp_compact_calls_to_retains_identity ... ok
+test mcp_compact_decision_card_has_top_evidence ... ok
+test mcp_compact_large_project_cache_miss_returns_analyzing ... ok
+test mcp_compact_output_is_ai_decision_card ... ok
+test mcp_compact_output_size_under_limit ... ok
+test mcp_changed_symbols_unknown_hunk_for_top_comment ... ok
+test mcp_compact_project_overview_counts_only ... ok
+test mcp_changed_symbols_staged_diff ... ok
+test mcp_compact_query_graph_edges_retain_confidence_reason ... ok
+test mcp_compact_query_graph_retains_identity ... ok
+test mcp_compact_semantics_does_not_claim_result_omitted_when_present ... ok
+test mcp_compact_root_diagnosis_no_full_source_only_entries ... ok
+test mcp_compact_unresolved_report_counts_only ... ok
+test mcp_compact_symbol_search_retains_identity ... ok
+test mcp_complexity_hotspots_reports_long_functions_not_tiny ... ok
+test mcp_compare_runs_bridge_files ... ok
+test mcp_control_plane_cache_status_bypasses_busy ... ok
+test mcp_control_plane_job_status_bypasses_busy ... ok
+test mcp_core_toolset_keeps_essential_low_level_tools_but_hides_diagnostics ... ok
+test mcp_control_plane_not_busy_during_job ... ok
+test mcp_default_ai_toolset_is_six_and_includes_cache ... ok
+test mcp_complexity_hotspots_returns_summary_and_coverage ... ok
+test mcp_default_toolset_is_ai_friendly ... ok
+test mcp_default_toolset_six_tools ... ok
+test mcp_control_plane_always_available_during_jobs ... ok
+test mcp_deleted_symbol_returns_tombstone_not_fresh ... ok
+test mcp_deleted_symbol_not_marked_fresh ... ok
+test mcp_delta_call_chains_contains_fresh_delta_edge ... ok
+test mcp_delta_call_chains_end_to_end ... ok
+test mcp_delta_call_overlay_callees_end_to_end ... ok
+test mcp_delta_call_overlay_visible_in_callers ... ok
+test mcp_delta_compact_evidence_card_has_required_fields ... ok
+test mcp_delta_call_overlay_callers_end_to_end ... ok
+test mcp_delta_evidence_source_in_symbol_search ... ok
+test mcp_delta_impact_compact_card_has_required_fields ... ok
+test mcp_delta_impact_not_unknown ... ok
+test mcp_delta_impact_accepts_search_result_symbol_id ... ok
+test mcp_delta_impact_uses_fresh_delta_edges ... ok
+test mcp_doc_scanner_excludes_hidden_dirs ... ok
+test mcp_delta_overlay_includes_counts ... ok
+test mcp_delta_tombstone_deleted_not_fresh ... ok
+test mcp_delta_tombstone_preserved_after_fixes ... ok
+test mcp_export_bridge_rejects_non_tmp_path ... ok
+test mcp_export_bridge_writes_to_tmp ... ok
+test mcp_facade_job_status_and_detail_do_not_require_root ... ok
+test mcp_facade_auto_job_on_cache_miss_large_project ... ok
+test mcp_facade_cache_prewarm_accepts_mode ... ok
+test mcp_facade_symbol_auto_detects_single_project_language ... ok
+test mcp_full_toolset_portable ... ok
+test mcp_facade_symbol_context_include_snippet_dedupes_selected_candidate ... ok
+test mcp_facade_workflow_defaults_to_compact ... ok
+test mcp_freshness_envelope_has_required_levels ... ok
+test mcp_hidden_tool_error_points_to_toolset_upgrade ... ok
+test mcp_graph_overview_rust ... ok
+test mcp_impact_preview_compact_retains_identity ... ok
+test mcp_impact_preview_helper ... ok
+test mcp_impact_preview_nonexistent_symbol ... ok
+test mcp_impact_preview_public_symbol_in_metrics ... ok
+test mcp_impact_preview_returns_confidence_summary ... ok
+test mcp_impact_preview_returns_impact_metrics ... ok
+test mcp_impact_preview_returns_review_focus ... ok
+test mcp_initialize_returns_capabilities ... ok
+test mcp_impact_preview_returns_risk_reasons ... ok
+test mcp_job_cancel_and_progress_smoke ... ok
+test mcp_job_status_and_detail_infer_request_context_from_job ... ok
+test mcp_include_snippet_false_still_retains_file_line ... ok
+test mcp_job_status_pollable_after_submit ... ok
+test mcp_json_rpc_id_matching ... ok
+test mcp_job_progress_advances_during_execution ... ok
+test mcp_modified_file_delta_prioritized ... ok
+test mcp_no_docs_graceful_empty ... ok
+test mcp_nonexistent_path_rejected ... ok
+test mcp_job_status_exposes_warm_trace ... ok
+test mcp_path_denied_live_repo ... ok
+test mcp_large_stale_file_added_uses_delta_overlay_not_auto_job ... ok
+test mcp_persistent_cache_default_dir_shows_in_status ... ok
+test mcp_persistent_cache_corruption_graceful ... ok
+test mcp_persistent_cache_clear_layer ... ok
+test mcp_persistent_cache_hit_on_new_process ... ok
+test mcp_persistent_cache_status_reads_only_entry_metadata ... ok
+test mcp_persistent_cache_manifest_change_stale ... ok
+test mcp_persistent_cache_status_omits_duplicate_graph_snapshot ... ok
+test mcp_persistent_cache_status_shows_layers ... ok
+test mcp_persistent_stale_baseline_cross_session ... ok
+test mcp_persistent_hit_rebuilds_shared_graph_from_analyze_json ... ok
+test mcp_persistent_cache_write_read_smoke ... ok
+test mcp_production_assist_basic ... ok
+test mcp_production_assist_auto_detects_changed_symbols ... ok
+test mcp_production_assist_changed_symbols_with_risk ... ok
+test mcp_production_assist_doc_checklist_item ... ok
+test mcp_production_assist_returns_overall_risk ... ok
+test mcp_production_assist_returns_review_checklist ... ok
+test mcp_production_assist_with_changed_symbols ... ok
+test mcp_project_auto_cache_reused_by_symbol_search ... ok
+test mcp_production_assist_unknown_hunks_in_checklist ... ok
+test mcp_project_auto_enters_workspace_for_multi_project_root ... ok
+test mcp_project_auto_job_response_has_request_context ... ok
+test mcp_project_compact_omits_root_diagnosis_source_only_entries ... ok
+test mcp_project_diagnose_compact_bounds_result_arrays ... ok
+test mcp_project_diagnose_compact_returns_top_areas ... ok
+test mcp_project_explicit_job_has_request_context ... ok
+test mcp_project_diagnose_returns_ranked_likely_areas ... ok
+test mcp_project_facade_insights_preserves_ai_navigation_sections ... ok
+test mcp_project_full_keeps_root_diagnosis_source_only_entries ... ok
+test mcp_project_insights_architecture_risk_dimensions_present ... ok
+test mcp_project_insights_basic_rust ... ok
+test mcp_project_insights_docs_signals_stable ... ok
+test mcp_project_insights_entry_candidates_are_classified ... ok
+test mcp_project_insights_full_mode ... ok
+test mcp_project_insights_hotspot_symbols_have_risk_score ... ok
+test mcp_project_insights_limit_parameter_works ... ok
+test mcp_project_insights_low_confidence_zones_stable ... ok
+test mcp_project_insights_read_first_has_reasons ... ok
+test mcp_project_insights_returns_ai_navigation_sections ... ok
+test mcp_project_job_persists_only_analyze_json_for_next_session ... ok
+test mcp_project_job_summary_exposes_facade_digest ... ok
+test mcp_project_overview_rust ... ok
+test mcp_project_quick_compact_digest_omits_verbose_risk_calibration ... ok
+test mcp_project_quick_decision_card_has_request_context ... ok
+test mcp_project_quick_large_cache_hit_uses_cached_digest ... ok
+test mcp_project_quick_medium_detail_includes_dependency_digest ... ok
+test mcp_project_quick_no_new_job_after_succeeded ... ok
+test mcp_project_quick_returns_compact_ai_digest ... ok
+test mcp_project_quick_risks_include_calibrated_priority_bands ... ok
+test mcp_project_snapshot_mode_returns_webui_snapshot_v1 ... ok
+test mcp_project_standard_compact_is_bounded_decision_card ... ok
+test mcp_project_workspace_auto_entry_prioritizes_main_projects ... ok
+test mcp_quality_rust_portable_smoke ... ok
+test mcp_query_graph_by_node_kind ... ok
+test mcp_queued_job_actually_executes ... ok
+test mcp_queued_job_executes_after_first_completes ... ok
+test mcp_queued_job_starts_after_active_slot_frees ... ok
+test mcp_rename_preview_includes_snippet ... ok
+test mcp_rename_preview_read_only ... ok
+test mcp_repo_registry_status ... ok
+test mcp_review_plan_after_edit_basic ... ok
+test mcp_review_plan_before_edit_with_symbol ... ok
+test mcp_review_plan_before_edit_without_symbol ... ok
+test mcp_review_plan_invalid_mode ... ok
+test mcp_review_plan_onboarding_basic ... ok
+test mcp_review_plan_onboarding_docs_signal ... ok
+test mcp_review_plan_onboarding_has_entry_points ... ok
+test mcp_review_plan_release_check ... ok
+test mcp_root_cause_assistant_runtime_evidence_raises_confidence ... ok
+test mcp_root_cause_assistant_static_mode_returns_evidence_plan ... ok
+test mcp_rust_non_utf8_reports_partial_analysis_not_complete_absence ... ok
+test mcp_scheduler_cache_prewarm_returns_schedule_metadata ... ok
+test mcp_scheduler_cache_status_reports_schedule_after_analyze ... ok
+test mcp_scheduler_fingerprint_invalidates_memory_cache_for_non_source_change ... ok
+test mcp_scheduler_fingerprint_invalidates_persistent_cache_for_non_source_change ... ok
+test mcp_scheduler_incremental_plan_reports_config_dirty_file_on_cache_miss ... ok
+test mcp_shell_project_job_trace_is_project_once ... ok
+test mcp_singleflight_dedup ... ok
+test mcp_singleflight_running_dedup_preserved ... ok
+test mcp_small_project_sync_still_works ... ok
+test mcp_impact_preview_returns_docs_likely_need_update ... ok
+test mcp_stale_cache_returns_stale_baseline ... ok
+test mcp_summary_rust_portable_smoke ... ok
+test mcp_symbol_all_modes_respect_selected_project_boundary ... ok
+test mcp_symbol_call_chains_finds_helper ... ok
+test mcp_symbol_call_chains_large_project_defers_to_job ... ok
+test mcp_symbol_call_chains_mid_sized_project_runs_synchronously ... ok
+test mcp_symbol_call_chains_missing_symbol_explains_missing_evidence ... ok
+test mcp_symbol_call_chains_missing_symbol_returns_empty ... ok
+test mcp_symbol_call_chains_returns_read_order_and_files ... ok
+test mcp_symbol_callees_supports_pagination ... ok
+test mcp_symbol_callers_accepts_qualified_rust_path ... ok
+test mcp_symbol_callers_supports_pagination ... ok
+test mcp_symbol_compact_summary_exposes_top_matches ... ok
+test mcp_symbol_context_compact_include_snippet_opt_in ... ok
+test mcp_production_assist_returns_docs_fields ... ok
+test mcp_symbol_context_compact_omits_snippets_by_default ... ok
+test mcp_symbol_context_compact_omits_repeated_root_diagnosis ... ok
+test mcp_symbol_context_custom_snippet_context ... ok
+test mcp_symbol_context_finds_helper ... ok
+test mcp_symbol_context_includes_source_snippet ... ok
+test mcp_symbol_context_prefers_unique_production_candidate ... ok
+test mcp_symbol_context_snippet_candidates_all_have_snippets ... ok
+test mcp_symbol_context_snippet_disabled ... ok
+test mcp_symbol_context_snippet_with_cache_hit ... ok
+test mcp_symbol_request_context_resolves_auto_language ... ok
+test mcp_symbol_search_accepts_qualified_rust_path ... ok
+test mcp_symbol_search_and_cli_share_query_and_kind_contract ... ok
+test mcp_symbol_search_finds_helper ... ok
+test mcp_symbol_search_finds_main ... ok
+test mcp_symbol_search_finds_symbols_after_job_warm ... ok
+test mcp_symbol_search_no_match_returns_fuzzy_suggestions ... ok
+test mcp_symbol_search_no_repeat_job_after_succeeded ... ok
+test mcp_symbol_search_shell_finds_function ... ok
+test mcp_symbol_workspace_root_auto_routes_to_matching_project ... ok
+test mcp_symbol_workspace_root_large_project_routes_by_lightweight_source_scan ... ok
+test mcp_symbol_workspace_root_same_name_tie_asks_for_explicit_project ... ok
+test mcp_tools_list_includes_shell_language ... ok
+test mcp_tools_list_permission_annotations_classify_cache_and_tmp_writes ... ok
+test mcp_tools_list_permission_annotations_describe_read_only_facades ... ok
+test mcp_tools_list_returns_fifty_tools ... ok
+test mcp_toolset_count_unchanged_after_delta_pack ... ok
+test mcp_toolset_unchanged ... ok
+test mcp_toolset_unchanged_after_auto_job ... ok
+test mcp_toolset_unchanged_after_whatif ... ok
+test mcp_unknown_tool_returns_error ... ok
+test mcp_unresolved_report_rust ... ok
+test mcp_warm_from_result_avoids_subprocess_reanalysis ... ok
+test mcp_workflow_ask_api_routes_finds_nested_src_api_handlers ... ok
+test mcp_workflow_ask_auth_token_prefers_security_terms_over_api_noise ... ok
+test mcp_workflow_ask_before_edit ... ok
+test mcp_workflow_ask_before_edit_has_whatif_orchestration ... ok
+test mcp_workflow_ask_before_edit_routes_to_whatif ... ok
+test mcp_workflow_ask_before_edit_whatif_recommended_has_root ... ok
+test mcp_workflow_ask_before_edit_workspace_root_auto_routes ... ok
+test mcp_workflow_ask_dependencies_answers_directly ... ok
+test mcp_workflow_ask_explain_flow_extracts_helper ... ok
+test mcp_workflow_ask_explain_flow_has_read_order_and_files ... ok
+test mcp_workflow_ask_inspect_large_project_auto_job ... ok
+test mcp_workflow_ask_inspect_project ... ok
+test mcp_workflow_ask_inspect_project_digest_separate_from_triage ... ok
+test mcp_project_overview_returns_docs_summary ... ok
+test mcp_workflow_ask_inspect_project_executes_quick ... ok
+test mcp_workflow_ask_job_followup_invalid_job ... ok
+test mcp_workflow_ask_job_followup_next_calls_has_more ... ok
+test mcp_workflow_ask_job_followup_reads_job ... ok
+test mcp_workflow_ask_large_auto_language_resolves_before_job ... ok
+test mcp_workflow_ask_large_before_edit_auto_job ... ok
+test mcp_workflow_ask_large_inspect_auto_job ... ok
+test mcp_workflow_ask_large_locate_issue_lightweight_areas ... ok
+test mcp_workflow_ask_large_project_before_edit_defers_whatif ... ok
+test mcp_workflow_ask_large_project_inspect_defers_full_graph ... ok
+test mcp_workflow_ask_locate_issue_has_triage_plan ... ok
+test mcp_workflow_ask_locate_issue_returns_diagnosis ... ok
+test mcp_workflow_ask_v2_does_not_extract_chinese_tail_as_symbol ... ok
+test mcp_workflow_ask_v2_explain_flow_orchestrates_call_chains ... ok
+test mcp_workflow_ask_v2_locate_issue_embeds_static_triage_plan ... ok
+test mcp_workflow_ask_v2_locate_issue_returns_triage_plan ... ok
+test mcp_workflow_ask_workspace_root_inspect_uses_workspace_digest_not_python_root ... ok
+test mcp_workflow_ask_workspace_root_large_project_routes_before_python_fallback ... ok
+test mcp_workflow_ask_workspace_root_react_components_route_to_frontend ... ok
+test mcp_workflow_before_edit_execute_runs_next_actions ... ok
+test mcp_workflow_before_edit_missing_symbol_guides_symbol_search ... ok
+test mcp_workflow_before_edit_returns_callable_next_actions ... ok
+test mcp_workflow_before_edit_workspace_root_auto_routes_and_executes ... ok
+test mcp_workflow_compact_investigation_plan_uses_refs_for_top_level_evidence ... ok
+test mcp_workflow_compact_omits_repeated_root_diagnosis ... ok
+test mcp_workflow_compact_root_diagnosis_bounds_detected_projects ... ok
+test mcp_workflow_cross_project_impact_missing_target_guides_workspace_graph ... ok
+test mcp_symbol_context_returns_related_docs ... ok
+test mcp_workflow_diagnose_issue_execute_returns_investigation_report ... ok
+test mcp_workflow_diagnose_issue_executes_diagnosis ... ok
+test mcp_workflow_diagnose_issue_routes_to_project_diagnose ... ok
+test mcp_workflow_execute_large_cache_miss_returns_deferred_job_evidence ... ok
+test mcp_workflow_execute_returns_bounded_evidence_details ... ok
+test mcp_workflow_execute_produces_orchestration_steps ... ok
+test mcp_workflow_execute_with_missing_inputs_does_not_run_actions ... ok
+test mcp_workflow_explore_routes_progressive_project_map ... ok
+test mcp_workflow_explore_workspace_uses_concrete_project_root ... ok
+test mcp_workflow_presets_after_edit ... ok
+test mcp_workflow_presets_compact ... ok
+test mcp_workflow_presets_delete_code ... ok
+test mcp_workflow_presets_invalid_scenario ... ok
+test mcp_workflow_presets_docs_tests_sync ... ok
+test mcp_workflow_presets_legacy_cleanup ... ok
+test mcp_workflow_presets_preset_only ... ok
+test mcp_workflow_presets_onboarding ... ok
+test mcp_workflow_presets_public_api_change ... ok
+test mcp_workflow_presets_release_check ... ok
+test mcp_workflow_root_cause_routes_to_root_cause_assistant ... ok
+test mcp_workspace_impact_no_match_suggests_project_route_for_nested_path ... ok
+test mcp_workspace_candidates_use_members_exclude_and_root_package ... ok
+test mcp_workspace_inspect_compact_trims_unsupported_but_keeps_count ... ok
+test mcp_workspace_inspect_returns_v1_inspection_envelope ... ok
+test mcp_workspace_overview_has_request_context ... ok
+test persistent_stale_baseline_served_without_sync_full_analysis ... ok
+test stale_file_added_uses_delta_and_background_refresh ... ok
+test mcp_workspace_job_analyzes_manifest_projects_with_project_once_digest ... ok
+test mcp_workspace_job_response_is_compact_and_details_are_paged ... ok
+test symbol_search_camel_case_normalization ... ok
+test stale_first_compact_payload_under_budget ... ok
+test symbol_search_multi_word_hyphen_finds_target ... ok
+test symbol_search_multi_word_space_finds_target ... ok
+test symbol_search_exact_graph_id_still_works ... ok
+test symbol_search_multi_word_underscore_finds_target ... ok
+test workflow_execute_compact_completed_actions_slim ... ok
+test workflow_execute_compact_include_details_preserves_evidence_details ... ok
+test workflow_execute_compact_payload_under_16kb ... ok
+test mcp_smoke_rust_only ... FAILED
+
+failures:
+
+---- mcp_smoke_rust_only stdout ----
+
+thread 'mcp_smoke_rust_only' (45980517) panicked at crates/cli/tests/mcp_server.rs:2785:5:
+smoke should succeed, got: Object {"id": Number(40), "jsonrpc": String("2.0"), "result": Object {"content": Array [Object {"text": String("{\"error\":\"smoke_failed\",\"message\":\"Smoke script exited with code Some(1)\"}"), "type": String("text")}], "isError": Bool(true)}}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    mcp_smoke_rust_only
+
+test result: FAILED. 346 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 46.05s
+
+error: test failed, to rerun pass `-p gitnexus-rust-core-cli --test mcp_server`

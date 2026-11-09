@@ -511,7 +511,8 @@ fn node_kind(label: &str, raw_kind: &str) -> String {
 
 fn edge_kind(etype: &str) -> &'static str {
     match etype {
-        "CALLS" | "calls" | "uses" => "calls",
+        // 仓颉 Uses 含类型引用；只有显式调用边可显示为 calls。
+        "CALLS" | "calls" => "calls",
         "DEFINES" | "defines" => "defines",
         "IMPORTS" | "imports" => "imports",
         "ownsSource" | "containsPackage" | "OWNS_SOURCE" | "CONTAINS_PACKAGE" => "owns",

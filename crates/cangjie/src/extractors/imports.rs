@@ -91,6 +91,27 @@ pub struct ResolvedImport {
 /// Package prefixes that are external (stdlib / core) and not locally resolvable.
 const EXTERNAL_PACKAGE_PREFIXES: &[&str] = &["core", "std"];
 
+/// 从源码首个 `package` 声明提取包名（如 `package demo.mathpkg`）。
+///
+/// 只做声明级读取，不解析注解/注释；找不到时返回 None，调用方必须把
+/// 包上下文未知视为不可判定，而不是猜测。
+pub fn extract_package_name(source: &str) -> Option<String> {
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("package ") {
+            let name = rest
+                .split(|c: char| c == ';' || c == '{' || c.is_whitespace())
+                .next()
+                .unwrap_or("")
+                .trim();
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// Cangjie identifier pattern.
 fn is_valid_identifier(s: &str) -> bool {
     if s.is_empty() {

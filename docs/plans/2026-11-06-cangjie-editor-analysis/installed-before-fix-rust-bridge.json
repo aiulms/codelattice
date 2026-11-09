@@ -1,0 +1,466 @@
+{
+  "schemaVersion": "0.3.0",
+  "generatedAt": "2026-11-06T03:43:51Z",
+  "language": "rust",
+  "root": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/rust/portable-smoke",
+  "repository": {
+    "id": "repo:/Users/jiangxuanyang/Desktop/codelattice/fixtures/rust/portable-smoke",
+    "path": "/Users/jiangxuanyang/Desktop/codelattice/fixtures/rust/portable-smoke"
+  },
+  "packages": [
+    {
+      "id": "package:Cargo.toml",
+      "name": "portable-smoke",
+      "manifestPath": "Cargo.toml"
+    },
+    {
+      "id": "target:portable-smoke::portable_smoke::bin",
+      "name": "portable_smoke",
+      "manifestPath": ""
+    },
+    {
+      "id": "target:portable-smoke::portable_smoke::lib",
+      "name": "portable_smoke",
+      "manifestPath": ""
+    }
+  ],
+  "sourceFiles": [
+    {
+      "id": "file:src/lib.rs",
+      "path": "src/lib.rs",
+      "packageId": "package:Cargo.toml"
+    },
+    {
+      "id": "file:src/main.rs",
+      "path": "src/main.rs",
+      "packageId": "package:Cargo.toml"
+    }
+  ],
+  "symbols": [
+    {
+      "id": "diag:unsupported-macro-expansion::src/main.rs::0",
+      "name": "unsupported-macro-expansion",
+      "kind": "Diagnostic",
+      "properties": {
+        "message": "宏调用不展开: println"
+      }
+    },
+    {
+      "id": "symbol:portable-smoke::crate::Calculator",
+      "name": "Calculator",
+      "kind": "struct",
+      "properties": {
+        "symbolKind": "struct",
+        "implDetails": null,
+        "isUnsafe": false,
+        "modulePath": "crate",
+        "sourcePath": "src/lib.rs",
+        "visibility": "public",
+        "packageName": "portable-smoke",
+        "isAsync": false,
+        "isPub": true,
+        "lineEnd": 7,
+        "lineStart": 5,
+        "isConstFn": false,
+        "targetName": "portable_smoke",
+        "genericParams": null
+      }
+    },
+    {
+      "id": "symbol:portable-smoke::crate::_impl_Calculator",
+      "name": "_impl_Calculator",
+      "kind": "impl-block",
+      "properties": {
+        "lineStart": 9,
+        "isUnsafe": false,
+        "modulePath": "crate",
+        "visibility": "private",
+        "genericParams": null,
+        "isPub": false,
+        "sourcePath": "src/lib.rs",
+        "symbolKind": "impl-block",
+        "targetName": "portable_smoke",
+        "isConstFn": false,
+        "implDetails": {
+          "implTarget": "Calculator",
+          "traitName": null
+        },
+        "packageName": "portable-smoke",
+        "lineEnd": 21,
+        "isAsync": false
+      }
+    },
+    {
+      "id": "symbol:portable-smoke::crate::add",
+      "name": "add",
+      "kind": "method",
+      "properties": {
+        "isAsync": false,
+        "targetName": "portable_smoke",
+        "isConstFn": false,
+        "packageName": "portable-smoke",
+        "visibility": "public",
+        "lineEnd": 16,
+        "lineStart": 14,
+        "isPub": true,
+        "genericParams": null,
+        "isUnsafe": false,
+        "symbolKind": "method",
+        "implDetails": {
+          "implTarget": "Calculator",
+          "traitName": null
+        },
+        "modulePath": "crate",
+        "sourcePath": "src/lib.rs"
+      }
+    },
+    {
+      "id": "symbol:portable-smoke::crate::add::_L29",
+      "name": "add",
+      "kind": "function",
+      "properties": {
+        "implDetails": null,
+        "packageName": "portable-smoke",
+        "isConstFn": false,
+        "isUnsafe": false,
+        "sourcePath": "src/lib.rs",
+        "modulePath": "crate",
+        "symbolKind": "function",
+        "lineStart": 29,
+        "visibility": "public",
+        "lineEnd": 31,
+        "genericParams": null,
+        "targetName": "portable_smoke",
+        "isPub": true,
+        "isAsync": false
+      }
+    },
+    {
+      "id": "symbol:portable-smoke::crate::create_calculator",
+      "name": "create_calculator",
+      "kind": "function",
+      "properties": {
+        "isAsync": false,
+        "lineEnd": 26,
+        "symbolKind": "function",
+        "implDetails": null,
+        "isUnsafe": false,
+        "packageName": "portable-smoke",
+        "isConstFn": false,
+        "sourcePath": "src/lib.rs",
+        "lineStart": 24,
+        "isPub": true,
+        "modulePath": "crate",
+        "genericParams": null,
+        "targetName": "portable_smoke",
+        "visibility": "public"
+      }
+    },
+    {
+      "id": "symbol:portable-smoke::crate::get",
+      "name": "get",
+      "kind": "method",
+      "properties": {
+        "isConstFn": false,
+        "isUnsafe": false,
+        "implDetails": {
+          "implTarget": "Calculator",
+          "traitName": null
+        },
+        "modulePath": "crate",
+        "targetName": "portable_smoke",
+        "isPub": true,
+        "lineStart": 18,
+        "sourcePath": "src/lib.rs",
+        "isAsync": false,
+        "packageName": "portable-smoke",
+        "symbolKind": "method",
+        "visibility": "public",
+        "lineEnd": 20,
+        "genericParams": null
+      }
+    },
+    {
+      "id": "symbol:portable-smoke::crate::main",
+      "name": "main",
+      "kind": "function",
+      "properties": {
+        "lineStart": 7,
+        "sourcePath": "src/main.rs",
+        "visibility": "private",
+        "lineEnd": 18,
+        "isUnsafe": false,
+        "isConstFn": false,
+        "isAsync": false,
+        "genericParams": null,
+        "modulePath": "crate",
+        "packageName": "portable-smoke",
+        "targetName": "portable_smoke",
+        "symbolKind": "function",
+        "isPub": false,
+        "implDetails": null
+      }
+    },
+    {
+      "id": "symbol:portable-smoke::crate::multiply",
+      "name": "multiply",
+      "kind": "function",
+      "properties": {
+        "isPub": true,
+        "genericParams": null,
+        "isAsync": false,
+        "lineEnd": 36,
+        "modulePath": "crate",
+        "packageName": "portable-smoke",
+        "sourcePath": "src/lib.rs",
+        "targetName": "portable_smoke",
+        "isConstFn": false,
+        "symbolKind": "function",
+        "visibility": "public",
+        "isUnsafe": false,
+        "lineStart": 34,
+        "implDetails": null
+      }
+    },
+    {
+      "id": "symbol:portable-smoke::crate::new",
+      "name": "new",
+      "kind": "associated-function",
+      "properties": {
+        "packageName": "portable-smoke",
+        "isPub": true,
+        "lineEnd": 12,
+        "sourcePath": "src/lib.rs",
+        "targetName": "portable_smoke",
+        "implDetails": {
+          "implTarget": "Calculator",
+          "traitName": null
+        },
+        "genericParams": null,
+        "isAsync": false,
+        "modulePath": "crate",
+        "symbolKind": "associated-function",
+        "visibility": "public",
+        "lineStart": 10,
+        "isUnsafe": false,
+        "isConstFn": false
+      }
+    }
+  ],
+  "edges": {
+    "calls": [
+      {
+        "sourceId": "symbol:portable-smoke::crate::create_calculator",
+        "targetId": "symbol:portable-smoke::crate::new",
+        "kind": "CALLS",
+        "confidence": 0.75,
+        "reason": "call-associated-fn-resolved",
+        "properties": {
+          "callKind": "associated-function",
+          "calleePath": "Calculator::new",
+          "callerName": "create_calculator"
+        }
+      },
+      {
+        "sourceId": "symbol:portable-smoke::crate::main",
+        "targetId": "symbol:portable-smoke::crate::add",
+        "kind": "CALLS",
+        "confidence": 0.6499999761581421,
+        "reason": "call-method-name-resolved",
+        "properties": {
+          "callKind": "method-call",
+          "calleePath": "calc.add",
+          "callerName": "main"
+        }
+      },
+      {
+        "sourceId": "symbol:portable-smoke::crate::main",
+        "targetId": "symbol:portable-smoke::crate::get",
+        "kind": "CALLS",
+        "confidence": 0.6499999761581421,
+        "reason": "call-method-name-resolved",
+        "properties": {
+          "callerName": "main",
+          "calleePath": "calc.get",
+          "callKind": "method-call"
+        }
+      },
+      {
+        "sourceId": "symbol:portable-smoke::crate::main",
+        "targetId": "symbol:portable-smoke::crate::multiply",
+        "kind": "CALLS",
+        "confidence": 0.8999999761581421,
+        "reason": "call-same-module-resolved",
+        "properties": {
+          "callerName": "main",
+          "calleePath": "multiply",
+          "callKind": "free-function"
+        }
+      },
+      {
+        "sourceId": "symbol:portable-smoke::crate::main",
+        "targetId": "symbol:portable-smoke::crate::new",
+        "kind": "CALLS",
+        "confidence": 0.75,
+        "reason": "call-associated-fn-resolved",
+        "properties": {
+          "calleePath": "Calculator::new",
+          "callKind": "associated-function",
+          "callerName": "main"
+        }
+      }
+    ],
+    "defines": [
+      {
+        "sourceId": "file:src/lib.rs",
+        "targetId": "symbol:portable-smoke::crate::Calculator",
+        "kind": "DEFINES"
+      },
+      {
+        "sourceId": "file:src/lib.rs",
+        "targetId": "symbol:portable-smoke::crate::_impl_Calculator",
+        "kind": "DEFINES"
+      },
+      {
+        "sourceId": "file:src/lib.rs",
+        "targetId": "symbol:portable-smoke::crate::add",
+        "kind": "DEFINES"
+      },
+      {
+        "sourceId": "file:src/lib.rs",
+        "targetId": "symbol:portable-smoke::crate::add::_L29",
+        "kind": "DEFINES"
+      },
+      {
+        "sourceId": "file:src/lib.rs",
+        "targetId": "symbol:portable-smoke::crate::create_calculator",
+        "kind": "DEFINES"
+      },
+      {
+        "sourceId": "file:src/lib.rs",
+        "targetId": "symbol:portable-smoke::crate::get",
+        "kind": "DEFINES"
+      },
+      {
+        "sourceId": "file:src/lib.rs",
+        "targetId": "symbol:portable-smoke::crate::multiply",
+        "kind": "DEFINES"
+      },
+      {
+        "sourceId": "file:src/lib.rs",
+        "targetId": "symbol:portable-smoke::crate::new",
+        "kind": "DEFINES"
+      },
+      {
+        "sourceId": "file:src/main.rs",
+        "targetId": "symbol:portable-smoke::crate::main",
+        "kind": "DEFINES"
+      }
+    ],
+    "accesses": [
+      {
+        "sourceId": "symbol:portable-smoke::crate::create_calculator",
+        "targetId": "symbol:portable-smoke::crate::Calculator",
+        "kind": "ACCESSES",
+        "confidence": 0.85,
+        "reason": "function-return-type-access",
+        "properties": {
+          "rawText": "Calculator",
+          "typeName": "Calculator"
+        }
+      },
+      {
+        "sourceId": "symbol:portable-smoke::crate::new",
+        "targetId": "symbol:portable-smoke::crate::Calculator",
+        "kind": "ACCESSES",
+        "confidence": 0.85,
+        "reason": "function-return-type-access",
+        "properties": {
+          "typeName": "Calculator",
+          "rawText": "Calculator"
+        }
+      }
+    ],
+    "designations": [
+      {
+        "sourceId": "symbol:portable-smoke::crate::_impl_Calculator",
+        "targetId": "symbol:portable-smoke::crate::Calculator",
+        "kind": "DESIGNATION",
+        "confidence": 0.95,
+        "reason": "impl-block-target-designation",
+        "properties": {
+          "implTarget": "Calculator"
+        }
+      }
+    ],
+    "contains": [
+      {
+        "sourceId": "repo:/Users/jiangxuanyang/Desktop/codelattice/fixtures/rust/portable-smoke",
+        "targetId": "package:Cargo.toml",
+        "kind": "CONTAINS_PACKAGE"
+      },
+      {
+        "sourceId": "package:Cargo.toml",
+        "targetId": "target:portable-smoke::portable_smoke::bin",
+        "kind": "HAS_TARGET"
+      },
+      {
+        "sourceId": "package:Cargo.toml",
+        "targetId": "target:portable-smoke::portable_smoke::lib",
+        "kind": "HAS_TARGET"
+      }
+    ],
+    "owns": [
+      {
+        "sourceId": "target:portable-smoke::portable_smoke::lib",
+        "targetId": "file:src/lib.rs",
+        "kind": "OWNS_SOURCE"
+      },
+      {
+        "sourceId": "target:portable-smoke::portable_smoke::lib",
+        "targetId": "file:src/main.rs",
+        "kind": "OWNS_SOURCE"
+      }
+    ],
+    "other": [
+      {
+        "sourceId": "symbol:portable-smoke::crate::add",
+        "targetId": "symbol:portable-smoke::crate::_impl_Calculator",
+        "kind": "HAS_PARENT"
+      },
+      {
+        "sourceId": "symbol:portable-smoke::crate::get",
+        "targetId": "symbol:portable-smoke::crate::_impl_Calculator",
+        "kind": "HAS_PARENT"
+      },
+      {
+        "sourceId": "symbol:portable-smoke::crate::new",
+        "targetId": "symbol:portable-smoke::crate::_impl_Calculator",
+        "kind": "HAS_PARENT"
+      }
+    ]
+  },
+  "diagnostics": [
+    {
+      "id": "diag:unsupported-macro-expansion::src/main.rs::0",
+      "label": "diagnostic",
+      "properties": {
+        "code": "unsupported-macro-expansion",
+        "message": "宏调用不展开: println",
+        "path": "src/main.rs",
+        "severity": "info",
+        "suggestedAction": null,
+        "symbolId": null
+      }
+    }
+  ],
+  "stats": {
+    "nodeCount": 16,
+    "edgeCount": 25,
+    "symbolCount": 10,
+    "sourceFileCount": 2,
+    "packageCount": 3,
+    "diagnosticCount": 1,
+    "callEdgeCount": 5
+  }
+}

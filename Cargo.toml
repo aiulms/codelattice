@@ -10,6 +10,7 @@ members = [
     "crates/arkts",
     "crates/c",
     "crates/cpp",
+    "crates/objc",
     "crates/javascript",
     "crates/python",
     "crates/shell",

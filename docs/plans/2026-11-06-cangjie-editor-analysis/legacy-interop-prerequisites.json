@@ -1,0 +1,10 @@
+{
+  "toolCli": {
+    "path": "/Users/jiangxuanyang/Desktop/GitNexus-RC-Tool/gitnexus/dist/cli/index.js",
+    "exists": true
+  },
+  "defaultNode": {
+    "path": "/opt/homebrew/bin/node",
+    "exists": true
+  }
+}

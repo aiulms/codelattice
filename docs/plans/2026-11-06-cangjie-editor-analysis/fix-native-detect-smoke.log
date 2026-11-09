@@ -1,0 +1,478 @@
+--- CodeLattice detect-changes smoke ---
+Repo: /Users/jiangxuanyang/Desktop/codelattice
+Temp: /tmp/codelattice-detect-changes-smoke-t4VHkt
+1. Build debug codelattice binary
+warning: unused imports: `AtomicBool` and `Ordering`
+ --> crates/analysis-engine/src/job.rs:8:25
+  |
+8 | use std::sync::atomic::{AtomicBool, Ordering};
+  |                         ^^^^^^^^^^  ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `Duration` and `Instant`
+  --> crates/analysis-engine/src/job.rs:10:17
+   |
+10 | use std::time::{Duration, Instant};
+   |                 ^^^^^^^^  ^^^^^^^
+
+warning: unused import: `ProgressEvent`
+  --> crates/analysis-engine/src/job.rs:12:23
+   |
+12 | use crate::executor::{ProgressEvent, SerializableResult};
+   |                       ^^^^^^^^^^^^^
+
+warning: unused variable: `unit_id`
+   --> crates/analysis-engine/src/cache.rs:218:9
+    |
+218 |         unit_id: &str,
+    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_unit_id`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `t_start`
+   --> crates/analysis-engine/src/executor.rs:238:29
+    |
+238 |                         let t_start = Instant::now();
+    |                             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_t_start`
+
+warning: field `results` is never read
+  --> crates/analysis-engine/src/job.rs:88:5
+   |
+86 | pub struct JobRuntime {
+   |            ---------- field in this struct
+87 |     jobs: Arc<Mutex<HashMap<String, AnalysisJob>>>,
+88 |     results: Arc<Mutex<HashMap<String, SerializableResult>>>,
+   |     ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::cpp_bridge::convert_cpp_graph`
+  --> crates/cli/src/bridge_format.rs:18:9
+   |
+18 | pub use crate::cpp_bridge::convert_cpp_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::python_bridge::convert_python_graph`
+  --> crates/cli/src/bridge_format.rs:19:9
+   |
+19 | pub use crate::python_bridge::convert_python_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::shell_bridge::convert_shell_graph`
+  --> crates/cli/src/bridge_format.rs:21:9
+   |
+21 | pub use crate::shell_bridge::convert_shell_graph;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused variable: `label`
+  --> crates/cli/src/c_bridge.rs:97:13
+   |
+97 |         let label = node
+   |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `e`
+   --> crates/cli/src/engine_bridge.rs:347:17
+    |
+347 |             Err(e) => Ok(SymbolOutput {
+    |                 ^ help: if this is intentional, prefix it with an underscore: `_e`
+
+warning: unused variable: `baseline_symbols`
+    --> crates/cli/src/mcp_server.rs:4389:29
+     |
+4389 |                         let baseline_symbols: Vec<gitnexus_project_model::model::Symbol> = {
+     |                             ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_baseline_symbols`
+
+warning: unused variable: `language`
+    --> crates/cli/src/mcp_server.rs:6451:5
+     |
+6451 |     language: &str,
+     |     ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_language`
+
+warning: unused variable: `is_tsx`
+    --> crates/cli/src/mcp_server.rs:6467:17
+     |
+6467 |             let is_tsx = rel_path.ends_with(".tsx");
+     |                 ^^^^^^ help: if this is intentional, prefix it with an underscore: `_is_tsx`
+
+warning: unused variable: `is_js`
+    --> crates/cli/src/mcp_server.rs:6469:17
+     |
+6469 |             let is_js = rel_path.ends_with(".js") || is_jsx;
+     |                 ^^^^^ help: if this is intentional, prefix it with an underscore: `_is_js`
+
+warning: unused variable: `label`
+    --> crates/cli/src/mcp_server.rs:7081:21
+     |
+7081 |                 let label = node["label"].as_str().unwrap_or("");
+     |                     ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+
+warning: unused variable: `command_count`
+    --> crates/cli/src/mcp_server.rs:8633:25
+     |
+8633 |                         command_count,
+     |                         ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_command_count`
+
+warning: unused variable: `start_pos`
+    --> crates/cli/src/mcp_server.rs:9022:17
+     |
+9022 |             let start_pos = pos;
+     |                 ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_start_pos`
+
+warning: unused variable: `label`
+    --> crates/cli/src/mcp_server.rs:9103:25
+     |
+9103 |                     let label = &line[label_start..i + bracket_end];
+     |                         ^^^^^ help: if this is intentional, prefix it with an underscore: `_label`
+
+warning: variable `nodes_with_callers` is assigned to, but never used
+    --> crates/cli/src/mcp_server.rs:9142:9
+     |
+9142 |     let mut nodes_with_callers: u64 = 0;
+     |         ^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: consider using `_nodes_with_callers` instead
+
+warning: value assigned to `nodes_with_callers` is never read
+    --> crates/cli/src/mcp_server.rs:9173:17
+     |
+9173 |                 nodes_with_callers += 1;
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `score`
+     --> crates/cli/src/mcp_server.rs:12447:20
+      |
+12447 |         .map(|(sm, score, reasons)| {
+      |                    ^^^^^ help: if this is intentional, prefix it with an underscore: `_score`
+
+warning: unused variable: `include_package_metadata`
+     --> crates/cli/src/mcp_server.rs:20236:5
+      |
+20236 |     include_package_metadata: bool,
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_include_package_metadata`
+
+warning: unused variable: `reasons`
+     --> crates/cli/src/mcp_server.rs:20784:32
+      |
+20784 | fn build_external_verification(reasons: &[String], language: &str) -> Vec<String> {
+      |                                ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_reasons`
+
+warning: unused variable: `kind`
+     --> crates/cli/src/mcp_server.rs:21243:5
+      |
+21243 |     kind: &str,
+      |     ^^^^ help: if this is intentional, prefix it with an underscore: `_kind`
+
+warning: variable `framework` is assigned to, but never used
+     --> crates/cli/src/mcp_server.rs:21873:9
+      |
+21873 |     let mut framework = String::new();
+      |         ^^^^^^^^^^^^^
+      |
+      = note: consider using `_framework` instead
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21898:17
+      |
+21898 |                 framework = "python-cli".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21893:17
+      |
+21893 |                 framework = "python-web".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21919:17
+      |
+21919 |                 framework = "express/nextjs".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21937:17
+      |
+21937 |                 framework = "react".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21910:17
+      |
+21910 |                 framework = "nextjs".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: value assigned to `framework` is never read
+     --> crates/cli/src/mcp_server.rs:21945:17
+      |
+21945 |                 framework = "generic".to_string();
+      |                 ^^^^^^^^^
+      |
+      = help: maybe it is overwritten before being read?
+
+warning: unused variable: `a`
+     --> crates/cli/src/mcp_server.rs:24626:9
+      |
+24626 |     let a = json!({"language": lang, "compact": true});
+      |         ^ help: if this is intentional, prefix it with an underscore: `_a`
+
+warning: variable does not need to be mutable
+  --> crates/cli/src/webui_snapshot.rs:82:9
+   |
+82 |     let mut limitation_notes = vec![
+   |         ----^^^^^^^^^^^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `module_graph`
+  --> crates/cli/src/webui_snapshot.rs:61:9
+   |
+61 |     let module_graph = build_module_graph(&graph_section, &language);
+   |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_module_graph`
+
+warning: unused variable: `boundary_excluded`
+   --> crates/cli/src/lib.rs:917:17
+    |
+917 |             let boundary_excluded =
+    |                 ^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_boundary_excluded`
+
+warning: function `analyze_scope_contract` is never used
+   --> crates/cli/src/lib.rs:423:4
+    |
+423 | fn analyze_scope_contract(root: &str) -> Value {
+    |    ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `is_public_visibility` is never used
+  --> crates/cli/src/graph_projection.rs:80:15
+   |
+80 | pub(crate) fn is_public_visibility(raw: &str) -> bool {
+   |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `count_public` is never used
+   --> crates/cli/src/graph_projection.rs:596:15
+    |
+596 | pub(crate) fn count_public(symbols: &[Value]) -> u64 {
+    |               ^^^^^^^^^^^^
+
+warning: fields `mode` and `elapsed_ms` are never read
+   --> crates/cli/src/mcp_job.rs:125:9
+    |
+121 | pub struct RunningJobInfo {
+    |            -------------- fields in this struct
+...
+125 |     pub mode: String,
+    |         ^^^^
+126 |     pub elapsed_ms: u64,
+    |         ^^^^^^^^^^
+    |
+    = note: `RunningJobInfo` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `results` is never read
+   --> crates/cli/src/mcp_job.rs:132:5
+    |
+130 | pub struct McpJobRegistry {
+    |            -------------- field in this struct
+131 |     jobs: Mutex<HashMap<String, McpJobHandle>>,
+132 |     results: Mutex<HashMap<String, SerializableResult>>,
+    |     ^^^^^^^
+
+warning: methods `queue_position` and `submit_queue` are never used
+   --> crates/cli/src/mcp_job.rs:200:12
+    |
+164 | impl McpJobRegistry {
+    | ------------------- methods in this implementation
+...
+200 |     pub fn queue_position(&self, job_id: &str) -> Option<usize> {
+    |            ^^^^^^^^^^^^^^
+...
+379 |     pub fn submit_queue(&self, root: &str, language: &str, mode: &str) -> Value {
+    |            ^^^^^^^^^^^^
+
+warning: function `is_large_project` is never used
+    --> crates/cli/src/mcp_job.rs:1563:8
+     |
+1563 | pub fn is_large_project(root: &str, language: &str) -> bool {
+     |        ^^^^^^^^^^^^^^^^
+
+warning: enum `Freshness` is never used
+   --> crates/cli/src/mcp_server.rs:147:10
+    |
+147 | pub enum Freshness {
+    |          ^^^^^^^^^
+
+warning: function `insert_delta_symbol_values` is never used
+    --> crates/cli/src/mcp_server.rs:1471:4
+     |
+1471 | fn insert_delta_symbol_values(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: variants `VersionChanged`, `CacheMissing`, and `CacheCorrupted` are never constructed
+    --> crates/cli/src/mcp_server.rs:2306:5
+     |
+2299 | enum StaleReason {
+     |      ----------- variants in this enum
+...
+2306 |     VersionChanged,
+     |     ^^^^^^^^^^^^^^
+2307 |     CacheMissing,
+     |     ^^^^^^^^^^^^
+2308 |     CacheCorrupted(String),
+     |     ^^^^^^^^^^^^^^
+     |
+     = note: `StaleReason` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: method `to_json` is never used
+    --> crates/cli/src/mcp_server.rs:2312:8
+     |
+2311 | impl StaleReason {
+     | ---------------- method in this implementation
+2312 |     fn to_json(&self) -> Value {
+     |        ^^^^^^^
+
+warning: fields `language`, `graph_view`, and `created_at` are never read
+    --> crates/cli/src/mcp_server.rs:2680:5
+     |
+2672 | struct PersistentCacheEntry {
+     |        -------------------- fields in this struct
+...
+2680 |     language: String,
+     |     ^^^^^^^^
+...
+2690 |     graph_view: Option<serde::de::IgnoredAny>,
+     |     ^^^^^^^^^^
+...
+2703 |     created_at: String,
+     |     ^^^^^^^^^^
+
+warning: field `0` is never read
+    --> crates/cli/src/mcp_server.rs:2772:15
+     |
+2772 |     Corrupted(String),
+     |     --------- ^^^^^^
+     |     |
+     |     field in this variant
+     |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+     |
+2772 -     Corrupted(String),
+2772 +     Corrupted(()),
+     |
+
+warning: function `delete_persistent` is never used
+    --> crates/cli/src/mcp_server.rs:3045:4
+     |
+3045 | fn delete_persistent(root: &str, language: &str) -> bool {
+     |    ^^^^^^^^^^^^^^^^^
+
+warning: variants `SymbolSearch` and `ConversationContext` are never constructed
+    --> crates/cli/src/mcp_server.rs:3228:5
+     |
+3224 | enum ContextSource {
+     |      ------------- variants in this enum
+...
+3228 |     SymbolSearch,
+     |     ^^^^^^^^^^^^
+3229 |     AskResult,
+3230 |     ConversationContext,
+     |     ^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `ContextSource` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `last_resolved_project_root`, `last_page`, `last_page_size`, and `freshness` are never read
+    --> crates/cli/src/mcp_server.rs:3252:5
+     |
+3248 | struct ConversationContext {
+     |        ------------------- fields in this struct
+...
+3252 |     last_resolved_project_root: Option<String>,
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+3258 |     last_page: Option<u64>,
+     |     ^^^^^^^^^
+3259 |     last_page_size: Option<u64>,
+     |     ^^^^^^^^^^^^^^
+3260 |     best_pick: Option<Value>,
+3261 |     freshness: Option<String>,
+     |     ^^^^^^^^^
+     |
+     = note: `ConversationContext` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: method `find_symbols_multi_token_enabled` is never used
+    --> crates/cli/src/mcp_server.rs:7230:8
+     |
+7026 | impl GraphView {
+     | -------------- method in this implementation
+...
+7230 |     fn find_symbols_multi_token_enabled(
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: fields `heading`, `heading_level`, `start_line`, and `end_line` are never read
+    --> crates/cli/src/mcp_server.rs:8574:5
+     |
+8573 | struct DocSection {
+     |        ---------- fields in this struct
+8574 |     heading: String,
+     |     ^^^^^^^
+8575 |     heading_level: u8,
+     |     ^^^^^^^^^^^^^
+8576 |     start_line: usize,
+     |     ^^^^^^^^^^
+8577 |     end_line: usize,
+     |     ^^^^^^^^
+     |
+     = note: `DocSection` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `path` is never read
+    --> crates/cli/src/mcp_server.rs:8583:5
+     |
+8582 | struct DocRef {
+     |        ------ field in this struct
+8583 |     path: String,         // repo-relative doc path
+     |     ^^^^
+     |
+     = note: `DocRef` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+PASS: JSON parse
+PASS: schema version
+PASS: diff mode maps all to head
+PASS: changed file count > 0
+PASS: changed symbols include helper
+PASS: untracked file count > 0
+PASS: static-only generatedFrom
+PASS: underlying tools recorded
+PASS: workspace fields present
+PASS: workspaceContext has required fields
+PASS: generatedFrom has workspaceGraphEnabled
+PASS: underlying tools include workspace
+2. Non-git repo graceful failure
+PASS: non-git repo returns changed_symbols error
+3. Workspace config change has graph impact
+PASS: workspace config owner resolves to graph node
+PASS: workspace config change affects projects
+4. Workspace impact precision filters fixture-only adjacency noise
+PASS: daily precision suppresses fixture-only projects
+PASS: include-fixtures exposes suppressed fixture projects
+
+PASS: 17
+FAIL: 0
+ALL PASS

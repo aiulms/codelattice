@@ -1,0 +1,39 @@
+{
+  "backupDirectory": "/Users/jiangxuanyang/Desktop/codelattice/docs/plans/2026-11-06-cangjie-editor-analysis/installed-metadata-backup-20261106T042242Z",
+  "previousManifest": {
+    "name": "CodeLattice-Tool",
+    "layoutVersion": 1,
+    "sourceRepo": "/Users/jiangxuanyang/Desktop/codelattice",
+    "sourceRemote": "https://gitcode.com/aiulms/codelattice.git",
+    "sourceCommit": "72f36399",
+    "installedAt": "2026-10-24T02:37:23Z",
+    "binary": "bin/codelattice",
+    "legacyAliasBinary": "bin/codelattice-cli",
+    "compatBinary": "bin/gitnexus-rust-core-cli",
+    "binarySha256": "d8e1c26823e3e60298ba95373446acfa878bba240cf83584d026f377260d8d91",
+    "wrapper": "codelattice-mcp.sh",
+    "paths": {
+      "binary": "bin/codelattice",
+      "legacyAliasBinary": "bin/codelattice-cli",
+      "compatBinary": "bin/gitnexus-rust-core-cli",
+      "wrapper": "codelattice-mcp.sh",
+      "manifest": "manifest.json"
+    },
+    "profile": {
+      "serverVersion": "0.17.0-beta.2",
+      "cangjieSupport": true,
+      "arktsSupport": true,
+      "typescriptSupport": true,
+      "javascriptSupport": true,
+      "cSupport": true,
+      "cppSupport": true,
+      "pythonSupport": true,
+      "shellSupport": true,
+      "objcSupport": true,
+      "toolCount": 50
+    }
+  },
+  "releaseBinary": "/Users/jiangxuanyang/Desktop/codelattice/target/release/codelattice",
+  "releaseSha256": "11136d2b7af4537707ac724688d7357187526c4306da94d042492516fd0b64ab",
+  "releaseCompatSha256": "7e0d57da7088215440a705ac67122fe83433544bbfb6ce9d7a4ce2b6f53b5efc"
+}

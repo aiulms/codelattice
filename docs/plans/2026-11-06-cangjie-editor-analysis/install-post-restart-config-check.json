@@ -1,0 +1,11 @@
+{
+  "configSha256After": "2f27f67588023c53819b2f2e304aa843d8301dc30d9833cd9888de65a620d598",
+  "matchesPreflightHash": false,
+  "codelattice": {
+    "command": "/Users/jiangxuanyang/Desktop/CodeLattice-Tool/codelattice-mcp.sh",
+    "args": null,
+    "enabled": true,
+    "envKeys": []
+  },
+  "note": "Config hash changed across application/UI/restart activity; origin not attributed. No attempt to overwrite or revert user configuration."
+}

@@ -1,0 +1,81 @@
+warning: gitnexus-cangjie@0.17.0-beta.2: vendor/tree-sitter-cangjie/src/scanner.c:21:29: warning: unused parameter 'lexer' [-Wunused-parameter]
+warning: gitnexus-cangjie@0.17.0-beta.2:    21 | static void logger(TSLexer* lexer, const char* msg) {
+warning: gitnexus-cangjie@0.17.0-beta.2:       |                             ^
+warning: gitnexus-cangjie@0.17.0-beta.2: vendor/tree-sitter-cangjie/src/scanner.c:21:13: warning: unused function 'logger' [-Wunused-function]
+warning: gitnexus-cangjie@0.17.0-beta.2:    21 | static void logger(TSLexer* lexer, const char* msg) {
+warning: gitnexus-cangjie@0.17.0-beta.2:       |             ^~~~~~
+warning: gitnexus-cangjie@0.17.0-beta.2: 2 warnings generated.
+warning: associated items `build` and `find_files_with_symbol_in_package` are never used
+   --> crates/cangjie/src/extractors/references.rs:224:8
+    |
+223 | impl CrossFileSymbolIndex {
+    | ------------------------- associated items in this implementation
+224 |     fn build(
+    |        ^^^^^
+...
+326 |     fn find_files_with_symbol_in_package(
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `gitnexus-cangjie` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running tests/editor_syntax.rs (target/debug/deps/editor_syntax-81b6f1866513a1d8)
+
+running 8 tests
+test malformed_source_is_still_rejected ... ok
+test contextual_sealed_identifier ... FAILED
+test byte_characters_are_single_literals_in_every_expression_context ... FAILED
+test byte_character_in_array ... FAILED
+test contextual_open_callee ... FAILED
+test byte_character_in_call ... FAILED
+test qualified_enum_match ... FAILED
+test byte_character_return_control ... ok
+
+failures:
+
+---- contextual_sealed_identifier stdout ----
+
+thread 'contextual_sealed_identifier' (45900758) panicked at crates/cangjie/tests/editor_syntax.rs:9:5:
+valid Cangjie must parse without material recovery: (translationUnit (packageDeclaration packageName: (identifier)) (functionDefinition (funcName) (parameterList) (returnType (String)) (block (ERROR (identifier)) (stringLiteral) (jumpExpression) (ERROR))))
+
+---- byte_characters_are_single_literals_in_every_expression_context stdout ----
+
+thread 'byte_characters_are_single_literals_in_every_expression_context' (45900756) panicked at crates/cangjie/tests/editor_syntax.rs:60:9:
+assertion `left == right` failed: (translationUnit (packageDeclaration packageName: (identifier)) (functionDefinition (funcName) (parameterList) (returnType (UInt8)) (block (jumpExpression (atomicVariable (varBindingPattern))) (stringLiteral))))
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- byte_character_in_array stdout ----
+
+thread 'byte_character_in_array' (45900753) panicked at crates/cangjie/tests/editor_syntax.rs:9:5:
+valid Cangjie must parse without material recovery: (translationUnit (packageDeclaration packageName: (identifier)) (functionDefinition (funcName) (parameterList) (returnType (arrayType (typeArguments (UInt8)))) (block (jumpExpression (arrayLiteral (ERROR (varBindingPattern)) (stringLiteral))))))
+
+---- contextual_open_callee stdout ----
+
+thread 'contextual_open_callee' (45900757) panicked at crates/cangjie/tests/editor_syntax.rs:9:5:
+valid Cangjie must parse without material recovery: (translationUnit (packageDeclaration packageName: (identifier)) (foreignDeclaration (foreignBody (functionDefinition (funcName) (parameterList (parameter paraName: (identifier) type: (Int32))) (returnType (Int32))))) (functionDefinition (funcName) (parameterList) (returnType (Int32)) (block (jumpExpression (unsafeExpression (block (ERROR) (parenthesizedExpression (integerLiteral))))))))
+
+---- byte_character_in_call stdout ----
+
+thread 'byte_character_in_call' (45900754) panicked at crates/cangjie/tests/editor_syntax.rs:9:5:
+valid Cangjie must parse without material recovery: (translationUnit (packageDeclaration packageName: (identifier)) (functionDefinition (funcName) (parameterList (parameter paraName: (identifier) type: (UInt8))) (returnType (UInt8)) (block (jumpExpression (atomicVariable (varBindingPattern))))) (functionDefinition (funcName) (parameterList) (returnType (UInt8)) (block (jumpExpression (postfixExpression (atomicVariable (varBindingPattern)) (callSuffix (ERROR (varBindingPattern)) (stringLiteral)))))))
+
+---- qualified_enum_match stdout ----
+
+thread 'qualified_enum_match' (45900760) panicked at crates/cangjie/tests/editor_syntax.rs:9:5:
+valid Cangjie must parse without material recovery: (translationUnit (packageDeclaration packageName: (identifier)) (enumDefinition (enumName) (enumBody enumConstant: (identifier) enumConstant: (identifier))) (functionDefinition (funcName) (parameterList (parameter paraName: (identifier) type: (userType (identifier)))) (returnType (String)) (block (ERROR (atomicVariable (varBindingPattern)) (ERROR (scoped_identifier scope: (identifier) name: (identifier)) (constantPattern (stringLiteral)) (identifier) (scoped_identifier scope: (identifier) name: (identifier))) (constantPattern (stringLiteral))))))
+
+
+failures:
+    byte_character_in_array
+    byte_character_in_call
+    byte_characters_are_single_literals_in_every_expression_context
+    contextual_open_callee
+    contextual_sealed_identifier
+    qualified_enum_match
+
+test result: FAILED. 2 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p gitnexus-cangjie --test editor_syntax`

@@ -1,0 +1,16 @@
+{
+  "grammar_literal.js": "fc80568dd68066fbdc297cf22369b70c3e8527d993558348457d5df7f23e24da",
+  "grammar.js": "8d957f8bd470ff104dcadca03de48e6d0ebf1e521964eec53223f042fb5306bc",
+  "LICENSE": "3ff90416cfa7c39fa712549d388be9f6a6c9f08b56a5df3b8a19727978eae0a5",
+  "README.codelattice.md": "b3d27356e3b79dd85f2011eb90beeeea447f4f893c445ee2bd28de2f3974ead0",
+  "package.json": "2ddb22b712a6dee89a4bcac550cc252ad0d3ed01931bc9e96806d65e80cfa158",
+  "README.OpenSource": "ab51b6c96f37e47bcd1ca0be3c3c48caadd09244c58135a02af4bb2f760a0ba2",
+  "grammar_common.js": "85ebdcac641c3772e680116fc62bd9f6fca874f6c551ae7f1ff7501d77384cec",
+  "src/scanner.c": "3c95a48b6ad0c3f9964329e1e5c8cc78a742a1b7f86883c6a68b8f999122ef08",
+  "src/node-types.json": "999ea134f759a66892088aaa859b19fa9d237af7f7670ea0c13847702c16c500",
+  "src/grammar.json": "b58080b108d72cc27720e22f67b44858a20e94aa8a41eecd92b8755c0a1ffca1",
+  "src/parser.c": "4af57d2f9b9b325faccec91d935ec682da03811fbd6fd9da030c5464ca84cce4",
+  "src/tree_sitter/parser.h": "a3eb18ef034b3f4255b965a26caa276f9cfe13a79573b402f1a12dc5018052aa",
+  "src/tree_sitter/array.h": "4ff743903dc46f5db6aa54f31c6b4d160a8a9779e5b2ab1ee59ae7ebcd850ea1",
+  "src/tree_sitter/alloc.h": "253b44a7b4313a7afd0c505c2fc6e7ce4b8e78955ebf4be3ea000532ec060673"
+}

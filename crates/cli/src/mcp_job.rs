@@ -841,6 +841,13 @@ fn spawn_project_job_worker(
             };
         let duration_ms = start.elapsed().as_millis() as u64;
 
+        // adapter 的粗扫可能包含 manifest/src-dir 之外的文件；结果统计必须
+        // 跟随 project-once 的实际范围，trace 不可用时才保留发现阶段的数量。
+        let source_file_count = project_run.analysis_trace
+            .as_ref()
+            .and_then(|trace| trace["sourceFileCount"].as_u64())
+            .unwrap_or(nf as u64);
+
         if MCP_JOBS.is_cancelled(&job_id) {
             return;
         };
@@ -858,7 +865,7 @@ fn spawn_project_job_worker(
                 "edgeCount": project_run.edge_count,
                 "symbolCount": project_run.symbol_count,
                 "callEdgeCount": project_run.call_edge_count,
-                "sourceFileCount": nf,
+                "sourceFileCount": source_file_count,
                 "analysisTrace": project_run.analysis_trace,
             }),
             error: None,
@@ -904,7 +911,7 @@ fn spawn_project_job_worker(
             "stage_times": result.stage_times,
             "static_analysis_only": true,
             "target_code_executed": false,
-            "file_count": nf,
+            "file_count": source_file_count,
         });
 
         let key = CacheKey {
@@ -930,7 +937,7 @@ fn spawn_project_job_worker(
 
         // P1: 生成 compact AI digest，提高 job_detail 信息密度
         let ai_digest = serde_json::json!({
-            "sourceFileCount": nf,
+            "sourceFileCount": source_file_count,
             "symbolCount": result.artifacts[0].data.get("symbolCount").and_then(|v| v.as_u64()).unwrap_or(0),
             "failedUnits": result.failed,
             "callEdgeCount": result.artifacts[0].data.get("callEdgeCount").and_then(|v| v.as_u64()).unwrap_or(0),

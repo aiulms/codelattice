@@ -1,0 +1,32 @@
+[
+  {
+    "path": "src/parser.c",
+    "sha256": "4af57d2f9b9b325faccec91d935ec682da03811fbd6fd9da030c5464ca84cce4",
+    "regenerationMatches": true
+  },
+  {
+    "path": "src/grammar.json",
+    "sha256": "b58080b108d72cc27720e22f67b44858a20e94aa8a41eecd92b8755c0a1ffca1",
+    "regenerationMatches": true
+  },
+  {
+    "path": "src/node-types.json",
+    "sha256": "999ea134f759a66892088aaa859b19fa9d237af7f7670ea0c13847702c16c500",
+    "regenerationMatches": true
+  },
+  {
+    "path": "src/tree_sitter/parser.h",
+    "sha256": "a3eb18ef034b3f4255b965a26caa276f9cfe13a79573b402f1a12dc5018052aa",
+    "regenerationMatches": true
+  },
+  {
+    "path": "src/tree_sitter/alloc.h",
+    "sha256": "253b44a7b4313a7afd0c505c2fc6e7ce4b8e78955ebf4be3ea000532ec060673",
+    "regenerationMatches": true
+  },
+  {
+    "path": "src/tree_sitter/array.h",
+    "sha256": "4ff743903dc46f5db6aa54f31c6b4d160a8a9779e5b2ab1ee59ae7ebcd850ea1",
+    "regenerationMatches": true
+  }
+]

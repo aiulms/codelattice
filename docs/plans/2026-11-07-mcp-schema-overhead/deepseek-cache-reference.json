@@ -1,0 +1,9 @@
+{
+  "url": "https://api-docs.deepseek.com/guides/kv_cache",
+  "title": "Context Caching | DeepSeek API Docs",
+  "fetchVerified": true,
+  "fragments": [
+    "two fields in the usage section to reflect the cache hit status of the request: prompt_cache_hit_tokens : The number of tokens in the input of this request that resulted in a cache hit. prompt_cache_miss_tokens : The number of tokens in the input of this request that did not result in a cache hit. Hard Disk Cache and Output Randomness ​ The hard disk ",
+    "The number of tokens in the input of this request that resulted in a cache hit. prompt_cache_miss_tokens : The number of tokens in the input of this request that did not result in a cache hit. Hard Disk Cache and Output Randomness ​ The hard disk cache only matches the prefix part of the user's input. The output is still generated through computation a"
+  ]
+}

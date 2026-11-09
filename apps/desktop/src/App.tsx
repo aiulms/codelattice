@@ -16,6 +16,7 @@ import type {
   InspectionRow,
   NavigationAction,
   SnapshotData,
+  SnapshotNode,
   StreamHandle,
   ConversationContext,
   WorkspaceInspection,
@@ -84,7 +85,14 @@ export function WorkbenchApp(props: { transport: DesktopTransport }) {
   const [convContext, setConvContext] = useState<ConversationContext>(
     { sessionId: "", pinnedScope: null, snapshotId: "", stale: false }
   );
-  const [chatOpen, setChatOpen] = useState(true);
+  // 对话是常驻列（默认展开），能收成 44px 竖条；不是覆盖式抽屉
+  const [chatCollapsed, setChatCollapsed] = useState(false);
+  // 右栏两个身份分开摆（概览 / 检查器），不再让同一块地突然换人
+  const [railTab, setRailTab] = useState<"overview" | "inspect">("overview");
+  const [viewMode, setViewMode] = useState<"structure" | "galaxy">("structure");
+  const [booting, setBooting] = useState(true);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
   const [modelPoolOpen, setModelPoolOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [streaming, setStreaming] = useState(false);
@@ -103,6 +111,11 @@ export function WorkbenchApp(props: { transport: DesktopTransport }) {
   const [snapshotMeta, setSnapshotMeta] = useState<{ language: string; rootLabel: string } | null>(null);
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(false);
+  // 两种布局：分栏（各占一块）与沉浸（图铺满，面板浮在上面）
+  const [layoutMode, setLayoutMode] = useState<"docked" | "focus">("docked");
+  const [focusPanels, setFocusPanels] = useState({ tree: false, rail: false, chat: false });
+  // 沉浸态下顶栏和工具条自动让位；鼠标贴到屏幕上沿才滑出来
+  const [chromePeek, setChromePeek] = useState(true);
   const [workingSet, setWorkingSet] = useState<WorkingSetItem[]>([]);
   const workingSetRef = useRef<WorkingSetItem[]>([]);
   // 挑选态（多语言卡 3）：体检发现 ≥2 个可分析候选时挂起，等用户选一行
@@ -198,8 +211,8 @@ export function WorkbenchApp(props: { transport: DesktopTransport }) {
 
   useEffect(() => {
     if (!snapshot) return;
-    const mods = snapshot.moduleGraph?.modules.length ?? 0;
-    setGraphLevel(mods >= 2 ? "module" : "symbol");
+    // 默认进符号图：模块图只有几个点，打开就是一张空图，用户第一眼看不到东西
+    setGraphLevel("symbol");
   }, [snapshot]);
 
   // 订阅 stores → React state
@@ -215,7 +228,8 @@ export function WorkbenchApp(props: { transport: DesktopTransport }) {
     (async () => {
       try {
         const snaps = await props.transport.listSnapshots();
-        if (cancelled || snaps.length === 0) return;
+        if (cancelled) return;
+        if (snaps.length === 0) return;
         const data = await props.transport.loadSnapshot(snaps[0].id);
         if (cancelled || !data) return;
         const index = buildIndex(data, snaps[0].id);
@@ -237,6 +251,9 @@ export function WorkbenchApp(props: { transport: DesktopTransport }) {
         }
       } catch (e) {
         if (!cancelled) setSnapshotError(String((e as Error)?.message ?? e));
+      } finally {
+        // 无论有没有快照都要退出启动态，否则空状态永远不出现
+        if (!cancelled) setBooting(false);
       }
     })();
     return () => {
@@ -708,46 +725,192 @@ export function WorkbenchApp(props: { transport: DesktopTransport }) {
   );
   const selectedTreeNodeId = selection.type === "node" ? selection.nodeId : null;
 
+  // 从"没选中"变成"选中"时才自动切到检查页；用户自己点回概览不抢
+  const prevSelType = useRef<string>("none");
+  useEffect(() => {
+    if (selection.type !== "none" && prevSelType.current === "none") setRailTab("inspect");
+    prevSelType.current = selection.type;
+  }, [selection]);
+
+  useEffect(() => {
+    if (layoutMode !== "focus") {
+      setChromePeek(true);
+      return;
+    }
+    setChromePeek(true);
+    // 进来先给两秒看清楚有顶栏，之后自己让开
+    const hide = window.setTimeout(() => setChromePeek(false), 2600);
+    function onMove(e: MouseEvent) {
+      if (e.clientY <= 12) {
+        window.clearTimeout(hide);
+        setChromePeek(true);
+      } else if (e.clientY > 84) {
+        setChromePeek(false);
+      }
+    }
+    window.addEventListener("mousemove", onMove);
+    return () => {
+      window.clearTimeout(hide);
+      window.removeEventListener("mousemove", onMove);
+    };
+  }, [layoutMode]);
+
+  // 键盘：⌘K 搜索 / ⌘J 对话开合 / Esc 关面板
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      const meta = e.metaKey || e.ctrlKey;
+      if (meta && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (snapshot) setPaletteOpen((v) => !v);
+      } else if (meta && e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setLayoutMode((v) => (v === "focus" ? "docked" : "focus"));
+      } else if (meta && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        if (layoutMode === "focus") setFocusPanels((p) => ({ ...p, chat: !p.chat }));
+        else setChatCollapsed((v) => !v);
+      } else if (e.key === "Escape") {
+        setPaletteOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [snapshot, layoutMode]);
+
   return (
-    <div className="workbench">
+    <div
+      className={`workbench${layoutMode === "focus" && !chromePeek ? " chrome-hidden" : ""}`}
+      data-mode={layoutMode}
+      // 星图是深色舞台，浅色顶栏压上去就是一条灰带；让它跟着画布换配色
+      data-surface={theme === "dark" || viewMode === "galaxy" ? "dark" : "light"}
+    >
       <header className="wb-header">
-        <span className="wb-title">CodeLattice Workbench</span>
+        <div className="wb-brand">
+          <i className="wb-mark" aria-hidden="true" />
+          <span className="wb-title">CodeLattice</span>
+        </div>
+        <span className="wb-divider" aria-hidden="true" />
         <span className="wb-snapshot" data-testid="snapshot-label">
-          {snapshotMeta
-            ? `${snapshotMeta.rootLabel} · ${snapshotMeta.language}`
-            : snapshot
-              ? snapshot.generatedAt.slice(0, 10)
-              : "未加载快照"}
+          {snapshotMeta ? snapshotMeta.rootLabel : snapshot ? "已加载快照" : "未打开项目"}
+          {snapshotMeta && " · "}
+          {snapshotMeta && <span className="wb-snapshot-meta">{snapshotMeta.language}</span>}
         </span>
-        <button type="button" onClick={selectAndAnalyze} data-testid="analyze-btn"
-          disabled={analyzeState === "Running" || analyzeState === "starting" || analyzeState === "selecting"}>
-          {analyzeState === "idle" ? "分析项目" : analyzeState}
+
+        <button
+          type="button"
+          className="wb-search"
+          onClick={() => setPaletteOpen(true)}
+          aria-label="搜索符号、文件"
+          disabled={!snapshot}
+        >
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
+            <circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5L14 14" strokeLinecap="round" />
+          </svg>
+          <span>搜索符号、文件、调用</span>
+          <kbd>⌘K</kbd>
         </button>
-        {(analyzeState === "Running" || analyzeState === "starting") && (
-          <button type="button" onClick={cancelAnalyze} data-testid="analyze-cancel-btn">取消分析</button>
-        )}
-        <label className="wb-model-picker">
-          <span>模型</span>
-          <select
-            id="chat-model-select"
-            data-testid="chat-model-select"
-            aria-label="当前模型"
-            value={providerId}
-            disabled={!modelAvailable}
-            onChange={(event) => setProviderId(event.target.value)}
+
+        <div className="wb-actions">
+          <label className="wb-model-picker">
+            <select
+              id="chat-model-select"
+              data-testid="chat-model-select"
+              aria-label="当前模型"
+              value={providerId}
+              disabled={!modelAvailable}
+              onChange={(event) => setProviderId(event.target.value)}
+            >
+              <option value="">
+                {defaultModelId ? `默认 · ${defaultModelId}` : "未配置模型"}
+              </option>
+              {modelOptions.map((m) => (
+                <option key={m.id} value={m.id}>{m.id}{m.model ? ` · ${m.model}` : ""}</option>
+              ))}
+            </select>
+          </label>
+
+          {!(analyzeState === "Running" || analyzeState === "starting") && (
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={selectAndAnalyze}
+              data-testid="analyze-btn"
+              disabled={analyzeState === "selecting"}
+            >
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
+                <path d="M3 12.5V7M8 12.5V3.5M13 12.5v-3" strokeLinecap="round" />
+              </svg>
+              {analyzeState === "idle" || analyzeState === "Cancelled" ? "分析项目" : "选择中…"}
+            </button>
+          )}
+          {(analyzeState === "Running" || analyzeState === "starting") && (
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={cancelAnalyze}
+              data-testid="analyze-cancel-btn"
+            >
+              取消分析
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={`icon-btn${modelPoolOpen ? " active" : ""}`}
+            onClick={() => setModelPoolOpen(!modelPoolOpen)}
+            data-testid="settings-toggle"
+            title="设置"
+            aria-label="设置"
           >
-            <option value="">
-              {defaultModelId ? `默认（${defaultModelId}）` : "未配置"}
-            </option>
-            {modelOptions.map((m) => (
-              <option key={m.id} value={m.id}>{m.id}{m.model ? ` · ${m.model}` : ""}</option>
-            ))}
-          </select>
-        </label>
-        <button type="button" onClick={() => setModelPoolOpen(!modelPoolOpen)} data-testid="settings-toggle">设置</button>
-        <button type="button" onClick={() => setChatOpen(!chatOpen)} data-testid="chat-toggle">
-          {chatOpen ? "收起 Chat" : "展开 Chat"}
-        </button>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+              <circle cx="8" cy="8" r="2.2" />
+              <path d="M8 1.6v1.6M8 12.8v1.6M14.4 8h-1.6M3.2 8H1.6M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1M12.5 12.5l-1.1-1.1M4.6 4.6L3.5 3.5" strokeLinecap="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            title={theme === "dark" ? "切到亮色" : "切到暗色"}
+            aria-label="切换主题"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+              <path d="M8 1.5a6.5 6.5 0 100 13 3 3 0 010-6 3 3 0 000-7z" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className={`icon-btn${layoutMode === "focus" ? " active" : ""}`}
+            onClick={() => setLayoutMode((v) => (v === "focus" ? "docked" : "focus"))}
+            data-testid="layout-toggle"
+            title={layoutMode === "focus" ? "退出沉浸（⌘⇧F）" : "沉浸模式：图铺满（⌘⇧F）"}
+            aria-label={layoutMode === "focus" ? "退出沉浸模式" : "进入沉浸模式"}
+            aria-pressed={layoutMode === "focus"}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+              {layoutMode === "focus" ? (
+                <path d="M6 2H3.5A1.5 1.5 0 002 3.5V6M10 2h2.5A1.5 1.5 0 0114 3.5V6M6 14H3.5A1.5 1.5 0 012 12.5V10M10 14h2.5a1.5 1.5 0 001.5-1.5V10" strokeLinecap="round" />
+              ) : (
+                <path d="M2 6V3.5A1.5 1.5 0 013.5 2H6M10 2h2.5A1.5 1.5 0 0114 3.5V6M14 10v2.5a1.5 1.5 0 01-1.5 1.5H10M6 14H3.5A1.5 1.5 0 012 12.5V10" strokeLinecap="round" />
+              )}
+            </svg>
+          </button>
+          <button
+            type="button"
+            className={`icon-btn${(layoutMode === "focus" ? focusPanels.chat : !chatCollapsed) ? " active" : ""}`}
+            onClick={() => {
+              if (layoutMode === "focus") setFocusPanels((p) => ({ ...p, chat: !p.chat }));
+              else setChatCollapsed((v) => !v);
+            }}
+            data-testid="chat-toggle"
+            title={chatCollapsed ? "展开对话 ⌘J" : "收起对话 ⌘J"}
+            aria-label={chatCollapsed ? "展开对话" : "收起对话"}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+              <path d="M13.5 8.6c0 2.5-2.5 4.5-5.5 4.5-1 0-2-.2-2.8-.6L2 13.5l1.2-2.6A4.3 4.3 0 012.5 8.6C2.5 6.1 5 4.1 8 4.1s5.5 2 5.5 4.5z" strokeLinejoin="round" />
+            </svg>
+          </button>
+        </div>
       </header>
       {analyzeError && (
         <div className="wb-banner" role="alert" data-testid="analyze-error">
@@ -757,7 +920,15 @@ export function WorkbenchApp(props: { transport: DesktopTransport }) {
           </button>
         </div>
       )}
-      <div className="wb-body">
+      {(analyzeState === "Running" || analyzeState === "starting") && (
+        <div className="wb-progress" aria-live="polite">
+          <span>{analyzeState === "starting" ? "启动分析器" : "分析中"}</span>
+          <span className="wb-progress-bar"><i /></span>
+          <span>{analyzeProgress ?? (analyzeState === "starting" ? "正在拉起进程…" : "正在解析源码…")}</span>
+        </div>
+      )}
+      {layoutMode === "focus" && !chromePeek && <div className="chrome-handle" aria-hidden="true" />}
+      <div className="wb-body" data-mode={layoutMode} data-focus-chat={focusPanels.chat ? "on" : "off"}>
         {picker && (
           <ProjectPickerPanel
             inspection={picker.inspection}
@@ -766,98 +937,231 @@ export function WorkbenchApp(props: { transport: DesktopTransport }) {
             onCancel={() => setPicker(null)}
           />
         )}
-        <nav className={`panel tree${treeCollapsed ? " collapsed" : ""}`} data-testid="tree">
-          <div className="panel-head">
-            {!treeCollapsed && <h2>结构树</h2>}
-            <button
-              type="button"
-              className="panel-collapse"
-              data-testid="tree-collapse"
-              aria-label={treeCollapsed ? "展开结构树" : "收起结构树"}
-              onClick={() => setTreeCollapsed((v) => !v)}
-            >
-              {treeCollapsed ? "›" : "‹"}
-            </button>
-          </div>
-          {treeCollapsed ? <span className="collapsed-label">结构树</span> : (
-            <StructureTreePanel
-              guide={treeGuide}
-              selectedNodeId={selectedTreeNodeId}
-              onJump={jumpToTreeItem}
-            />
-          )}
-        </nav>
-        <GraphPane
-          key={indexRef.current?.snapshotId ?? "graph"}
-          selection={selection}
-          transport={props.transport}
-          snapshot={snapshot}
-          snapshotId={indexRef.current?.snapshotId}
-          store={selStore}
-          level={graphLevel}
-          onLevelChange={changeGraphLevel}
-          hasModuleGraph={hasModuleGraph}
-        />
-        <div className={`wb-rail${railCollapsed ? " collapsed" : ""}`} data-testid="side-rail">
-          <button
-            type="button"
-            className="panel-collapse rail-toggle"
-            data-testid="rail-collapse"
-            aria-label={railCollapsed ? "展开检查器" : "收起检查器"}
-            onClick={() => setRailCollapsed((v) => !v)}
-          >
-            {railCollapsed ? "‹" : "›"}
-          </button>
-          {railCollapsed
-            ? <span className="collapsed-label">{selection.type === "none" ? "开始" : "检查器"}</span>
-            : selection.type === "none" ? (
-            <div className="wb-dashboard-strip" data-testid="dashboard-strip">
-              <DashboardPanel
-                facts={dashboardFacts}
-                error={snapshotError ?? undefined}
-                hasModuleGraph={hasModuleGraph}
-                onJumpLevel={changeGraphLevel}
-                onJumpNode={jumpToSymbol}
-              />
+
+        {!snapshot && !snapshotError && !booting && !picker ? (
+          <div className="empty-canvas">
+            <div className="empty-mark">
+              <svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2">
+                <rect x="2" y="2" width="5" height="5" rx="1.1" />
+                <rect x="9" y="2" width="5" height="5" rx="1.1" />
+                <rect x="2" y="9" width="5" height="5" rx="1.1" />
+                <path d="M11.5 9.6v3.8M9.6 11.5h3.8" strokeLinecap="round" />
+              </svg>
             </div>
-          ) : (
-            <InspectorPanel
+            <h1>先选一个项目</h1>
+            <p>读源码做静态分析，不执行你的代码</p>
+            <div className="empty-actions">
+              <button type="button" className="btn-primary" onClick={() => void selectAndAnalyze()}>
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7">
+                  <path d="M1.8 4.5A1.5 1.5 0 013.3 3h3l1.4 1.6h5A1.5 1.5 0 0114.2 6v6.1a1.4 1.4 0 01-1.4 1.4H3.3a1.5 1.5 0 01-1.5-1.5z" strokeLinejoin="round" />
+                </svg>
+                选择文件夹
+              </button>
+            </div>
+            <div className="empty-foot">分析在本机跑完 · 代码和快照都不离开这台机器</div>
+          </div>
+        ) : (
+          <>
+            <nav
+              className={`panel tree${layoutMode === "docked" && treeCollapsed ? " collapsed" : ""}${layoutMode === "focus" && !focusPanels.tree ? " focus-hidden" : ""}`}
+              data-testid="tree"
+            >
+              <div className="panel-head">
+                {!(layoutMode === "docked" && treeCollapsed) && <h2>结构</h2>}
+                <button
+                  type="button"
+                  className="panel-collapse"
+                  data-testid="tree-collapse"
+                  aria-label={layoutMode === "focus" ? "隐藏结构树" : treeCollapsed ? "展开结构树" : "收起结构树"}
+                  onClick={() => {
+                    if (layoutMode === "focus") setFocusPanels((p) => ({ ...p, tree: false }));
+                    else setTreeCollapsed((v) => !v);
+                  }}
+                >
+                  {layoutMode === "focus" ? "×" : treeCollapsed ? "›" : "‹"}
+                </button>
+              </div>
+              {layoutMode === "docked" && treeCollapsed ? <span className="collapsed-label">结构</span> : (
+                <StructureTreePanel
+                  guide={treeGuide}
+                  selectedNodeId={selectedTreeNodeId}
+                  onJump={jumpToTreeItem}
+                />
+              )}
+            </nav>
+            <GraphPane
+              // 布局切换会让容器宽高变化。G6 的 resize 不能重算节点坐标，
+           // 直接重挂最稳：新尺寸进 render，gridLayout 才会按新画布排。
+           key={`${indexRef.current?.snapshotId ?? "graph"}:${theme}:${layoutMode}`}
               selection={selection}
-              nodeContext={inspectorFull.node ?? inspectorData.node}
-              edgeEvidence={inspectorFull.edge ?? inspectorData.edge}
-              aggregateFacts={aggregateFacts}
-              onExplainClick={() => void runExplain()}
-              onJoinConversation={() => void joinConversation()}
-            />
-          )}
-        </div>
-        {chatOpen && (
-          <div className="chat-shell" data-testid="chat-shell" style={{ width: chatWidth }}>
-            <button
-              type="button"
-              className="chat-resize"
-              data-testid="chat-resize"
-              aria-label="拖动调整对话窗宽度"
-              onPointerDown={onChatResizePointerDown}
-              onMouseDown={onChatResizePointerDown}
-            />
-            <ChatPanel
-              context={convContext}
-              selectionLabel={selectionHeadline(aggregateFacts, selection)}
-              workingSet={workingSet}
-              currentWorkingId={selectionWorkingId(selection)}
-              messages={messages}
-              streaming={streaming}
-              available={modelAvailable}
-              onSend={(text) => void sendChat(text)}
-              onCancel={() => void cancelStream()}
-              onNavigate={navigateFromAction}
-              onRemoveWorkingSetItem={(id) => {
-                const next = removeWorkingSetItem(workingSetRef.current, id);
-                workingSetRef.current = next;
-                setWorkingSet(next);
+              transport={props.transport}
+              snapshot={snapshot}
+              snapshotId={indexRef.current?.snapshotId}
+              store={selStore}
+              level={graphLevel}
+              onLevelChange={changeGraphLevel}
+              hasModuleGraph={hasModuleGraph}
+              projectLabel={snapshotMeta?.rootLabel}
+              immersive={layoutMode === "focus"}
+              viewMode={viewMode}
+              onViewModeChange={setViewMode}
+              onAskAboutSelection={() => {
+                setChatCollapsed(false);
+                setRailTab("inspect");
               }}
             />
+            <div
+              className={`wb-rail${layoutMode === "docked" && railCollapsed ? " collapsed" : ""}${layoutMode === "focus" && !focusPanels.rail ? " focus-hidden" : ""}`}
+              data-testid="side-rail"
+            >
+              <button
+                type="button"
+                className="panel-collapse rail-toggle"
+                data-testid="rail-collapse"
+                aria-label={layoutMode === "focus" ? "隐藏详情" : railCollapsed ? "展开右栏" : "收起右栏"}
+                onClick={() => {
+                  if (layoutMode === "focus") setFocusPanels((p) => ({ ...p, rail: false }));
+                  else setRailCollapsed((v) => !v);
+                }}
+              >
+                {layoutMode === "focus" ? "×" : railCollapsed ? "‹" : "›"}
+              </button>
+              {layoutMode === "docked" && railCollapsed ? (
+                <span className="collapsed-label">{railTab === "inspect" && selection.type !== "none" ? "检查" : "概览"}</span>
+              ) : (
+                <>
+                  <div className="rail-tabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      className="rail-tab"
+                      aria-selected={railTab === "overview"}
+                      onClick={() => setRailTab("overview")}
+                    >
+                      概览
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      className="rail-tab"
+                      aria-selected={railTab === "inspect"}
+                      disabled={selection.type === "none"}
+                      onClick={() => setRailTab("inspect")}
+                    >
+                      检查
+                    </button>
+                  </div>
+                  <div className="rail-body">
+                    {railTab === "inspect" && selection.type !== "none" ? (
+                      <InspectorPanel
+                        selection={selection}
+                        nodeContext={inspectorFull.node ?? inspectorData.node}
+                        edgeEvidence={inspectorFull.edge ?? inspectorData.edge}
+                        aggregateFacts={aggregateFacts}
+                        onExplainClick={() => void runExplain()}
+                        onJoinConversation={() => void joinConversation()}
+                      />
+                    ) : (
+                      <div className="wb-dashboard-strip" data-testid="dashboard-strip">
+                        <DashboardPanel
+                          facts={dashboardFacts}
+                          error={snapshotError ?? undefined}
+                          hasModuleGraph={hasModuleGraph}
+                          onJumpLevel={changeGraphLevel}
+                          onJumpNode={jumpToSymbol}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </>
+        )}
+
+        <div
+          className={`chat-shell${layoutMode === "docked" && chatCollapsed ? " collapsed" : ""}${layoutMode === "focus" && !focusPanels.chat ? " focus-hidden" : ""}`}
+          data-testid="chat-shell"
+          style={layoutMode === "docked" && !chatCollapsed ? { width: chatWidth } : undefined}
+        >
+          <button
+            type="button"
+            className="chat-resize"
+            data-testid="chat-resize"
+            aria-label="拖动调整对话窗宽度"
+            onPointerDown={onChatResizePointerDown}
+            onMouseDown={onChatResizePointerDown}
+          />
+          <ChatPanel
+            collapsed={layoutMode === "docked" && chatCollapsed}
+            empty={!snapshot}
+            onToggleCollapse={() => {
+              if (layoutMode === "focus") setFocusPanels((p) => ({ ...p, chat: false }));
+              else setChatCollapsed((v) => !v);
+            }}
+            context={convContext}
+            selectionLabel={selectionHeadline(aggregateFacts, selection)}
+            workingSet={workingSet}
+            currentWorkingId={selectionWorkingId(selection)}
+            messages={messages}
+            streaming={streaming}
+            available={modelAvailable}
+            onSend={(text) => void sendChat(text)}
+            onCancel={() => void cancelStream()}
+            onNavigate={navigateFromAction}
+            onRemoveWorkingSetItem={(id) => {
+              const next = removeWorkingSetItem(workingSetRef.current, id);
+              workingSetRef.current = next;
+              setWorkingSet(next);
+            }}
+          />
+        </div>
+        {layoutMode === "focus" && (
+          <div className="focus-dock" role="toolbar" aria-label="唤出面板">
+            <button
+              type="button"
+              aria-pressed={viewMode === "galaxy"}
+              onClick={() => setViewMode(viewMode === "galaxy" ? "structure" : "galaxy")}
+              data-testid="dock-view"
+              title={viewMode === "galaxy" ? "切回结构图" : "切到星图"}
+            >
+              {viewMode === "galaxy" ? "星图" : "图谱"}
+            </button>
+            <span className="dock-sep" aria-hidden="true" />
+            <button
+              type="button"
+              aria-pressed={focusPanels.tree}
+              onClick={() => setFocusPanels((p) => ({ ...p, tree: !p.tree }))}
+              data-testid="dock-tree"
+            >
+              树
+            </button>
+            <button
+              type="button"
+              aria-pressed={focusPanels.rail}
+              onClick={() => setFocusPanels((p) => ({ ...p, rail: !p.rail }))}
+              data-testid="dock-rail"
+            >
+              详情
+            </button>
+            <button
+              type="button"
+              aria-pressed={focusPanels.chat}
+              onClick={() => setFocusPanels((p) => ({ ...p, chat: !p.chat }))}
+              data-testid="dock-chat"
+            >
+              对话
+            </button>
+            <span className="dock-sep" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => setLayoutMode("docked")}
+              data-testid="dock-exit"
+              title="回到分栏（⌘⇧F）"
+            >
+              退出
+            </button>
+            <span className="dock-hint">⌘⇧F</span>
           </div>
         )}
         {modelPoolOpen && (
@@ -872,26 +1176,128 @@ export function WorkbenchApp(props: { transport: DesktopTransport }) {
           />
         )}
       </div>
+      <footer className="wb-status" data-testid="status-bar">
+        <span className={`dot${snapshotError ? " warn" : !snapshot ? " off" : ""}`} aria-hidden="true" />
+        <span>
+          {analyzeState === "Running"
+            ? (analyzeProgress ?? "分析中")
+            : analyzeState === "starting" || analyzeState === "selecting"
+              ? "准备中"
+              : snapshotError
+                ? "快照异常"
+                : snapshot
+                  ? "就绪"
+                  : "空闲"}
+        </span>
+        {snapshot && (
+          <>
+            <span>{graphLevel === "module" ? "模块图" : graphLevel === "file" ? "文件图" : "符号图"}</span>
+            <span>{viewMode === "galaxy" ? "星图视图" : "结构视图"}</span>
+          </>
+        )}
+        <span className="spacer" />
+        {snapshot && (
+          <>
+            <span>
+              {snapshot.graph.summary.nodeCount} 节点 · {snapshot.graph.summary.edgeCount} 边
+            </span>
+            <span>解析率 <b>{Math.round((dashboardFacts?.resolutionRate ?? 0) * 100)}%</b></span>
+          </>
+        )}
+        <span>本地 · 未联网</span>
+      </footer>
+
       {snapshotError && (
-        <footer className="wb-status"><span className="error-text">{snapshotError}</span></footer>
+        <div className="wb-banner" role="alert">
+          <span className="wb-banner-text">{snapshotError}</span>
+          <button type="button" onClick={() => setSnapshotError(null)}>知道了</button>
+        </div>
       )}
-      {!snapshotError && (
-        <footer className="wb-status" data-testid="status-bar">
-          {snapshotMeta?.language ?? "—"}
-          {" · "}
-          {snapshot
-            ? `${snapshot.graph.summary.nodeCount} 节点 · ${snapshot.graph.summary.edgeCount} 边`
-            : "无快照"}
-          {" · "}
-          {graphLevel === "module" ? "模块图" : graphLevel === "file" ? "文件图" : "符号图"}
-          {" · "}
-          {analyzeState === "idle"
-            ? "就绪"
-            : analyzeState === "Running" && analyzeProgress
-              ? analyzeProgress
-              : analyzeState}
-        </footer>
+
+      {paletteOpen && snapshot && (
+        <PaletteOverlay
+          nodes={snapshot.graph.nodes}
+          query={paletteQuery}
+          onQuery={setPaletteQuery}
+          onPick={(nodeId) => {
+            jumpToSymbol(nodeId);
+            setPaletteOpen(false);
+            setPaletteQuery("");
+          }}
+          onClose={() => {
+            setPaletteOpen(false);
+            setPaletteQuery("");
+          }}
+        />
       )}
     </div>
+  );
+}
+
+/** ⌘K 命令面板：只做一件事——把用户送到某个符号/文件上。 */
+function PaletteOverlay(props: {
+  nodes: SnapshotNode[];
+  query: string;
+  onQuery(q: string): void;
+  onPick(nodeId: string): void;
+  onClose(): void;
+}) {
+  const q = props.query.trim().toLowerCase();
+  const pool = props.nodes.filter(
+    (n) => n.kind === "symbol" || n.kind === "file" || n.kind === "entry" || n.kind === "package",
+  );
+  const hits = (q ? pool.filter((n) => n.label.toLowerCase().includes(q) || (n.file ?? "").toLowerCase().includes(q)) : pool)
+    .slice(0, 60);
+
+  const glyph = (kind: string) =>
+    kind === "file" ? "▤" : kind === "package" ? "◇" : kind === "entry" ? "▶" : "ƒ";
+
+  return (
+    <>
+      <div className="palette-scrim show" onClick={props.onClose} />
+      <div className="palette show" role="dialog" aria-label="搜索符号和文件">
+        <div className="palette-input">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="var(--ink-500)" strokeWidth="1.6">
+            <circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5L14 14" strokeLinecap="round" />
+          </svg>
+          <input
+            autoFocus
+            value={props.query}
+            onChange={(e) => props.onQuery(e.target.value)}
+            placeholder="搜索符号、文件…"
+            aria-label="搜索符号、文件"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && hits[0]) props.onPick(hits[0].id);
+            }}
+          />
+          <kbd>esc</kbd>
+        </div>
+        <div className="palette-list">
+          {hits.length === 0 ? (
+            <div style={{ padding: 18, textAlign: "center", color: "var(--ink-300)", fontSize: 12 }}>
+              没有匹配的符号
+            </div>
+          ) : (
+            <>
+              <div className="palette-group">{q ? "匹配" : "全部节点"} · {hits.length}</div>
+              {hits.map((n, i) => (
+                <button
+                  key={n.id}
+                  type="button"
+                  className={`palette-item${i === 0 ? " active" : ""}`}
+                  onClick={() => props.onPick(n.id)}
+                >
+                  <span style={{ fontFamily: "var(--mono)", fontSize: 10, color: "var(--ink-300)", width: 12 }}>
+                    {glyph(n.kind)}
+                  </span>
+                  {n.label}
+                  <span className="mono">{n.file ?? n.kind}</span>
+                </button>
+              ))}
+            </>
+          )}
+        </div>
+      </div>
+    </>
   );
 }

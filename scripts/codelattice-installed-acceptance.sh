@@ -11,7 +11,7 @@ INSTALLED_BIN="$INSTALLED_DIR/bin/codelattice"
 INSTALLED_LEGACY_ALIAS_BIN="$INSTALLED_DIR/bin/codelattice-cli"
 INSTALLED_COMPAT_BIN="$INSTALLED_DIR/bin/gitnexus-rust-core-cli"
 FIXTURE="$ROOT/fixtures/call-resolution/c1-same-module"
-ALL_LANGUAGE_FEATURES="tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python"
+ALL_LANGUAGE_FEATURES="tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python,tree-sitter-objc"
 
 SYNC=false
 DEV_ONLY=false

@@ -5,7 +5,7 @@
 //! - funcStack: tracks enclosing function/method/constructor
 //! - Same-file symbol index for target resolution (no import/cross-file lookup)
 //!
-//! Produces [`CangjieReference`] values that map to USES/ACCESSES/MODIFIES graph edges.
+//! Produces [`CangjieReference`] values that map to CALLS/USES/ACCESSES/MODIFIES graph edges.
 //!
 //! Available only when the `tree-sitter-cangjie` feature is enabled.
 
@@ -23,6 +23,8 @@ use super::symbol::CangjieSymbolKind;
 /// Kind of a reference extracted from Cangjie AST.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReferenceKind {
+    /// 已唯一解析的直接函数/构造调用；与类型使用分开，禁止把 Uses 当调用。
+    Calls,
     /// Type annotation reference (variable/parameter/return/generic arg).
     Uses,
     /// Field read access (obj.field without call suffix).
@@ -56,7 +58,7 @@ pub struct CangjieReference {
 // Builtin type filtering
 // ---------------------------------------------------------------------------
 
-/// Cangjie builtin type names — these do NOT produce USES edges.
+/// Cangjie builtin type names — these do NOT produce CALLS/USES edges.
 #[cfg(feature = "tree-sitter-cangjie")]
 const BUILTIN_TYPES: &[&str] = &[
     "Int8",
@@ -184,12 +186,56 @@ impl<'a> SameFileIndex<'a> {
 struct CrossFileSymbolIndex {
     /// Key: (file_path_string, symbol_name) → all symbols matching that name in that file.
     by_file_and_name: HashMap<(String, String), Vec<CangjieSymbol>>,
+    /// file_path_string → 声明的包名（来自文件首个 package 声明）。
+    packages_by_file: HashMap<String, String>,
+    /// file_path_string → 所属 cjpm 模块根目录（workspace member 各自成模块）。
+    modules_by_file: HashMap<String, String>,
+}
+
+#[cfg(feature = "tree-sitter-cangjie")]
+fn module_root_for_file(
+    project: &crate::project::CangjieProject,
+    file: &std::path::Path,
+) -> Option<String> {
+    project
+        .packages
+        .iter()
+        .filter_map(|package| {
+            let module_root = if package.module_dir.is_empty() {
+                project.root.clone()
+            } else {
+                project.root.join(&package.module_dir)
+            };
+            // 根 package 的 module_dir 为空，会匹配所有文件；取最长
+            // module_dir 才能把 workspace member 归到自己的模块。
+            file.starts_with(&module_root).then(|| {
+                (
+                    package.module_dir.len(),
+                    module_root.to_string_lossy().to_string(),
+                )
+            })
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, root)| root)
 }
 
 #[cfg(feature = "tree-sitter-cangjie")]
 impl CrossFileSymbolIndex {
     fn build(
         symbols_by_file: &std::collections::BTreeMap<std::path::PathBuf, Vec<CangjieSymbol>>,
+        packages_by_file: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Self {
+        Self::build_with_modules(
+            symbols_by_file,
+            packages_by_file,
+            &std::collections::BTreeMap::new(),
+        )
+    }
+
+    fn build_with_modules(
+        symbols_by_file: &std::collections::BTreeMap<std::path::PathBuf, Vec<CangjieSymbol>>,
+        packages_by_file: &std::collections::BTreeMap<std::path::PathBuf, String>,
+        modules_by_file: &std::collections::BTreeMap<std::path::PathBuf, String>,
     ) -> Self {
         let mut by_file_and_name: HashMap<(String, String), Vec<CangjieSymbol>> = HashMap::new();
         for (file, symbols) in symbols_by_file {
@@ -199,7 +245,30 @@ impl CrossFileSymbolIndex {
                 by_file_and_name.entry(key).or_default().push(sym.clone());
             }
         }
-        Self { by_file_and_name }
+        let packages_by_file = packages_by_file
+            .iter()
+            .map(|(file, package)| (file.to_string_lossy().to_string(), package.clone()))
+            .collect();
+        let modules_by_file = modules_by_file
+            .iter()
+            .map(|(file, module)| (file.to_string_lossy().to_string(), module.clone()))
+            .collect();
+        Self {
+            by_file_and_name,
+            packages_by_file,
+            modules_by_file,
+        }
+    }
+
+    fn shares_module(&self, declaration_file: &str, importer_file: Option<&str>) -> bool {
+        match (
+            self.modules_by_file.get(declaration_file),
+            importer_file.and_then(|file| self.modules_by_file.get(file)),
+        ) {
+            (Some(declaration), Some(importer)) => declaration == importer,
+            // 任一文件无法归属 cjpm 模块时上下文不足，protected 不产边。
+            _ => false,
+        }
     }
 
     /// Look up a symbol in a specific file by name and kind filter.
@@ -224,24 +293,93 @@ impl CrossFileSymbolIndex {
         }
     }
 
-    /// Find files under `dir` that define a symbol with the given name and matching kind.
-    fn find_files_with_symbol_in_dir(
+    /// 该文件内的声明是否可被 `importer_package` 显式导入。
+    ///
+    /// 可见性不是 public 的同义词：protected 需要同模块上下文，internal
+    /// 要求导入方位于声明包及其子包；private/unknown 不可导入。
+    fn is_importable(
         &self,
-        dir: &std::path::Path,
+        file: &str,
+        name: &str,
+        kinds: &[CangjieSymbolKind],
+        importer_package: Option<&str>,
+        importer_file: Option<&str>,
+    ) -> bool {
+        let key = (file.to_string(), name.to_string());
+        let declaration_package = self.packages_by_file.get(file).map(String::as_str);
+        let same_module = self.shares_module(file, importer_file);
+        self.by_file_and_name.get(&key).is_some_and(|symbols| {
+            symbols.iter().any(|symbol| {
+                symbol.owner_name.is_none()
+                    && kinds.contains(&symbol.kind)
+                    && import_visibility_allows(
+                        symbol.effective_visibility,
+                        declaration_package,
+                        importer_package,
+                        same_module,
+                    )
+            })
+        })
+    }
+
+    /// 在指定包（精确包名，非目录前缀）内查找唯一声明文件。
+    fn find_files_with_symbol_in_package(
+        &self,
+        package: &str,
         name: &str,
         kinds: &[CangjieSymbolKind],
     ) -> Vec<String> {
-        let dir_str = dir.to_string_lossy().to_string();
         self.by_file_and_name
             .iter()
             .filter_map(|((file, sym_name), syms)| {
-                if file.starts_with(&dir_str) && sym_name == name {
-                    let matching = syms.iter().any(|s| kinds.contains(&s.kind));
-                    if matching {
-                        Some(file.clone())
-                    } else {
-                        None
-                    }
+                if sym_name == name
+                    && self.packages_by_file.get(file).map(String::as_str) == Some(package)
+                    && syms.iter().any(|s| kinds.contains(&s.kind))
+                {
+                    Some(file.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// 在显式 import 的解析目录内查找目标符号。
+    ///
+    /// `import lib.types.Point` 的 `types` 可能是 package `lib` 下的模块文件，
+    /// 因此不能要求声明包名与 import 路径完全相等；但声明包必须是 import
+    /// 路径的前缀，且嵌套子包不能冒充目标模块。
+    fn find_files_with_symbol_in_target(
+        &self,
+        target_dir: &std::path::Path,
+        import_package: &str,
+        name: &str,
+        kinds: &[CangjieSymbolKind],
+    ) -> Vec<String> {
+        let dir_str = target_dir
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_string();
+        let dir_prefix = format!("{dir_str}/");
+        let module_file_prefix = format!("{dir_str}.");
+        self.by_file_and_name
+            .iter()
+            .filter_map(|((file, sym_name), syms)| {
+                if sym_name != name {
+                    return None;
+                }
+                let file_norm = file.replace('\\', "/");
+                if !file_norm.starts_with(&dir_prefix)
+                    && !file_norm.starts_with(&module_file_prefix)
+                {
+                    return None;
+                }
+                let declaration_package = self.packages_by_file.get(file).map(String::as_str)?;
+                let package_compatible = import_package == declaration_package
+                    || import_package.starts_with(&format!("{declaration_package}."));
+                if package_compatible && syms.iter().any(|s| kinds.contains(&s.kind)) {
+                    Some(file.clone())
                 } else {
                     None
                 }
@@ -274,35 +412,67 @@ fn resolve_wildcard_package(
     resolve_import_target(&candidate, project)
 }
 
-/// Find public symbols in a directory for wildcard import expansion.
+/// 导入可访问性判定：可见性 + 声明包 + 导入方包 + 是否同模块。
+///
+/// public 全局可导入；protected 仅同一 cjpm 模块；internal 仅声明包及其
+/// 子包；private 仅当前文件（跨文件导入不可见）；unknown 上下文不足，
+/// 不产边。
 #[cfg(feature = "tree-sitter-cangjie")]
-fn find_public_symbols_in_dir(
+fn import_visibility_allows(
+    visibility: crate::CangjieVisibility,
+    declaration_package: Option<&str>,
+    importer_package: Option<&str>,
+    same_module: bool,
+) -> bool {
+    use crate::CangjieVisibility;
+    match visibility {
+        CangjieVisibility::Public => true,
+        CangjieVisibility::Protected => same_module && importer_package.is_some(),
+        CangjieVisibility::Internal => match (declaration_package, importer_package) {
+            (Some(declaration), Some(importer)) => {
+                importer == declaration || importer.starts_with(&format!("{declaration}."))
+            }
+            _ => false,
+        },
+        CangjieVisibility::Private | CangjieVisibility::Unknown => false,
+    }
+}
+
+/// 通配 import 可绑定的声明：目标包（精确包名）内、top-level、且对导入方
+/// 可访问。子包成员不属于 `pkg.*` 的绑定范围。
+#[cfg(feature = "tree-sitter-cangjie")]
+fn find_importable_symbols_in_package(
     cross_index: &CrossFileSymbolIndex,
-    dir: &str,
+    package: &str,
     kinds: &[CangjieSymbolKind],
-) -> Vec<CangjieSymbol> {
-    let mut public_symbols = Vec::new();
-
-    // This is a simplified implementation - in a real scenario we would:
-    // 1. List all .cj files in the directory
-    // 2. Extract public symbols from each file
-    // 3. Filter by visibility (public modifier)
-
-    // For MVP, we'll use the cross-file index to find symbols
-    // and filter for public ones (if is_public field exists)
+    importer_package: Option<&str>,
+    importer_file: &str,
+) -> Vec<(String, CangjieSymbol)> {
+    let mut importable_symbols = Vec::new();
     for ((file, _name), symbols) in &cross_index.by_file_and_name {
-        if file.starts_with(dir) {
-            for symbol in symbols {
-                // Check if symbol has is_public field (added in Slice 14a)
-                // For now, we'll assume all top-level symbols are importable
-                if kinds.contains(&symbol.kind) {
-                    public_symbols.push(symbol.clone());
-                }
+        if cross_index.packages_by_file.get(file).map(String::as_str) != Some(package) {
+            continue;
+        }
+        let declaration_package = cross_index.packages_by_file.get(file).map(String::as_str);
+        let same_module = cross_index.shares_module(file, Some(importer_file));
+        for symbol in symbols {
+            if symbol.owner_name.is_some() {
+                continue;
+            }
+            if !import_visibility_allows(
+                symbol.effective_visibility,
+                declaration_package,
+                importer_package,
+                same_module,
+            ) {
+                continue;
+            }
+            if kinds.contains(&symbol.kind) {
+                importable_symbols.push((file.clone(), symbol.clone()));
             }
         }
     }
-
-    public_symbols
+    importable_symbols
 }
 
 // ---------------------------------------------------------------------------
@@ -369,9 +539,39 @@ impl ImportBindingTable {
         >,
         project: &crate::project::CangjieProject,
     ) -> Self {
+        Self::build_with_packages(
+            symbols_by_file,
+            imports_by_file,
+            project,
+            &std::collections::BTreeMap::new(),
+        )
+    }
+
+    /// 与 [`Self::build`] 相同，但携带每个文件的包声明。
+    ///
+    /// 没有包上下文时只能确认 public 导入；protected/internal 需要导入方
+    /// 与声明包的证据，不能凭猜测绑定。
+    pub fn build_with_packages(
+        symbols_by_file: &std::collections::BTreeMap<std::path::PathBuf, Vec<CangjieSymbol>>,
+        imports_by_file: &std::collections::BTreeMap<
+            std::path::PathBuf,
+            Vec<super::imports::CangjieImport>,
+        >,
+        project: &crate::project::CangjieProject,
+        packages_by_file: &std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) -> Self {
         use super::imports::{parse_named_import_candidates, resolve_import_target};
 
-        let cross_index = CrossFileSymbolIndex::build(symbols_by_file);
+        let cross_index = CrossFileSymbolIndex::build_with_modules(
+            symbols_by_file,
+            packages_by_file,
+            &symbols_by_file
+                .keys()
+                .filter_map(|file| {
+                    module_root_for_file(project, file).map(|module| (file.clone(), module))
+                })
+                .collect(),
+        );
         let mut bindings: HashMap<(String, String), Vec<ImportBinding>> = HashMap::new();
 
         let all_kinds = &[
@@ -386,43 +586,36 @@ impl ImportBindingTable {
 
         for (file_path, imports) in imports_by_file {
             let file_key = file_path.to_string_lossy().to_string();
+            let importer_package = packages_by_file.get(file_path).map(String::as_str);
 
             for import in imports {
                 // Handle wildcard imports with conflict detection
                 if import.is_wildcard {
                     // Resolve the package for wildcard import
                     if let Some(wildcard_package) = resolve_wildcard_package(&import, project) {
-                        if let Some(ref target_dir) = wildcard_package.target_dir {
-                            // Find public symbols in target directory
-                            let public_symbols =
-                                if let Some(ref target_dir) = wildcard_package.target_dir {
-                                    find_public_symbols_in_dir(
-                                        &cross_index,
-                                        target_dir.to_str().unwrap_or(""),
-                                        all_kinds,
-                                    )
-                                } else {
-                                    Vec::new()
-                                };
+                        // Find importable symbols in the exact target package; child
+                        // packages are not part of `pkg.*`.
+                        let importable_symbols = find_importable_symbols_in_package(
+                            &cross_index,
+                            &wildcard_package.target_package_name,
+                            all_kinds,
+                            importer_package,
+                            &file_key,
+                        );
 
-                            // Create wildcard import bindings.
-                            // Conflicts (same symbol in multiple wildcard sources) are
-                            // handled at resolve() time — multiple candidates → no-edge.
-                            for symbol in &public_symbols {
-                                bindings
-                                    .entry((file_key.clone(), symbol.name.clone()))
-                                    .or_default()
-                                    .push(ImportBinding {
-                                        target_file: format!(
-                                            "{}/{}",
-                                            target_dir.display(),
-                                            symbol.name
-                                        ),
-                                        target_name: symbol.name.clone(),
-                                        package_prefix: None,
-                                        import_kind: ImportKind::WildcardImport,
-                                    });
-                            }
+                        // Create wildcard import bindings.
+                        // Conflicts (same symbol in multiple wildcard sources) are
+                        // handled at resolve() time — multiple candidates → no-edge.
+                        for (target_file, symbol) in &importable_symbols {
+                            bindings
+                                .entry((file_key.clone(), symbol.name.clone()))
+                                .or_default()
+                                .push(ImportBinding {
+                                    target_file: target_file.clone(),
+                                    target_name: symbol.name.clone(),
+                                    package_prefix: None,
+                                    import_kind: ImportKind::WildcardImport,
+                                });
                         }
                     }
                     continue;
@@ -447,14 +640,26 @@ impl ImportBindingTable {
                 let candidates = parse_named_import_candidates(&import.raw_path);
                 for candidate in candidates {
                     if let Some(resolved) = resolve_import_target(&candidate, project) {
-                        if let Some(ref target_dir) = resolved.target_dir {
-                            let candidate_files = cross_index.find_files_with_symbol_in_dir(
+                        if let Some(target_dir) = resolved.target_dir.as_deref() {
+                            // import 路径的最后一段可能是 package 下的模块，
+                            // 只有在声明包与 import 路径前缀一致时才绑定；
+                            // 嵌套子包的同名符号不会被算作目标模块。
+                            let candidate_files = cross_index.find_files_with_symbol_in_target(
                                 target_dir,
+                                &candidate.package_name,
                                 &candidate.exported_name,
                                 all_kinds,
                             );
 
-                            if candidate_files.len() == 1 {
+                            if candidate_files.len() == 1
+                                && cross_index.is_importable(
+                                    &candidate_files[0],
+                                    &candidate.exported_name,
+                                    all_kinds,
+                                    importer_package,
+                                    Some(&file_key),
+                                )
+                            {
                                 bindings
                                     .entry((file_key.clone(), candidate.local_name.clone()))
                                     .or_default()
@@ -465,7 +670,7 @@ impl ImportBindingTable {
                                         import_kind: ImportKind::ExplicitImport,
                                     });
                             }
-                            // else: ambiguous or no match → no binding (no fake edge)
+                            // else: ambiguous, inaccessible, or no match → no binding (no fake edge)
                         }
                     }
                 }
@@ -1065,7 +1270,7 @@ pub fn extract_cangjie_references(
         }
 
         // ── Function call: postfixExpression with callSuffix ──
-        // 简单函数调用 func(args) / Type(args) / pkg.func(args) → USES edge。
+        // 简单函数调用 func(args) / Type(args) / pkg.func(args) → CALLS edge。
         // 不处理 method call（obj.method(args)）— 需要 receiver type inference（stop-line）。
         if kind == "postfixExpression" && has_call_suffix(node) {
             if let Some(callee_name) = extract_callee_name(node, source) {
@@ -1074,7 +1279,7 @@ pub fn extract_cangjie_references(
                     let source_id = build_source_id(func_stack.last(), file_path);
                     push_reference(
                         references,
-                        ReferenceKind::Uses,
+                        ReferenceKind::Calls,
                         source_id,
                         &callee_name,
                         vec![
@@ -1361,6 +1566,190 @@ pub fn extract_cangjie_references(
 mod tests {
     use super::*;
 
+    fn visibility_symbol(
+        name: &str,
+        kind: CangjieSymbolKind,
+        owner: Option<&str>,
+        visibility: crate::CangjieVisibility,
+    ) -> CangjieSymbol {
+        CangjieSymbol {
+            kind,
+            name: name.to_string(),
+            start_line: 1,
+            end_line: 1,
+            owner_name: owner.map(str::to_string),
+            arity: None,
+            declared_visibility: visibility,
+            declared_visibility_source: crate::VisibilitySource::Explicit,
+            effective_visibility: visibility,
+            visibility_source: crate::VisibilitySource::Explicit,
+        }
+    }
+
+    #[test]
+    fn wildcard_binds_only_public_top_level_symbols_inside_package_boundary() {
+        let mut map: HashMap<(String, String), Vec<CangjieSymbol>> = HashMap::new();
+        map.insert(
+            ("/p/lib/math/util.cj".to_string(), "add".to_string()),
+            vec![visibility_symbol(
+                "add",
+                CangjieSymbolKind::Function,
+                None,
+                crate::CangjieVisibility::Public,
+            )],
+        );
+        map.insert(
+            ("/p/lib/math/util.cj".to_string(), "helper".to_string()),
+            vec![visibility_symbol(
+                "helper",
+                CangjieSymbolKind::Function,
+                None,
+                crate::CangjieVisibility::Internal,
+            )],
+        );
+        map.insert(
+            ("/p/lib/math/util.cj".to_string(), "Point.init".to_string()),
+            vec![visibility_symbol(
+                "Point.init",
+                CangjieSymbolKind::Init,
+                Some("Point"),
+                crate::CangjieVisibility::Public,
+            )],
+        );
+        // 前缀相同但不是同一目录：不能按字符串 starts_with 误绑
+        map.insert(
+            ("/p/lib/mathx/util.cj".to_string(), "ghost".to_string()),
+            vec![visibility_symbol(
+                "ghost",
+                CangjieSymbolKind::Function,
+                None,
+                crate::CangjieVisibility::Public,
+            )],
+        );
+        // 子包成员：`import math.*` 不得递归引入 math.child 的声明
+        map.insert(
+            (
+                "/p/lib/math/child/ghost.cj".to_string(),
+                "nestedOnly".to_string(),
+            ),
+            vec![visibility_symbol(
+                "nestedOnly",
+                CangjieSymbolKind::Function,
+                None,
+                crate::CangjieVisibility::Public,
+            )],
+        );
+        let packages = HashMap::from([
+            ("/p/lib/math/util.cj".to_string(), "math".to_string()),
+            ("/p/lib/mathx/util.cj".to_string(), "mathx".to_string()),
+            (
+                "/p/lib/math/child/ghost.cj".to_string(),
+                "math.child".to_string(),
+            ),
+        ]);
+        let index = CrossFileSymbolIndex {
+            by_file_and_name: map,
+            packages_by_file: packages,
+            modules_by_file: HashMap::from([
+                ("/p/lib/math/util.cj".to_string(), "/p/lib".to_string()),
+                ("/p/lib/mathx/util.cj".to_string(), "/p/lib".to_string()),
+                (
+                    "/p/lib/math/child/ghost.cj".to_string(),
+                    "/p/lib".to_string(),
+                ),
+                ("/p/lib/main.cj".to_string(), "/p/lib".to_string()),
+            ]),
+        };
+
+        let found = find_importable_symbols_in_package(
+            &index,
+            "math",
+            &[CangjieSymbolKind::Function, CangjieSymbolKind::Init],
+            Some("demo"),
+            "/p/lib/main.cj",
+        );
+        assert_eq!(found.len(), 1, "found: {found:?}");
+        assert_eq!(found[0].1.name, "add");
+        assert_eq!(found[0].0, "/p/lib/math/util.cj");
+        assert!(index.is_importable(
+            "/p/lib/math/util.cj",
+            "add",
+            &[CangjieSymbolKind::Function],
+            Some("demo"),
+            Some("/p/lib/main.cj")
+        ));
+        assert!(!index.is_importable(
+            "/p/lib/math/util.cj",
+            "helper",
+            &[CangjieSymbolKind::Function],
+            Some("demo"),
+            Some("/p/lib/main.cj")
+        ));
+    }
+
+    #[test]
+    fn import_accessibility_uses_package_module_and_visibility() {
+        use crate::CangjieVisibility;
+        // public 跨包可导入。
+        assert!(import_visibility_allows(
+            CangjieVisibility::Public,
+            Some("a.b"),
+            Some("other"),
+            false
+        ));
+        // protected 仅同模块；跨模块即使知道包也不可导入。
+        assert!(import_visibility_allows(
+            CangjieVisibility::Protected,
+            Some("a.b"),
+            Some("a"),
+            true
+        ));
+        assert!(!import_visibility_allows(
+            CangjieVisibility::Protected,
+            Some("a.b"),
+            Some("a"),
+            false
+        ));
+        // internal 仅声明包及子包。
+        assert!(import_visibility_allows(
+            CangjieVisibility::Internal,
+            Some("a.b"),
+            Some("a.b"),
+            true
+        ));
+        assert!(import_visibility_allows(
+            CangjieVisibility::Internal,
+            Some("a.b"),
+            Some("a.b.child"),
+            true
+        ));
+        assert!(!import_visibility_allows(
+            CangjieVisibility::Internal,
+            Some("a.b"),
+            Some("a"),
+            true
+        ));
+        // private / unknown 不产边；上下文不足也不产边。
+        assert!(!import_visibility_allows(
+            CangjieVisibility::Private,
+            Some("a.b"),
+            Some("a.b"),
+            true
+        ));
+        assert!(!import_visibility_allows(
+            CangjieVisibility::Unknown,
+            Some("a.b"),
+            Some("a.b"),
+            true
+        ));
+        assert!(!import_visibility_allows(
+            CangjieVisibility::Internal,
+            None,
+            Some("a.b"),
+            true
+        ));
+    }
+
     /// Verify BUILTIN_TYPES covers the full set from the TS adapter.
     #[test]
     fn builtin_types_coverage() {
@@ -1389,6 +1778,10 @@ mod tests {
                 end_line: 5,
                 owner_name: None,
                 arity: None,
+                declared_visibility: crate::CangjieVisibility::Internal,
+                declared_visibility_source: crate::VisibilitySource::LanguageDefault,
+                effective_visibility: crate::CangjieVisibility::Internal,
+                visibility_source: crate::VisibilitySource::LanguageDefault,
             },
             CangjieSymbol {
                 kind: CangjieSymbolKind::Struct,
@@ -1397,6 +1790,10 @@ mod tests {
                 end_line: 10,
                 owner_name: None,
                 arity: None,
+                declared_visibility: crate::CangjieVisibility::Internal,
+                declared_visibility_source: crate::VisibilitySource::LanguageDefault,
+                effective_visibility: crate::CangjieVisibility::Internal,
+                visibility_source: crate::VisibilitySource::LanguageDefault,
             },
         ];
         let index = SameFileIndex::build(&symbols);
@@ -1424,6 +1821,10 @@ mod tests {
             end_line: 5,
             owner_name: None,
             arity: None,
+            declared_visibility: crate::CangjieVisibility::Internal,
+            declared_visibility_source: crate::VisibilitySource::LanguageDefault,
+            effective_visibility: crate::CangjieVisibility::Internal,
+            visibility_source: crate::VisibilitySource::LanguageDefault,
         }];
         let index = SameFileIndex::build(&symbols);
 
@@ -1443,6 +1844,10 @@ mod tests {
                 end_line: 5,
                 owner_name: None,
                 arity: None,
+                declared_visibility: crate::CangjieVisibility::Internal,
+                declared_visibility_source: crate::VisibilitySource::LanguageDefault,
+                effective_visibility: crate::CangjieVisibility::Internal,
+                visibility_source: crate::VisibilitySource::LanguageDefault,
             },
             CangjieSymbol {
                 kind: CangjieSymbolKind::Struct,
@@ -1451,6 +1856,10 @@ mod tests {
                 end_line: 10,
                 owner_name: None,
                 arity: None,
+                declared_visibility: crate::CangjieVisibility::Internal,
+                declared_visibility_source: crate::VisibilitySource::LanguageDefault,
+                effective_visibility: crate::CangjieVisibility::Internal,
+                visibility_source: crate::VisibilitySource::LanguageDefault,
             },
         ];
         let index = SameFileIndex::build(&symbols);
@@ -1473,6 +1882,10 @@ mod tests {
                 end_line: 5,
                 owner_name: None,
                 arity: None,
+                declared_visibility: crate::CangjieVisibility::Internal,
+                declared_visibility_source: crate::VisibilitySource::LanguageDefault,
+                effective_visibility: crate::CangjieVisibility::Internal,
+                visibility_source: crate::VisibilitySource::LanguageDefault,
             },
             CangjieSymbol {
                 kind: CangjieSymbolKind::Function,
@@ -1481,6 +1894,10 @@ mod tests {
                 end_line: 10,
                 owner_name: None,
                 arity: None,
+                declared_visibility: crate::CangjieVisibility::Internal,
+                declared_visibility_source: crate::VisibilitySource::LanguageDefault,
+                effective_visibility: crate::CangjieVisibility::Internal,
+                visibility_source: crate::VisibilitySource::LanguageDefault,
             },
         ];
         let index = SameFileIndex::build(&symbols);

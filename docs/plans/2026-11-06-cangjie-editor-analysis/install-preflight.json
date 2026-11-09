@@ -1,0 +1,23 @@
+{
+  "authorizedAt": "2026-11-06T12:20:40.535054+08:00",
+  "authorization": "User explicitly requested installed-runtime update and MCP restart for other chats.",
+  "verifiedDevBuild": {
+    "path": "/Users/jiangxuanyang/Desktop/codelattice/target/cangjie-editor-fix/codelattice",
+    "sha256": "8edf0475161268bc0b79cfea46101a5dd03dc7759c3e1bec001ae5793efa60b3",
+    "features": "tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python,tree-sitter-objc",
+    "buildProfile": "dev",
+    "installedCopyChanged": false
+  },
+  "sourceHead": "72f36399df8580010ee9e6effdf54f8d433868d2",
+  "sourceDirty": true,
+  "keySourceHashes": {
+    "crates/cangjie/src/graph.rs": "579951fd3a88c3411233642993ed7fce87adf1ecd9fefc3a431d0ac35ecffb21",
+    "crates/cangjie/src/extractors/references.rs": "2783a85a9aa671e1eb3230c7a4ed494a78e4ab0a24be232a91e4731cbe02c2d5",
+    "crates/cangjie/vendor/tree-sitter-cangjie/src/parser.c": "4af57d2f9b9b325faccec91d935ec682da03811fbd6fd9da030c5464ca84cce4",
+    "crates/cli/src/mcp_server.rs": "e08247d568ecaeaf257967783abc94852e283f0724894f67d6c3c8bf9c1c4937",
+    "crates/cli/src/lib.rs": "076a48346546a1930728862f143b56c7ef85358f2ac2aaa9f28e2d4641be8f35",
+    "crates/cli/src/cangjie_bridge.rs": "fe48f4279f844505c2b6dfa4cdacbf44b01e22ac03e1b78688a2111fe225019f",
+    "crates/cli/src/engine_bridge.rs": "6db59da29da98fa04bfc0762e83bc0c0a3546d606a331b557352cf84faa7aa9b"
+  },
+  "codexConfigSha256Before": "b3a3b95a39463de3947910af0463115c3bd7e35902b4caccae149427cdace723"
+}

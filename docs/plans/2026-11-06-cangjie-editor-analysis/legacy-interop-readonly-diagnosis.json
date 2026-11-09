@@ -1,0 +1,5 @@
+{
+  "rustBridgeEqualIgnoringTimestamps": true,
+  "toolHelpExit": 1,
+  "importNotRepeated": true
+}

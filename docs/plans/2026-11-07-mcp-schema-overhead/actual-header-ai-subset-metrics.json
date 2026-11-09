@@ -1,0 +1,24 @@
+{
+  "recordedFullTools": 50,
+  "recordedHeaderFullUtf8Bytes": 60430,
+  "sameHeaderAiSubsetTools": 6,
+  "sameHeaderAiSubsetUtf8Bytes": 11120,
+  "predictedDeclarationReduction": 0.8159854376965083,
+  "repeatedParameters": {
+    "root": 47,
+    "language": 45,
+    "compact": 36,
+    "responseProfile": 25,
+    "limit": 21,
+    "includeTests": 11,
+    "mode": 10,
+    "changedSymbols": 7,
+    "symbol": 7,
+    "includeSnippet": 6,
+    "snippetContext": 6,
+    "includeDocs": 5,
+    "depth": 5,
+    "direction": 4
+  },
+  "aiSubsetIsPrediction": "Same recorded header format filtered to independently verified ai-mode names; DSH configuration has not been changed."
+}

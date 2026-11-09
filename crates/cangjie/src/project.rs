@@ -70,22 +70,127 @@ pub fn find_project_root(start: &Path) -> Option<PathBuf> {
 /// Cangjie source file extension.
 const CJ_EXTENSION: &str = "cj";
 
-/// Recursively list all `.cj` files under `dir`.
+/// 测试专用故障注入环境变量：值为 `:` 分隔的路径子串。
 ///
-/// Returns absolute paths. Non-recursable directories are silently skipped.
-pub fn list_source_files(dir: &Path) -> Result<Vec<PathBuf>, io::Error> {
-    let mut files = Vec::new();
-    collect_cj_files(dir, &mut files)?;
-    Ok(files)
+/// 生产环境不会设置。root/特权环境对 chmod 000 目录仍可 read_dir，该 hook
+/// 让"不可读目录必须报错"的测试不依赖进程权限。
+pub const TEST_FAIL_READ_DIR_ENV: &str = "CODELATTICE_TEST_FAIL_READ_DIR";
+
+/// 单条发现错误：出错路径 + 带类别前缀的原因。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CjDiscoveryError {
+    pub path: String,
+    pub reason: String,
 }
 
-fn collect_cj_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), io::Error> {
+/// 带错误回报的源文件发现结果。
+///
+/// `errors` 非空表示扫描不完整；调用方不得据此给出完整范围的结论。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CjDiscovery {
+    pub files: Vec<PathBuf>,
+    pub errors: Vec<CjDiscoveryError>,
+}
+
+/// 读取测试注入模式；环境变量未设置时返回空，hook 完全不生效。
+fn test_fail_read_dir_patterns() -> Vec<String> {
+    match std::env::var(TEST_FAIL_READ_DIR_ENV) {
+        Ok(raw) => raw
+            .split(':')
+            .map(str::trim)
+            .filter(|pattern| !pattern.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// 命中测试注入模式时返回合成的权限错误。
+fn injected_read_dir_error(dir: &Path, patterns: &[String]) -> Option<io::Error> {
+    let dir = dir.to_string_lossy();
+    patterns
+        .iter()
+        .find(|pattern| dir.contains(pattern.as_str()))
+        .map(|pattern| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("EACCES: injected test failure (matched {pattern:?})"),
+            )
+        })
+}
+
+/// 递归发现 `.cj` 文件，并回报所有文件系统错误。
+///
+/// 与 [`list_source_files`] 的差别：`read_dir` 失败与 DirEntry 级失败都会
+/// 记入 `errors` 后继续扫描兄弟目录，不再把"部分可读"伪装成"扫描完整"。
+/// hidden / target / .cache / .generated 的跳过规则与旧实现保持一致。
+pub fn discover_source_files(dir: &Path) -> CjDiscovery {
+    let patterns = test_fail_read_dir_patterns(); // 测试 hook：仅环境变量存在时非空
+    let mut discovery = CjDiscovery::default();
+    collect_cj_files(dir, &mut discovery, &patterns);
+    discovery
+}
+
+/// 对项目模型中的每个包 src-dir 执行发现并汇总。
+///
+/// 目录口径与 [`build_project_model`] 一致（`module_dir` + `src_dir`），
+/// 供分析报告把发现阶段错误并入 failedFiles。
+pub fn discover_project_source_files(project: &CangjieProject) -> CjDiscovery {
+    let mut discovery = CjDiscovery::default();
+    for package in &project.packages {
+        let dir = project
+            .root
+            .join(&package.module_dir)
+            .join(&package.src_dir);
+        let package_discovery = discover_source_files(&dir);
+        discovery.files.extend(package_discovery.files);
+        discovery.errors.extend(package_discovery.errors);
+    }
+    discovery
+}
+
+/// 递归列出所有 `.cj` 文件（兼容旧 API）。
+///
+/// 等价于 [`discover_source_files`] 的 `files`，错误被忽略；新代码应使用
+/// `discover_source_files` 以拿到不完整的证据。
+pub fn list_source_files(dir: &Path) -> Result<Vec<PathBuf>, io::Error> {
+    Ok(discover_source_files(dir).files)
+}
+
+fn collect_cj_files(dir: &Path, discovery: &mut CjDiscovery, injected: &[String]) {
+    // 测试 hook 先于真实 read_dir：特权环境下真实读取不会失败，靠注入复现。
+    if let Some(error) = injected_read_dir_error(dir, injected) {
+        discovery.errors.push(CjDiscoveryError {
+            path: dir.display().to_string(),
+            reason: format!("read-dir-error: {error}"),
+        });
+        return;
+    }
+
     let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return Ok(()), // skip unreadable dirs
+        Ok(entries) => entries,
+        Err(error) => {
+            // 不可读目录必须留证据：静默跳过会把缺文件误报为完整分析。
+            discovery.errors.push(CjDiscoveryError {
+                path: dir.display().to_string(),
+                reason: format!("read-dir-error: {error}"),
+            });
+            return;
+        }
     };
 
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                // 旧实现用 flatten() 丢弃条目级错误；这里保留为证据后继续。
+                discovery.errors.push(CjDiscoveryError {
+                    path: dir.display().to_string(),
+                    reason: format!("dir-entry-error: {error}"),
+                });
+                continue;
+            }
+        };
         let path = entry.path();
         let file_name = path
             .file_name()
@@ -102,13 +207,11 @@ fn collect_cj_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), io::Error>
             if file_name == "target" || file_name == ".cache" || file_name == ".generated" {
                 continue;
             }
-            collect_cj_files(&path, out)?;
+            collect_cj_files(&path, discovery, injected);
         } else if path.extension().map(|e| e == CJ_EXTENSION).unwrap_or(false) {
-            out.push(path);
+            discovery.files.push(path);
         }
     }
-
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +345,36 @@ mod tests {
     fn list_source_files_empty_for_nonexistent_dir() {
         let files = list_source_files(Path::new("/nonexistent/path")).unwrap();
         assert!(files.is_empty());
+    }
+
+    #[test]
+    fn discover_source_files_reports_read_dir_error() {
+        let discovery = discover_source_files(Path::new("/nonexistent/path"));
+        assert!(discovery.files.is_empty());
+        // 旧 API 兼容路径忽略错误，但新 API 必须留下不可读证据。
+        assert_eq!(discovery.errors.len(), 1);
+        assert_eq!(discovery.errors[0].path, "/nonexistent/path");
+        assert!(
+            discovery.errors[0].reason.starts_with("read-dir-error:"),
+            "{:?}",
+            discovery.errors[0]
+        );
+    }
+
+    #[test]
+    fn discover_source_files_readable_fixture_has_no_errors() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("fixtures")
+            .join("cangjie")
+            .join("cjpm-basic")
+            .join("src");
+        let discovery = discover_source_files(&fixture);
+        assert!(discovery.errors.is_empty(), "{:?}", discovery.errors);
+        assert!(discovery.files.iter().any(|f| f.ends_with("main.cj")));
     }
 
     #[test]

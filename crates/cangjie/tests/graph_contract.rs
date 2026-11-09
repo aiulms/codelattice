@@ -281,7 +281,7 @@ fn constructor_basic_edge_kind_set() {
     assert_edge_kind(&data.edge_kinds, "ContainsPackage", 1);
     assert_edge_kind(&data.edge_kinds, "OwnsSource", 1);
     assert_edge_kind(&data.edge_kinds, "Defines", 9);
-    assert_edge_kind(&data.edge_kinds, "Uses", 2);
+    assert_edge_kind(&data.edge_kinds, "Calls", 2);
 }
 
 #[test]
@@ -306,7 +306,7 @@ fn constructor_basic_no_synthetic_constructor() {
     let data = collect_graph(&fixture_path("constructor-basic"));
     // All Init symbols should resolve to real Symbol nodes, not synthetic
     for triple in &data.edge_triples {
-        if triple.0 == "Uses" {
+        if triple.0 == "Calls" {
             // Uses edges should have real Symbol sources (with #arity for Inits)
             assert!(
                 !data.symbol_ids.contains(&triple.1) || triple.1.starts_with("sym:"),
@@ -328,7 +328,7 @@ fn constructor_basic_known_edges() {
     );
     assert_edge_exists(
         &data.edge_triples,
-        "Uses",
+        "Calls",
         "sym:src/main.cj:Function:main#0",
         "sym:src/main.cj:Struct:Point",
     );
@@ -416,7 +416,9 @@ fn portable_smoke_edge_kind_set() {
     assert_edge_kind(&data.edge_kinds, "ContainsPackage", 1);
     assert_edge_kind(&data.edge_kinds, "OwnsSource", 3);
     assert_edge_kind(&data.edge_kinds, "Defines", 20);
-    assert_edge_kind(&data.edge_kinds, "Uses", 5);
+    // 两条类型注解与八个唯一直接 callee 分开统计。
+    assert_edge_kind(&data.edge_kinds, "Uses", 2);
+    assert_edge_kind(&data.edge_kinds, "Calls", 8);
     assert_edge_kind(&data.edge_kinds, "Imports", 1);
 }
 
@@ -480,7 +482,7 @@ fn portable_smoke_cross_file_uses_edges() {
     );
     assert_edge_exists(
         &data.edge_triples,
-        "Uses",
+        "Calls",
         "sym:src/main.cj:Function:main#0",
         "sym:src/lib/types.cj:Struct:Size",
     );
@@ -493,31 +495,31 @@ fn portable_smoke_cross_file_uses_edges() {
     // Cross-file Uses: main → lib/math symbols
     assert_edge_exists(
         &data.edge_triples,
-        "Uses",
+        "Calls",
         "sym:src/main.cj:Function:main#0",
         "sym:src/lib/math.cj:Function:add#2",
     );
     assert_edge_exists(
         &data.edge_triples,
-        "Uses",
+        "Calls",
         "sym:src/main.cj:Function:main#0",
         "sym:src/lib/math.cj:Function:multiply#2",
     );
 }
 
 #[test]
-fn portable_smoke_same_file_uses_edges() {
+fn portable_smoke_same_file_call_edges() {
     let data = collect_graph(&fixture_path("portable-smoke"));
     // Same-file Uses: main → local helper/App
     assert_edge_exists(
         &data.edge_triples,
-        "Uses",
+        "Calls",
         "sym:src/main.cj:Function:main#0",
         "sym:src/main.cj:Function:helper#1",
     );
     assert_edge_exists(
         &data.edge_triples,
-        "Uses",
+        "Calls",
         "sym:src/main.cj:Function:main#0",
         "sym:src/main.cj:Class:App",
     );
