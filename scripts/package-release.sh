@@ -361,6 +361,7 @@ C_SUPPORT="$(echo "$PROFILE_JSON" | python3 -c 'import json,sys; print(str(json.
 CPP_SUPPORT="$(echo "$PROFILE_JSON" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["result"]["serverInfo"].get("cppSupport", False)).lower())')"
 PYTHON_SUPPORT="$(echo "$PROFILE_JSON" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["result"]["serverInfo"].get("pythonSupport", False)).lower())')"
 SHELL_SUPPORT="$(echo "$PROFILE_JSON" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["result"]["serverInfo"].get("shellSupport", False)).lower())')"
+OBJC_SUPPORT="$(echo "$PROFILE_JSON" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["result"]["serverInfo"].get("objcSupport", False)).lower())')"
 TOOL_COUNT="$(echo "$PROFILE_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["serverInfo"].get("toolCount",0))')"
 
 cat > "$STAGE_DIR/manifest.json" <<JSON
@@ -405,6 +406,7 @@ cat > "$STAGE_DIR/manifest.json" <<JSON
     "cppSupport": $CPP_SUPPORT,
     "pythonSupport": $PYTHON_SUPPORT,
     "shellSupport": $SHELL_SUPPORT,
+    "objcSupport": $OBJC_SUPPORT,
     "toolCount": $TOOL_COUNT
   }
 }
