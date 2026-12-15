@@ -171,3 +171,28 @@ fn request_normalizes_root_without_requiring_stringly_paths() {
     assert!(schedule.request.root.ends_with(leaf));
     assert_eq!(schedule.generated_at_ms, 0);
 }
+
+#[test]
+fn cangjie_same_metadata_still_invalidates_source_and_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut req = AnalysisRequest::new(tmp.path(), "cangjie");
+    for name in ["unit.cj", "cjpm.toml"] {
+        let file = tmp.path().join(name);
+        fs::write(&file, "old").unwrap();
+        let stamp = fs::metadata(&file).unwrap().modified().unwrap();
+        let first = build_schedule(&req).unwrap();
+        req = req
+            .with_previous_files(first.file_snapshot)
+            .with_previous_fingerprint(first.fingerprint.fingerprint);
+        fs::write(&file, "new").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        let changed = build_schedule(&req).unwrap();
+        assert_eq!(changed.decision.action, "fresh");
+        assert_eq!(changed.incremental_plan.summary.modified, 1);
+    }
+}

@@ -1343,37 +1343,10 @@ class Workbench(http.server.SimpleHTTPRequestHandler):
                                   "shell-source",
                                   {"file": fn, "field": "source", "value": ref})
         
-        # 9. adjacent_to 边（同父目录下的兄弟模块）
-        if include_unsupported and unsupported:
-            for pj in projects:
-                pj_path = pj.get("path", "")
-                pj_id = proj_path_to_id.get(pj_path)
-                if not pj_id: continue
-                pj_parent = os.path.dirname(pj_path)
-                for um in unsupported:
-                    um_path = um.get("path", "")
-                    um_parent = os.path.dirname(um_path)
-                    if pj_parent == um_parent and pj_path != um_path:
-                        um_id = unsup_path_to_id.get(um_path)
-                        if um_id:
-                            _add_edge("adjacent_to", pj_id, um_id, 0.4,
-                                      "sibling-module-boundary",
-                                      {"field": "parent", "value": os.path.basename(pj_parent)})
-                            _add_edge("unsupported_boundary", pj_id, um_id, 0.5,
-                                      "unsupported-adjacent-module",
-                                      {"field": "unsupported-language", "value": ", ".join(um.get("languages", []))})
-        
-        # 10. supported 项目之间的 adjacent_to（同父目录）
-        proj_list = [(pj.get("path",""), proj_path_to_id.get(pj.get("path",""))) for pj in projects]
-        for i, (p1, id1) in enumerate(proj_list):
-            if not id1: continue
-            for j, (p2, id2) in enumerate(proj_list):
-                if j <= i or not id2: continue
-                if os.path.dirname(p1) == os.path.dirname(p2) and p1 != p2:
-                    _add_edge("adjacent_to", id1, id2, 0.35,
-                              "sibling-projects",
-                              {"field": "parent", "value": os.path.basename(os.path.dirname(p1))})
-        
+        # 与原生图一致，同级导航复用 contains，边界仅挂到工作区，不传播到无关项目。
+        for um_id in unsup_path_to_id.values():
+            _add_edge("unsupported_boundary", ws_id, um_id, 0.45, "workspace-unsupported-boundary")
+
         # 构建 graph summary
         cross_project_edges = [e for e in edges if e["kind"] in ("depends_on", "imports", "script_refs", "config_refs")]
         auto_edges = [e for e in edges if e["kind"] in ("script_refs", "config_refs")]

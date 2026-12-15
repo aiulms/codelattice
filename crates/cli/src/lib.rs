@@ -15,6 +15,8 @@ mod arkts_bridge;
 mod bridge_format;
 mod c_bridge;
 mod cangjie_bridge;
+#[cfg(feature = "tree-sitter-cangjie")]
+mod cangjie_facts;
 mod cpp_bridge;
 mod engine_bridge;
 mod graph_projection;
@@ -27,9 +29,18 @@ mod mcp_json_helpers;
 mod mcp_node_helpers;
 mod mcp_risk_scoring;
 mod mcp_server;
+#[cfg(all(
+    feature = "tree-sitter-cangjie",
+    feature = "tree-sitter-c",
+    feature = "tree-sitter-cpp",
+    feature = "tree-sitter-objc",
+    feature = "tree-sitter-arkts"
+))]
+pub mod native_bindings;
 mod python_bridge;
 mod rust_bridge;
 mod shell_bridge;
+mod source_schedule;
 mod unified_types;
 mod webui_snapshot;
 mod workspace_analyze;
@@ -39,9 +50,8 @@ pub mod workspace_inspect;
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use language_detect::detect_language;
 use unified_types::{
@@ -1677,92 +1687,6 @@ fn scope_to_diff_mode(scope: &str, explicit: Option<&str>) -> Result<String, Str
     }
 }
 
-fn call_mcp_tool_via_current_binary(tool_name: &str, arguments: Value) -> Result<Value, String> {
-    let exe =
-        std::env::current_exe().map_err(|e| format!("无法定位当前 CodeLattice binary: {e}"))?;
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
-            "name": tool_name,
-            "arguments": arguments
-        }
-    });
-
-    let mut child = Command::new(exe)
-        .arg("mcp")
-        .env("CODELATTICE_MCP_TOOLSET", "full")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("无法启动 CodeLattice MCP 子进程: {e}"))?;
-
-    {
-        let stdin = child
-            .stdin
-            .as_mut()
-            .ok_or_else(|| "无法写入 MCP 子进程 stdin".to_string())?;
-        writeln!(stdin, "{request}").map_err(|e| format!("写入 MCP 请求失败: {e}"))?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("等待 MCP 子进程失败: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "MCP 子进程退出失败: status={} stderr={}",
-            output.status,
-            stderr.trim()
-        ));
-    }
-
-    let stdout =
-        String::from_utf8(output.stdout).map_err(|e| format!("MCP stdout 不是有效 UTF-8: {e}"))?;
-    let response_line = stdout
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .ok_or_else(|| "MCP 子进程没有返回 JSON-RPC 响应".to_string())?;
-    let response: Value = serde_json::from_str(response_line)
-        .map_err(|e| format!("MCP JSON-RPC 响应解析失败: {e}: {response_line}"))?;
-
-    if let Some(error) = response.get("error") {
-        return Err(format!("MCP 工具调用失败: {error}"));
-    }
-
-    let result = response
-        .get("result")
-        .ok_or_else(|| format!("MCP 响应缺少 result: {response}"))?;
-
-    let content_text = result
-        .get("content")
-        .and_then(|v| v.as_array())
-        .and_then(|items| items.first())
-        .and_then(|item| item.get("text"))
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| format!("MCP 响应缺少 content[0].text: {response}"))?;
-    let data: Value = serde_json::from_str(content_text)
-        .map_err(|e| format!("MCP 工具 JSON 内容解析失败: {e}: {content_text}"))?;
-
-    if result
-        .get("isError")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-    {
-        let message = data
-            .get("message")
-            .and_then(|v| v.as_str())
-            .or_else(|| data.get("error").and_then(|v| v.as_str()))
-            .unwrap_or("unknown MCP tool error");
-        return Err(format!("{tool_name} 返回错误: {message}"));
-    }
-
-    Ok(data)
-}
-
 fn severity_rank(level: &str) -> u8 {
     match level.to_ascii_lowercase().as_str() {
         "critical" => 4,
@@ -1815,7 +1739,15 @@ fn pick_detect_changes_risk(changed: &Value, assist: &Value) -> String {
 
 fn collect_untracked_files(root: &Path) -> Vec<String> {
     let output = Command::new("git")
-        .args(["ls-files", "--others", "--exclude-standard"])
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.quotePath=false",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+        ])
         .current_dir(root)
         .output();
     match output {
@@ -2749,6 +2681,8 @@ fn build_detect_changes_report(
         "language": language,
         "scope": scope,
         "diffMode": diff_mode,
+        "sourceView":changed["sourceView"],
+        "possiblyTruncated":changed["possiblyTruncated"],
         "summary": {
             "changedFileCount": changed_file_count,
             "changedSymbolCount": changed_symbol_count,
@@ -3260,209 +3194,39 @@ fn run_cangjie_analysis_with_trace(
     ),
     String,
 > {
-    use std::collections::{BTreeMap, HashSet};
-
+    use gitnexus_cangjie::graph::{inspect_cached, FileStore, ReuseStats, Stage};
     let total_start = std::time::Instant::now();
-
-    let stage_start = std::time::Instant::now();
-    let project = gitnexus_cangjie::project::build_project_model(root)
-        .map_err(|e| format!("Cangjie 项目模型构建失败: {e}"))?;
-    let project_model_ms = elapsed_ms(stage_start);
-
-    let stage_start = std::time::Instant::now();
-    let mut parsed_by_file = BTreeMap::new();
-    let mut symbols_by_file: BTreeMap<std::path::PathBuf, Vec<gitnexus_cangjie::CangjieSymbol>> =
-        BTreeMap::new();
-    let mut packages_by_file: BTreeMap<std::path::PathBuf, String> = BTreeMap::new();
-    let mut read_error_count = 0usize;
-    let mut parse_error_count = 0usize;
-    let mut symbol_error_count = 0usize;
-    let mut discovered_files = Vec::new();
-    let mut analyzed_files = Vec::new();
-    let mut failed_files: Vec<gitnexus_cangjie::graph::CangjieFileFailure> = Vec::new();
-
-    for file_path in &project.source_files {
-        let relative = file_path
-            .strip_prefix(&project.root)
-            .unwrap_or(file_path)
-            .to_string_lossy()
-            .to_string();
-        discovered_files.push(relative.clone());
-        let source = match std::fs::read_to_string(file_path) {
-            Ok(source) => source,
-            Err(error) => {
-                read_error_count += 1;
-                failed_files.push(gitnexus_cangjie::graph::CangjieFileFailure {
-                    file: relative,
-                    stage: "read".to_string(),
-                    reason: error.to_string(),
-                });
-                continue;
+    let mut start = total_start;
+    let mut times = [0; 6];
+    let (mut discovered, mut parsed) = (0, 0);
+    let mut store = cangjie_facts::open(root);
+    let mut reuse = ReuseStats::default();
+    let graph_output = inspect_cached(
+        root,
+        |stage, count| {
+            times[stage as usize] = elapsed_ms(start);
+            start = std::time::Instant::now();
+            match stage {
+                Stage::Project => discovered = count,
+                Stage::Parse => parsed = count,
+                _ => {}
             }
-        };
-        let tree = match gitnexus_cangjie::extractors::parse_cangjie_source(&source) {
-            Ok(tree) => tree,
-            Err(error) => {
-                parse_error_count += 1;
-                failed_files.push(gitnexus_cangjie::graph::CangjieFileFailure {
-                    file: relative,
-                    stage: "parse".to_string(),
-                    reason: error.to_string(),
-                });
-                continue;
-            }
-        };
-        // parser 返回 Tree 不代表解析成功：带 ERROR/MISSING 的恢复树会把
-        // 残缺声明当真实符号，必须按 parse 阶段失败记账并跳过提取。
-        if gitnexus_cangjie::extractors::tree_has_material_error_nodes(&tree, &source) {
-            parse_error_count += 1;
-            failed_files.push(gitnexus_cangjie::graph::CangjieFileFailure {
-                file: relative,
-                stage: "parse".to_string(),
-                reason: "tree-sitter recovery contains ERROR/MISSING nodes".to_string(),
-            });
-            continue;
-        }
-        match gitnexus_cangjie::extractors::extract_cangjie_symbols_from_tree(&source, &tree) {
-            Ok(symbols) => {
-                if let Some(package) =
-                    gitnexus_cangjie::extractors::imports::extract_package_name(&source)
-                {
-                    packages_by_file.insert(file_path.clone(), package);
-                }
-                symbols_by_file.insert(file_path.clone(), symbols);
-                analyzed_files.push(relative);
-            }
-            Err(error) => {
-                symbol_error_count += 1;
-                failed_files.push(gitnexus_cangjie::graph::CangjieFileFailure {
-                    file: relative,
-                    stage: "extract".to_string(),
-                    reason: error.to_string(),
-                });
-            }
-        }
-        parsed_by_file.insert(file_path.clone(), (source, tree));
+        },
+        store.as_mut().map(|s| s as &mut dyn FileStore),
+        &mut reuse,
+    )
+    .map_err(|e| format!("Cangjie 项目模型构建失败: {e}"))?;
+    if std::env::var("CODELATTICE_CJ_REUSE_TRACE").as_deref() == Ok("1") {
+        eprintln!("cj-reuse {}", json!(reuse));
     }
-    gitnexus_cangjie::extractors::symbol::apply_project_effective_visibility(&mut symbols_by_file);
-    let file_parse_ms = elapsed_ms(stage_start);
-
-    let stage_start = std::time::Instant::now();
-    let mut imports_by_file: BTreeMap<std::path::PathBuf, Vec<gitnexus_cangjie::CangjieImport>> =
-        BTreeMap::new();
-    for (file_path, (source, tree)) in &parsed_by_file {
-        let imports =
-            gitnexus_cangjie::extractors::extract_cangjie_imports(source, file_path, tree);
-        if !imports.is_empty() {
-            imports_by_file.insert(file_path.clone(), imports);
-        }
-    }
-    let import_extraction_ms = elapsed_ms(stage_start);
-
-    let stage_start = std::time::Instant::now();
-    let import_bindings =
-        gitnexus_cangjie::extractors::references::ImportBindingTable::build_with_packages(
-            &symbols_by_file,
-            &imports_by_file,
-            &project,
-            &packages_by_file,
-        );
-    let import_binding_ms = elapsed_ms(stage_start);
-
-    let stage_start = std::time::Instant::now();
-    let mut all_references = Vec::new();
-    let mut reference_error_count = 0usize;
-    let mut facts = std::collections::HashMap::new();
-    for (file_path, (source, tree)) in &parsed_by_file {
-        if let Some(symbols) = symbols_by_file.get(file_path) {
-            match gitnexus_cangjie::extractors::references::extract_with_facts(
-                source,
-                file_path,
-                symbols,
-                tree,
-                Some(&import_bindings),
-                &project.root,
-                &mut facts,
-            ) {
-                Ok(refs) => all_references.extend(refs),
-                Err(error) => {
-                    reference_error_count += 1;
-                    failed_files.push(gitnexus_cangjie::graph::CangjieFileFailure {
-                        file: file_path
-                            .strip_prefix(&project.root)
-                            .unwrap_or(file_path)
-                            .to_string_lossy()
-                            .to_string(),
-                        stage: "references".to_string(),
-                        reason: error.to_string(),
-                    });
-                }
-            }
-        }
-    }
-    let reference_extraction_ms = elapsed_ms(stage_start);
-
-    let stage_start = std::time::Instant::now();
-    let mut graph_output = gitnexus_cangjie::graph::emit_cangjie_graph(&project, &symbols_by_file);
-    graph_output.analysis = gitnexus_cangjie::graph::CangjieAnalysisReport {
-        complete: failed_files.is_empty(),
-        discovered_files,
-        analyzed_files,
-        reasons: failed_files
+    let failures = |stage: &str| {
+        graph_output
+            .analysis
+            .failed_files
             .iter()
-            .map(|failure| {
-                format!(
-                    "{}: {} failed: {}",
-                    failure.file, failure.stage, failure.reason
-                )
-            })
-            .collect(),
-        failed_files,
+            .filter(|f| f.stage == stage)
+            .count()
     };
-    // 文件发现失败必须进入共享完整性契约：这里的报告是 MCP/CLI 共同读取的
-    // 唯一来源，read_dir/目录项错误不能只由外层 scan 顺带发现。
-    let discovery = gitnexus_cangjie::project::discover_project_source_files(&project);
-    gitnexus_cangjie::graph::merge_discovery_into_analysis(
-        &mut graph_output.analysis,
-        &discovery,
-        &project.root,
-    );
-
-    gitnexus_cangjie::graph::attach_declaration_facts(
-        &mut graph_output,
-        facts,
-        &packages_by_file,
-        &project,
-        &import_bindings,
-    );
-    let (ref_edges, resolved_source_ids) = gitnexus_cangjie::graph::emit_cangjie_reference_edges(
-        &all_references,
-        &symbols_by_file,
-        &project.root,
-    );
-    graph_output.edges.extend(ref_edges);
-
-    let synthetic_nodes =
-        gitnexus_cangjie::graph::emit_synthetic_source_nodes(&all_references, &resolved_source_ids);
-    graph_output.nodes.extend(synthetic_nodes);
-
-    let import_edges =
-        gitnexus_cangjie::graph::emit_cangjie_import_edges(&imports_by_file, &project);
-    graph_output.edges.extend(import_edges);
-
-    let mut seen_edges: HashSet<(gitnexus_cangjie::graph::EdgeKind, String, String)> =
-        HashSet::new();
-    graph_output.edges.retain(|edge| {
-        seen_edges.insert((edge.kind, edge.source_id.clone(), edge.target_id.clone()))
-    });
-    graph_output.nodes.sort_by(|a, b| a.id.cmp(&b.id));
-    graph_output.edges.sort_by(|a, b| {
-        a.kind
-            .cmp(&b.kind)
-            .then_with(|| a.source_id.cmp(&b.source_id))
-            .then_with(|| a.target_id.cmp(&b.target_id))
-    });
-    let graph_build_ms = elapsed_ms(stage_start);
 
     let stage_start = std::time::Instant::now();
     let json_val =
@@ -3485,29 +3249,31 @@ fn run_cangjie_analysis_with_trace(
         "cangjie",
         root,
         elapsed_ms(total_start),
-        project.source_files.len(),
+        discovered,
         &nodes,
         &edges,
         json!({
-            "projectModelMs": project_model_ms,
-            "fileParseMs": file_parse_ms,
-            "importExtractionMs": import_extraction_ms,
-            "importBindingMs": import_binding_ms,
-            "referenceExtractionMs": reference_extraction_ms,
+            "projectModelMs": times[Stage::Project as usize],
+            "fileParseMs": times[Stage::Parse as usize],
+            "importExtractionMs": times[Stage::Imports as usize],
+            "importBindingMs": times[Stage::Bindings as usize],
+            "referenceExtractionMs": times[Stage::References as usize],
             "parsePassesPerFile": 1,
             "sourceReadPasses": 1,
-            "graphBuildMs": graph_build_ms,
+            "graphBuildMs": times[Stage::Graph as usize],
             "serializationMs": serialization_ms,
-            "parsedFileCount": parsed_by_file.len(),
-            "readErrorCount": read_error_count,
-            "parseErrorCount": parse_error_count,
-            "symbolErrorCount": symbol_error_count,
-            "referenceErrorCount": reference_error_count,
+            "fileReuse":reuse,
+            "parsedFileCount": reuse.parsed_files,
+            "validFileCount":parsed,
+            "readErrorCount": failures("read"),
+            "parseErrorCount": failures("parse"),
+            "symbolErrorCount": failures("extract"),
+            "referenceErrorCount": failures("references"),
             "diagnosticsExecuted": false
         }),
         vec![
             "Stage trace measures the static-only project-once Cangjie analyzer used by MCP jobs.",
-            "The MCP job path reads each Cangjie source once, parses it once, and skips optional SDK diagnostics.",
+            "The MCP job path reads each Cangjie source once in the analyzer, parses it at most once, and skips optional SDK diagnostics.",
         ],
     );
     if let Some(generated_from) = trace
@@ -3531,25 +3297,7 @@ fn run_cangjie_analysis(
     ),
     String,
 > {
-    let graph_output = gitnexus_cangjie::graph::inspect_cangjie_project(root)
-        .map_err(|e| format!("Cangjie 项目分析失败: {e}"))?;
-
-    let json_val =
-        serde_json::to_value(&graph_output).map_err(|e| format!("Cangjie JSON 序列化失败: {e}"))?;
-
-    let nodes: Vec<serde_json::Value> = json_val
-        .get("nodes")
-        .and_then(|n| n.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    let edges: Vec<serde_json::Value> = json_val
-        .get("edges")
-        .and_then(|e| e.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    Ok((json_val, nodes, edges))
+    run_cangjie_analysis_with_trace(root).map(|(graph, nodes, edges, _)| (graph, nodes, edges))
 }
 
 #[cfg(not(feature = "tree-sitter-cangjie"))]
@@ -7226,13 +6974,6 @@ pub fn run() {
                     std::process::exit(1);
                 }
             };
-            let lang = match resolve_language(&language, root_path) {
-                Ok(l) => l,
-                Err(e) => {
-                    eprintln!("{e}");
-                    std::process::exit(1);
-                }
-            };
             let selected_diff_mode = match scope_to_diff_mode(&scope, diff_mode.as_deref()) {
                 Ok(mode) => mode,
                 Err(e) => {
@@ -7241,6 +6982,17 @@ pub fn run() {
                 }
             };
 
+            let lang = if selected_diff_mode == "staged" {
+                language.clone()
+            } else {
+                match resolve_language(&language, root_path) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                }
+            };
             let mut changed_args = json!({
                 "root": root_path.to_string_lossy(),
                 "language": lang,
@@ -7254,88 +7006,20 @@ pub fn run() {
                 changed_args["baseRef"] = json!(base);
             }
 
-            let changed = match call_mcp_tool_via_current_binary(
-                "codelattice_changed_symbols",
-                changed_args.clone(),
-            ) {
-                Ok(data) => data,
-                Err(e) => {
-                    eprintln!("错误：CodeLattice changed_symbols 调用失败: {e}");
-                    std::process::exit(1);
-                }
-            };
-
-            let mut assist_args = json!({
-                "root": root_path.to_string_lossy(),
-                "language": lang,
-                "compact": compact
-            });
-            assist_args["diffMode"] = changed_args["diffMode"].clone();
-            if let Some(base) = &base_ref {
-                assist_args["baseRef"] = json!(base);
-            }
-
-            let assist = match call_mcp_tool_via_current_binary(
-                "codelattice_production_assist",
-                assist_args,
-            ) {
-                Ok(data) => data,
-                Err(e) => {
-                    eprintln!("错误：CodeLattice production_assist 调用失败: {e}");
-                    std::process::exit(1);
-                }
-            };
-
-            let output_language = changed
-                .get("language")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&language)
-                .to_string();
-            let untracked_files = if selected_diff_mode == "head" || scope == "all" {
-                collect_untracked_files(root_path)
-            } else {
-                Vec::new()
-            };
-
-            // workspace change intelligence：file ownership + cross-project impact
-            let changed_files_for_owners = changed
-                .get("changedFiles")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let untracked_file_values: Vec<Value> =
-                untracked_files.iter().map(|f| json!({"path": f})).collect();
-            let all_changed_for_owners: Vec<Value> = changed_files_for_owners
-                .iter()
-                .chain(untracked_file_values.iter())
-                .cloned()
-                .collect();
-            let file_owners = map_files_to_owners(&all_changed_for_owners, root_path);
-            let workspace_policy = WorkspaceImpactPolicy {
-                include_fixtures,
-                strict_workspace,
-            };
-            let workspace_impact =
-                compute_workspace_impact(root_path, &file_owners, workspace_policy);
-
-            let output = build_detect_changes_report(
-                root_path,
-                &output_language,
+            match mcp_server::review_view::cli(
+                &changed_args,
                 &scope,
-                &selected_diff_mode,
-                compact,
-                changed,
-                assist,
-                untracked_files,
-                workspace_impact,
-                file_owners,
-            );
-
-            let json = serde_json::to_string_pretty(&output).unwrap_or_else(|e| {
-                eprintln!("错误：detect-changes JSON 序列化失败: {e}");
-                std::process::exit(1);
-            });
-            println!("{json}");
+                WorkspaceImpactPolicy {
+                    include_fixtures,
+                    strict_workspace,
+                },
+            ) {
+                Ok(data) => println!("{}", serde_json::to_string_pretty(&data).unwrap()),
+                Err(e) => {
+                    eprintln!("错误：changed_symbols 审查失败 {e}");
+                    std::process::exit(1);
+                }
+            }
         }
 
         // ===== MCP stdio server =====
@@ -7478,5 +7162,34 @@ mod symbol_query_contract_tests {
         assert_eq!(all_complete["analysisStatus"], "complete");
         assert_eq!(all_complete["complete"], true);
         assert!(conclusion_scope(&all_complete).contains("complete supported"));
+    }
+}
+
+#[cfg(all(test, feature = "tree-sitter-cangjie"))]
+#[test]
+fn cangjie_trace_preserves_graph_and_partial_evidence() {
+    let root = tempfile::tempdir().unwrap();
+    let src = root.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/cangjie/platform-save");
+    for file in ["cjpm.toml", "src/main.cj"] {
+        std::fs::copy(sample.join(file), root.path().join(file)).unwrap();
+    }
+    for partial in [false, true] {
+        if partial {
+            std::fs::write(
+                src.join("broken.cj"),
+                "package platform_save\nfunc broken( {\n",
+            )
+            .unwrap();
+            std::fs::write(src.join("unreadable.cj"), [0xff]).unwrap();
+        }
+        let plain = run_cangjie_analysis(root.path()).unwrap();
+        let (graph, nodes, edges, trace) = run_cangjie_analysis_with_trace(root.path()).unwrap();
+        assert_eq!(graph["analysis"]["complete"], !partial);
+        assert_eq!(trace["stages"]["parseErrorCount"], usize::from(partial));
+        assert_eq!(trace["stages"]["readErrorCount"], usize::from(partial));
+        assert_eq!(trace["generatedFrom"]["diagnosticsExecuted"], false);
+        assert_eq!(plain, (graph, nodes, edges));
     }
 }

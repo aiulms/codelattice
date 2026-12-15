@@ -27,7 +27,7 @@ pub(super) fn brief(params: &Value) -> bool {
 pub(super) fn shorten(tools: &mut [Value]) {
     for tool in tools {
         let role=match tool["name"].as_str().unwrap_or("") {
-            "codelattice_symbol"=>"按 query 搜索。用 name 或 symbol 传名称或精确 ID 查 callers/callees/call_chains，重载可用 page 和 pageSize 翻页，同时返回定位、双向调用和风险。compact=false 展开。",
+            "codelattice_symbol"=>"按 query 搜索。用 name 或 symbol 传名称或精确 ID 查 callers/callees/call_chains，仓颉 evidence 查接口平台差异、注册回调与 bindings.json，重载可用 page 和 pageSize 翻页，同时返回定位、双向调用和风险。compact=false 展开。",
             "codelattice_change_review"=>"impact 按 symbol 评估静态影响，compact=false 展开。changed_symbols 查变更。",
             "codelattice_project"=>"项目概览与 job 分析。用 jobId 续查 job_status/job_detail。",
             "codelattice_workflow"=>"项目入门、提问与审阅。",

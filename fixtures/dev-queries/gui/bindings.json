@@ -1,0 +1,8 @@
+{
+  "project": ".",
+  "files": ["native/gui.h","native/display.c","native/view.m"],
+  "bindings": [
+    {"name":"measure","externalName":"gui_width","marker":"foreign","signature":"i32(i32)","header":"native/gui.h","definition":"native/display.c"},
+    {"name":"cursor","externalName":"gui_cursor","marker":"foreign","signature":"i32(i32)","header":"native/gui.h","definition":"native/view.m"}
+  ]
+}

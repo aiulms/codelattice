@@ -100,6 +100,8 @@ pub struct FileSnapshot {
     pub path: String,
     pub len: u64,
     pub modified_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_digest: Option<u64>,
     pub extension: Option<String>,
 }
 
@@ -185,12 +187,24 @@ impl std::fmt::Display for ScheduleError {
 impl std::error::Error for ScheduleError {}
 
 pub fn build_schedule(request: &AnalysisRequest) -> Result<AnalysisSchedule, ScheduleError> {
+    build_schedule_with_files(request, None)
+}
+
+/// 适配器可直接传入分析器发现的绝对路径，避免通用递归跳过显式源码根。
+pub fn build_schedule_with_files(
+    request: &AnalysisRequest,
+    paths: Option<&[PathBuf]>,
+) -> Result<AnalysisSchedule, ScheduleError> {
     let root = Path::new(&request.root);
     let canonical = canonical_root(root)?;
     let mut normalized = request.clone();
     normalized.root = canonical.to_string_lossy().to_string();
 
-    let (fingerprint, file_snapshot) = fingerprint_root_with_files(&canonical)?;
+    let (fingerprint, file_snapshot) = fingerprint_root_with_files(
+        &canonical,
+        matches!(request.language.as_str(), "cangjie" | "cj"),
+        paths,
+    )?;
     let decision = cache_decision(
         request.cache_intent,
         &request.previous_fingerprint,
@@ -214,15 +228,39 @@ pub fn build_schedule(request: &AnalysisRequest) -> Result<AnalysisSchedule, Sch
 }
 
 pub fn fingerprint_root(root: impl AsRef<Path>) -> Result<AnalysisFingerprint, ScheduleError> {
-    fingerprint_root_with_files(root.as_ref()).map(|(fingerprint, _)| fingerprint)
+    fingerprint_root_with_files(root.as_ref(), false, None).map(|(fingerprint, _)| fingerprint)
 }
 
 fn fingerprint_root_with_files(
     root: impl AsRef<Path>,
+    cangjie: bool,
+    paths: Option<&[PathBuf]>,
 ) -> Result<(AnalysisFingerprint, Vec<FileSnapshot>), ScheduleError> {
     let root = canonical_root(root.as_ref())?;
     let mut files = Vec::new();
-    collect_files(&root, &root, &mut files)?;
+    if let Some(paths) = paths {
+        for path in paths {
+            let rel = path
+                .strip_prefix(&root)
+                .ok()
+                .and_then(Path::to_str)
+                .filter(|_| path.canonicalize().is_ok_and(|p| p.starts_with(&root)))
+                .ok_or_else(|| {
+                    ScheduleError::Io(format!("unverified input: {}", path.display()))
+                })?;
+            let meta = fs::metadata(path).map_err(|e| ScheduleError::Io(e.to_string()))?;
+            if !meta.is_file() {
+                return Err(ScheduleError::Io(format!("not a file: {rel}")));
+            }
+            files.push(FileFact {
+                rel_path: rel.to_string(),
+                len: meta.len(),
+                modified_ms: meta.modified().ok().map(system_time_ms).unwrap_or_default(),
+            });
+        }
+    } else {
+        collect_files(&root, &root, &mut files, cangjie)?;
+    }
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
 
     let mut state = FNV_OFFSET;
@@ -230,7 +268,22 @@ fn fingerprint_root_with_files(
     let mut total_bytes = 0u64;
     let mut latest_modified_ms = 0u64;
 
+    let mut snapshot = Vec::with_capacity(files.len());
     for file in &files {
+        let mut entry = FileSnapshot::from(file);
+        // 仓颉整图命中会绕过文件事实层。必须先校验内容，避免同尺寸保时改写命中旧图。
+        if cangjie
+            && (entry.extension.as_deref() == Some("cj")
+                || Path::new(&file.rel_path).ends_with("cjpm.toml"))
+        {
+            let mut digest = FNV_OFFSET;
+            let bytes = fs::read(root.join(&file.rel_path))
+                .map_err(|e| ScheduleError::Io(e.to_string()))?;
+            hash_bytes(&mut digest, &bytes);
+            entry.content_digest = Some(digest);
+            hash_u64(&mut state, digest);
+        }
+        snapshot.push(entry);
         hash_bytes(&mut state, file.rel_path.as_bytes());
         hash_u64(&mut state, file.len);
         hash_u64(&mut state, file.modified_ms);
@@ -243,8 +296,6 @@ fn fingerprint_root_with_files(
             extensions.insert(ext.to_ascii_lowercase());
         }
     }
-
-    let snapshot = files.iter().map(FileSnapshot::from).collect();
 
     Ok((
         AnalysisFingerprint {
@@ -338,6 +389,7 @@ impl From<&FileFact> for FileSnapshot {
             path: file.rel_path.clone(),
             len: file.len,
             modified_ms: file.modified_ms,
+            content_digest: None,
             extension,
         }
     }
@@ -388,6 +440,7 @@ fn build_incremental_plan(
             Some(previous_file)
                 if previous_file.len == current_file.len
                     && previous_file.modified_ms == current_file.modified_ms
+                    && previous_file.content_digest == current_file.content_digest
                     && previous_file.extension == current_file.extension => {}
             Some(_) => dirty_files.push(build_dirty_file("modified", current_file)),
             None => dirty_files.push(build_dirty_file("added", current_file)),
@@ -566,7 +619,12 @@ fn canonical_root(root: &Path) -> Result<PathBuf, ScheduleError> {
         .map_err(|e| ScheduleError::Io(format!("cannot canonicalize {}: {e}", root.display())))
 }
 
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<FileFact>) -> Result<(), ScheduleError> {
+fn collect_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<FileFact>,
+    cangjie: bool,
+) -> Result<(), ScheduleError> {
     let entries = fs::read_dir(dir)
         .map_err(|e| ScheduleError::Io(format!("cannot read {}: {e}", dir.display())))?;
     for entry in entries {
@@ -574,14 +632,20 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<FileFact>) -> Result<(),
             entry.map_err(|e| ScheduleError::Io(format!("cannot read directory entry: {e}")))?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if should_skip_name(&name) {
+        // 仓颉允许源码包使用 build、out 等目录名，不能套用其他语言的跳过规则。
+        let skip = if cangjie {
+            name.starts_with('.') || name == "target"
+        } else {
+            should_skip_name(&name)
+        };
+        if skip {
             continue;
         }
         let metadata = entry
             .metadata()
             .map_err(|e| ScheduleError::Io(format!("cannot stat {}: {e}", path.display())))?;
         if metadata.is_dir() {
-            collect_files(root, &path, out)?;
+            collect_files(root, &path, out, cangjie)?;
         } else if metadata.is_file() {
             let rel = path
                 .strip_prefix(root)

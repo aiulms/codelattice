@@ -94,50 +94,70 @@ fn native(file: &str, source: &str, name: &str) -> Result<Vec<Value>> {
             continue;
         }
         if matches!(n.kind(), "function_definition" | "declaration") {
-            let Some(decl) = n.child_by_field_name("declarator") else {
-                continue;
-            };
-            let Some(ident) = decl.child_by_field_name("declarator") else {
-                continue;
-            };
-            if ident.utf8_text(source.as_bytes())? != name {
-                continue;
-            }
-            let mut parent = n.parent();
-            let mut linkage = false;
-            while let Some(p) = parent {
-                match p.kind() {
-                    "translation_unit" | "declaration_list" => {}
-                    "linkage_specification"
-                        if p.child_by_field_name("value")
-                            .and_then(|x| x.utf8_text(source.as_bytes()).ok())
-                            == Some("\"C\"") =>
-                    {
-                        linkage = true
-                    }
-                    _ => return Err(format!("conditional or nested symbol: {file}:{line}").into()),
+            // 同一条声明可有多个声明符，共享返回类型与存储修饰符。不能只看首项。
+            for decl in n.children_by_field_name("declarator", &mut n.walk()) {
+                let mut ident = decl;
+                while let Some(child) = ident.child_by_field_name("declarator").or_else(|| {
+                    (ident.kind() == "parenthesized_declarator")
+                        .then(|| ident.named_child(0))
+                        .flatten()
+                }) {
+                    ident = child;
                 }
-                parent = p.parent();
+                if ident.utf8_text(source.as_bytes())? != name {
+                    continue;
+                }
+                // 指针返回值、变量及复杂嵌套不能当成定宽整数函数。
+                if decl.kind() != "function_declarator"
+                    || decl.child_by_field_name("declarator") != Some(ident)
+                {
+                    return Err(format!(
+                        "unsupported declarator: {file}:{}",
+                        ident.start_position().row + 1
+                    )
+                    .into());
+                }
+                let line = ident.start_position().row + 1;
+                let mut parent = n.parent();
+                let mut linkage = false;
+                while let Some(p) = parent {
+                    match p.kind() {
+                        "translation_unit" | "declaration_list" => {}
+                        "linkage_specification"
+                            if p.child_by_field_name("value")
+                                .and_then(|x| x.utf8_text(source.as_bytes()).ok())
+                                == Some("\"C\"") =>
+                        {
+                            linkage = true
+                        }
+                        _ => {
+                            return Err(
+                                format!("conditional or nested symbol: {file}:{line}").into()
+                            )
+                        }
+                    }
+                    parent = p.parent();
+                }
+                if matches!(ext, "cpp" | "cc") && !linkage {
+                    return Err("C++ linkage unproven".into());
+                }
+                if n.named_children(&mut n.walk()).any(|k| {
+                    k.kind() == "storage_class_specifier"
+                        && k.utf8_text(source.as_bytes()) == Ok("static")
+                }) {
+                    return Err("internal linkage".into());
+                }
+                let ret = n
+                    .child_by_field_name("type")
+                    .ok_or("return type")?
+                    .utf8_text(source.as_bytes())?;
+                let args = decl
+                    .child_by_field_name("parameters")
+                    .ok_or("parameters")?
+                    .utf8_text(source.as_bytes())?;
+                let sig = signature(ret, args, false).ok_or("unsupported native signature")?;
+                found.push(json!({"file":file,"line":line,"role":if n.kind()=="function_definition"{"definition"}else{"declaration"},"signature":sig,"externC":linkage}));
             }
-            if matches!(ext, "cpp" | "cc") && !linkage {
-                return Err("C++ linkage unproven".into());
-            }
-            if n.named_children(&mut n.walk()).any(|k| {
-                k.kind() == "storage_class_specifier"
-                    && k.utf8_text(source.as_bytes()) == Ok("static")
-            }) {
-                return Err("internal linkage".into());
-            }
-            let ret = n
-                .child_by_field_name("type")
-                .ok_or("return type")?
-                .utf8_text(source.as_bytes())?;
-            let args = decl
-                .child_by_field_name("parameters")
-                .ok_or("parameters")?
-                .utf8_text(source.as_bytes())?;
-            let sig = signature(ret, args, false).ok_or("unsupported native signature")?;
-            found.push(json!({"file":file,"line":line,"role":if n.kind()=="function_definition"{"definition"}else{"declaration"},"signature":sig,"externC":linkage}));
             continue;
         }
         stack.extend(n.named_children(&mut n.walk()));
@@ -152,13 +172,6 @@ pub fn run(path: &Path, name: &str) -> Result<Value> {
         .parent()
         .ok_or("manifest directory")?
         .to_owned();
-    let links: Vec<_> = manifest["bindings"]
-        .as_array()
-        .ok_or("missing bindings")?
-        .iter()
-        .filter(|b| b["name"] == name)
-        .collect();
-    let binding = one(&links).ok_or("missing or ambiguous explicit binding")?;
     let graph = inspect_cangjie_project(&relative(&root, &manifest["project"])?)?;
     if !graph.analysis.complete {
         return Err("incomplete Cangjie project".into());
@@ -169,7 +182,46 @@ pub fn run(path: &Path, name: &str) -> Result<Value> {
         .filter(|n| n.label == name && n.properties["symbolKind"] == "function")
         .collect();
     let node = one(&candidates).ok_or("missing or ambiguous Cangjie function")?;
-    let props = &node.properties;
+    let callers: Vec<_> = graph
+        .edges
+        .iter()
+        .filter(|e| e.kind == EdgeKind::Calls && e.target_id == node.id)
+        .map(|e| &e.source_id)
+        .collect();
+    let locations: Vec<_> = graph.nodes.iter().filter(|n| callers.contains(&&n.id))
+        .map(|n|json!({"id":n.id,"file":n.properties["sourcePath"],"line":n.properties["startLine"]})).collect();
+    let mut answer = resolve(&root, &manifest, name, &node.properties)?;
+    answer["callers"] = json!(locations);
+    answer["callerIds"] = json!(callers);
+    Ok(answer)
+}
+
+/// 只核实清单范围内的外部符号和签名。清单映射不等于真实链接成功。
+pub(crate) fn resolve(root: &Path, manifest: &Value, name: &str, props: &Value) -> Result<Value> {
+    let links: Vec<_> = manifest["bindings"]
+        .as_array()
+        .ok_or("missing bindings")?
+        .iter()
+        .filter(|b| b["name"] == name)
+        .collect();
+    let binding = one(&links).ok_or("missing or ambiguous explicit binding")?;
+    let external = match binding.get("externalName") {
+        None => name,
+        Some(v) => v
+            .as_str()
+            .filter(|n| !n.is_empty() && n.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()))
+            .ok_or("invalid external name")?,
+    };
+    if manifest["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b.get("externalName").unwrap_or(&b["name"]) == external)
+        .count()
+        != 1
+    {
+        return Err("ambiguous external name".into());
+    }
     let marker = props["abiMarker"].as_str().ok_or("missing foreign/@C")?;
     if !props["condition"].is_null()
         || marker != binding["marker"]
@@ -188,11 +240,24 @@ pub fn run(path: &Path, name: &str) -> Result<Value> {
     )
     .ok_or("unsupported Cangjie signature")?;
     let mut facts = Vec::new();
-    for f in manifest["files"].as_array().ok_or("missing files")? {
+    let files = manifest["files"].as_array().ok_or("missing files")?;
+    if files.len() > 64 {
+        return Err("binding scope exceeds 64 files".into());
+    }
+    let mut remaining = 8 * 1024 * 1024u64;
+    for f in files {
+        let path = relative(root, f)?;
+        let meta = path.metadata()?;
+        if !meta.is_file() {
+            return Err("expected native file".into());
+        }
+        remaining = remaining
+            .checked_sub(meta.len())
+            .ok_or("native scope exceeds 8 MiB")?;
         facts.extend(native(
             f.as_str().ok_or("path")?,
-            &fs::read_to_string(relative(&root, f)?)?,
-            name,
+            &fs::read_to_string(path)?,
+            external,
         )?);
     }
     let by_role = |r: &str| facts.iter().filter(|f| f["role"] == r).collect::<Vec<_>>();
@@ -222,16 +287,8 @@ pub fn run(path: &Path, name: &str) -> Result<Value> {
             return Err("ArkTS named import not proven".into());
         }
     }
-    let callers: Vec<_> = graph
-        .edges
-        .iter()
-        .filter(|e| e.kind == EdgeKind::Calls && e.target_id == node.id)
-        .map(|e| &e.source_id)
-        .collect();
-    let locations: Vec<_> = graph.nodes.iter().filter(|n| callers.contains(&&n.id))
-        .map(|n|json!({"id":n.id,"file":n.properties["sourcePath"],"line":n.properties["startLine"]})).collect();
     Ok(
-        json!({"status":"static_binding","callers":locations,"name":name,"binding":binding,"cangjie":props,"callerIds":callers,"native":facts,
+        json!({"status":"static_binding","externalName":external,"name":name,"binding":binding,"cangjie":props,"native":facts,
         "scope":"manifest files only","runtimeVerified":false,"unverified":["actual linker inputs","ArkTS runtime registration and conversion"]}),
     )
 }

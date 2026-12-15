@@ -1718,46 +1718,19 @@ pub fn build_workspace_graph(root: &Path, redact_root: bool) -> Result<Workspace
     // 过滤 dangling edges：确保 source/target 都指向已有节点
     edges.retain(|e| all_node_ids.contains(&e.source) && all_node_ids.contains(&e.target));
 
-    // 按清单相对路径固定单条弱边的存储方向，不表达依赖或反向传播。
-    let project_ids: Vec<&str> = project_node_ids.values().map(|s| s.as_str()).collect();
-    for i in 0..project_ids.len() {
-        for j in (i + 1)..project_ids.len() {
-            edge_id_counter += 1;
-            edges.push(WorkspaceEdge {
-                id: format!("edge:{}", edge_id_counter),
-                kind: "adjacent_to".to_string(),
-                source: project_ids[i].to_string(),
-                target: project_ids[j].to_string(),
-                confidence: 0.35,
-                reason: "sibling-projects".to_string(),
-                evidence: None,
-            });
-        }
-    }
-
-    // supported ↔ unsupported 边界 unsupported_boundary
-    let supported_projects: Vec<&WorkspaceNode> = nodes
-        .iter()
-        .filter(|n| n.kind == "project" && n.supported)
-        .collect();
-    let unsupported_projects: Vec<&WorkspaceNode> = nodes
-        .iter()
-        .filter(|n| n.kind == "project" && !n.supported)
-        .collect();
-
-    for sup in &supported_projects {
-        for unsup in &unsupported_projects {
-            edge_id_counter += 1;
-            edges.push(WorkspaceEdge {
-                id: format!("edge:{}", edge_id_counter),
-                kind: "unsupported_boundary".to_string(),
-                source: sup.id.clone(),
-                target: unsup.id.clone(),
-                confidence: 0.45,
-                reason: "supported-unsupported-boundary".to_string(),
-                evidence: None,
-            });
-        }
+    // 同工作区的导航从 workspace → contains 按需枚举，不能据此推断项目间依赖。
+    // 未支持项目是工作区覆盖边界。只记录一次，避免按支持项目数重复或制造影响路径。
+    for node in nodes.iter().filter(|n| n.kind == "project" && !n.supported) {
+        edge_id_counter += 1;
+        edges.push(WorkspaceEdge {
+            id: format!("edge:{edge_id_counter}"),
+            kind: "unsupported_boundary".into(),
+            source: root_id.clone(),
+            target: node.id.clone(),
+            confidence: 0.45,
+            reason: "workspace-unsupported-boundary".into(),
+            evidence: None,
+        });
     }
 
     // 最终 dangling edge 过滤
@@ -1768,6 +1741,8 @@ pub fn build_workspace_graph(root: &Path, redact_root: bool) -> Result<Workspace
     let summary = compute_summary(&nodes, &edges, &project_node_ids);
 
     let cautions = vec![
+        "Use workspace contains for sibling navigation; co-membership is not dependency evidence"
+            .to_string(),
         "static analysis only".to_string(),
         "no runtime proof".to_string(),
         "scripts executed: false".to_string(),

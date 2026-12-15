@@ -36,6 +36,8 @@ class MixedCache(unittest.TestCase):
         self.args = dict(root=str(self.root), language="rust")
         (self.root / "Cargo.toml").write_text('[package]\nname="sample_check"\nversion="0.1.0"\nedition="2021"\n')
         self.git("init", "-q")
+        # Rust 模块解析必须能从暂存区本身读到清单。
+        self.git("add", "Cargo.toml")
 
     def git(self, *args):
         sp.run(["git", *args], cwd=self.root, env=self.env, check=True)
@@ -120,7 +122,9 @@ class MixedCache(unittest.TestCase):
 
     def test_restart_modified_and_added(self):
         self.write(BEFORE + "pub fn add_new() -> u64 { before() }\n")
-        self.review()
+        # 工作树旧缓存必须由工作树查询预热，暂存视图有单独的缓存身份。
+        with HARNESS["session"](BIN, self.home) as (call, _, _):
+            call("project_overview", **self.args)
         self.write(AFTER, "extra")
         with HARNESS["session"](BIN, self.home) as (call, _, _):
             hit = call("calls_from", symbol="add_new", **self.args)

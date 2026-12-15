@@ -175,6 +175,24 @@ impl ArtifactCache {
         }
     }
 
+    /// 读取单槽文件，不提升到进程缓存。文件名只定位槽位，必须比对完整键和版本。
+    pub fn read_verified(&self, key: &CacheKey, max_bytes: u64) -> Option<AnalysisArtifact> {
+        let file = fs::File::open(self.persistent_path(key)?).ok()?;
+        if file.metadata().ok()?.len() > max_bytes {
+            return None;
+        }
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        file.take(max_bytes).read_to_end(&mut bytes).ok()?;
+        let artifact: AnalysisArtifact = serde_json::from_slice(&bytes).ok()?;
+        if artifact.error.is_some()
+            || artifact.cache_key.as_deref() != Some(serde_json::to_string(key).ok()?.as_str())
+        {
+            return None;
+        }
+        Some(artifact)
+    }
+
     pub fn get(&mut self, key: &CacheKey) -> Option<&AnalysisArtifact> {
         if self.memory.contains_key(key) {
             self.stats_hits += 1;

@@ -288,6 +288,16 @@ pub fn scan_manifests(root: &Path) -> ScanResult {
     }
 }
 
+/// 仅供无 root 请求核实启动目录，不能展开工作区成员或向上猜测。
+pub fn is_standalone_package(path: &Path) -> bool {
+    parse_cargo_toml(path).is_ok_and(|m| {
+        m.workspace.is_none()
+            && m.package
+                .and_then(|p| p.name)
+                .is_some_and(|n| !n.trim().is_empty())
+    })
+}
+
 /// 解析单个 Cargo.toml 文件
 fn parse_cargo_toml(path: &Path) -> Result<CargoToml, Diagnostic> {
     let content = std::fs::read_to_string(path).map_err(|e| Diagnostic {

@@ -76,3 +76,22 @@ pub(super) fn requires_full(mode: ReadMode, language: &str, change: Option<&Stal
         || language == "cangjie"
         || matches!(change, Some(StaleReason::MixedFiles))
 }
+
+/// job 读取源码和图进入门面之间可能再次编辑。无法核对时不发布此快照。
+pub(super) fn verify_job(trace: Option<&Value>, schedule: &Value) -> Result<(), String> {
+    let before = trace.and_then(|v| v["sourceFingerprint"].as_str());
+    if before.is_none() || before != scheduler_fingerprint(schedule).as_deref() {
+        return Err(
+            "Cangjie source changed or fingerprint unavailable. Retry the project job.".into(),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn job_rejects_unverified_or_changed_sources() {
+    let schedule = json!({"fingerprint":{"fingerprint":"after"}});
+    assert!(verify_job(None, &schedule).is_err());
+    assert!(verify_job(Some(&json!({"sourceFingerprint":"before"})), &schedule).is_err());
+    assert!(verify_job(Some(&json!({"sourceFingerprint":"after"})), &schedule).is_ok());
+}

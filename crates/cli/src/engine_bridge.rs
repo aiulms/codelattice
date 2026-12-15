@@ -27,7 +27,7 @@ pub struct ProjectAnalysisRun {
     pub analysis_trace: Option<serde_json::Value>,
 }
 
-fn graph_counts(
+pub(crate) fn graph_counts(
     nodes: &[serde_json::Value],
     edges: &[serde_json::Value],
 ) -> (usize, usize, usize, usize) {
@@ -183,7 +183,14 @@ pub fn run_project_analysis_once(
             (graph, nodes, edges, Some(trace))
         }
         "cangjie" => {
-            let (graph, nodes, edges, trace) = crate::run_cangjie_analysis_with_trace(root)?;
+            // 预热发布时核对任务开始的源码版本，核对失败仍保留分析报告。
+            use gitnexus_analysis_scheduler::AnalysisRequest;
+            let fingerprint =
+                crate::source_schedule::build_schedule(&AnalysisRequest::new(root, normalized))
+                    .ok()
+                    .map(|s| s.fingerprint.fingerprint);
+            let (graph, nodes, edges, mut trace) = crate::run_cangjie_analysis_with_trace(root)?;
+            trace["sourceFingerprint"] = serde_json::json!(fingerprint);
             (graph, nodes, edges, Some(trace))
         }
         _ => unreachable!(),
@@ -863,6 +870,17 @@ impl LanguageAdapter for ProjectOnceBridgeAdapter {
 
     fn discover_files(&self, root: &str) -> Result<Vec<FileUnit>, String> {
         let root_path = Path::new(root);
+        #[cfg(feature = "tree-sitter-cangjie")]
+        let files = if self.language == "cangjie" && root_path.join("cjpm.toml").is_file() {
+            crate::source_schedule::inputs(root_path)?
+                .into_iter()
+                .filter(|p| p.extension().is_some_and(|e| e == "cj"))
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect()
+        } else {
+            find_files_recursive(root_path, self.extensions, 8)
+        };
+        #[cfg(not(feature = "tree-sitter-cangjie"))]
         let files = find_files_recursive(root_path, self.extensions, 8);
         Ok(files
             .into_iter()

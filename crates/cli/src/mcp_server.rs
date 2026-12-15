@@ -33,9 +33,15 @@
 //! Safety: path deny list, output path restrictions (/tmp only for export).
 //!         Tools advertise permission hints; source writes and project-code execution are not performed.
 
+mod ai_query;
 mod cj_chains;
+mod cj_evidence;
+mod cold_start;
+mod source_windows;
+pub(crate) use cold_start::automatic as coordinate_auto_job;
 mod daily;
 mod freshness;
+pub(crate) mod review_view;
 use freshness::ReadMode;
 mod memory;
 #[cfg(test)]
@@ -104,18 +110,21 @@ impl crate::mcp_job::FacadeCacheWarmer for McpCacheWarmer {
         // Build cache entry directly from job artifacts
         let (entry, meta) = build_warm_cache_entry_from_result(&canonical, language, result)?;
         let cache_key_str = format!("{}:{}:{}", key.root, key.language, key.strict);
-        save_persistent(
-            &cache_key_str,
-            &key.root,
-            &key.language,
-            entry.analyze_result.as_ref(),
-            &entry.file_mtimes,
-            &entry.manifest_hashes,
-            &entry.docs_mtimes,
-            scheduler_fingerprint(&entry.scheduler),
-            &entry.scheduler_files,
-            entry.analysis_duration_ms,
-        );
+        // 恢复者只安装自己的进程内索引，不重写来源文件。
+        if result.executor_mode != "persistent-restore" {
+            save_persistent(
+                &cache_key_str,
+                &key.root,
+                &key.language,
+                entry.analyze_result.as_ref(),
+                &entry.file_mtimes,
+                &entry.manifest_hashes,
+                &entry.docs_mtimes,
+                scheduler_fingerprint(&entry.scheduler),
+                &entry.scheduler_files,
+                entry.analysis_duration_ms,
+            );
+        }
         let mut cache = self
             .cache
             .lock()
@@ -125,9 +134,7 @@ impl crate::mcp_job::FacadeCacheWarmer for McpCacheWarmer {
         Ok(meta)
     }
 }
-use gitnexus_analysis_scheduler::{
-    build_schedule, AnalysisRequest, AnalysisScope, CacheIntent, FileSnapshot,
-};
+use gitnexus_analysis_scheduler::{AnalysisRequest, AnalysisScope, CacheIntent, FileSnapshot};
 use gitnexus_workspace_model::impact::{cross_project_impact, ImpactDirection, ImpactTarget};
 use gitnexus_workspace_model::{build_workspace_graph, scan_workspace_inventory, ProjectInfo};
 use serde::Serialize;
@@ -1757,7 +1764,7 @@ const CODELATTICE_CACHE_VERSION: &str = "0.17.0-beta.1";
 // 单独版本化 adapter 语义，避免使其它语言的持久缓存全部失效。
 const OBJC_SEMANTICS_VERSION: u32 = 1;
 // 仓颉 parser 与 Calls/Uses 契约更新：源码未变也不能复用旧图，其他语言不失效。
-const CANGJIE_SEMANTICS_VERSION: u32 = 1;
+const CANGJIE_SEMANTICS_VERSION: u32 = 4;
 
 /// 构建可写入 McpCache 的完整图谱缓存条目。
 ///
@@ -2120,6 +2127,9 @@ fn build_warm_cache_entry_from_result(
         .collect();
 
     let scheduler = build_scheduler_metadata(canonical, language, false, None, None);
+    if matches!(language, "cangjie" | "cj") {
+        freshness::verify_job(analysis_trace_from_rust.as_ref(), &scheduler.value)?;
+    }
     let metadata_ms = metadata_start.elapsed().as_millis() as u64;
     let doc_scan_start = Instant::now();
     graph_view.doc_scanner = Some(std::sync::Arc::new(DocScanner::build(canonical)));
@@ -2222,7 +2232,7 @@ fn build_scheduler_metadata(
         request = request.with_previous_files(files);
     }
 
-    match build_schedule(&request) {
+    match crate::source_schedule::build_schedule(&request) {
         Ok(schedule) => {
             let file_snapshot = schedule.file_snapshot.clone();
             match serde_json::to_value(schedule)
@@ -2388,6 +2398,7 @@ fn scan_file_mtimes(root: &Path, language: &str) -> HashMap<String, u64> {
         root: &Path,
         root_canonical: &Path,
         canonical_identity: bool,
+        docs_only: bool,
         visited: &mut BTreeSet<PathBuf>,
         mtimes: &mut HashMap<String, u64>,
     ) {
@@ -2432,6 +2443,7 @@ fn scan_file_mtimes(root: &Path, language: &str) -> HashMap<String, u64> {
                         root,
                         root_canonical,
                         canonical_identity,
+                        docs_only,
                         visited,
                         mtimes,
                     );
@@ -2447,7 +2459,7 @@ fn scan_file_mtimes(root: &Path, language: &str) -> HashMap<String, u64> {
                         continue;
                     }
                     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                    if SOURCE_EXTENSIONS.contains(&ext) {
+                    if (!docs_only || ext == "md") && SOURCE_EXTENSIONS.contains(&ext) {
                         if let Ok(meta) = std::fs::metadata(&path) {
                             if let Ok(modified) = meta.modified() {
                                 let ms = modified
@@ -2470,11 +2482,33 @@ fn scan_file_mtimes(root: &Path, language: &str) -> HashMap<String, u64> {
     } else {
         root
     };
+    // 仓颉源与清单按 CJPM 实际范围跟踪。保留既有 Markdown 更新检测。
+    let mut docs_only = false;
+    #[cfg(feature = "tree-sitter-cangjie")]
+    if matches!(language, "cangjie" | "cj") {
+        if let Ok(paths) = crate::source_schedule::inputs(&root_canonical) {
+            docs_only = true;
+            for path in paths {
+                if let (Ok(rel), Ok(time)) = (
+                    path.strip_prefix(&root_canonical),
+                    std::fs::metadata(&path).and_then(|m| m.modified()),
+                ) {
+                    mtimes.insert(
+                        rel.to_string_lossy().into_owned(),
+                        time.duration_since(SystemTime::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis() as u64,
+                    );
+                }
+            }
+        }
+    }
     walk_dir(
         snapshot_root,
         snapshot_root,
         &root_canonical,
         canonical_identity,
+        docs_only,
         &mut BTreeSet::new(),
         &mut mtimes,
     );
@@ -2627,7 +2661,7 @@ fn persistent_cache_filename(root: &str, language: &str) -> String {
 /// Controlled by CODELATTICE_CACHE_DIR env. Defaults to ~/.cache/codelattice.
 /// Disable explicitly with CODELATTICE_CACHE=off.
 /// Returns None if persistent caching is explicitly disabled.
-fn get_persistent_cache_dir() -> Option<PathBuf> {
+pub(crate) fn get_persistent_cache_dir() -> Option<PathBuf> {
     // Check if caching is explicitly disabled
     if std::env::var("CODELATTICE_CACHE").as_deref() == Ok("off") {
         return None;
@@ -2816,6 +2850,9 @@ fn try_load_persistent(
         }
     };
 
+    if std::env::var("CODELATTICE_CJ_REUSE_TRACE").as_deref() == Ok("1") && language == "cangjie" {
+        eprintln!("cj-decode");
+    }
     // Version check — truly invalid, delete
     if entry.version != CODELATTICE_CACHE_VERSION {
         eprintln!(
@@ -2837,7 +2874,7 @@ fn try_load_persistent(
     }
 
     // Root match check — compare stored canonical root with current canonical root
-    if entry.root != canonical_root.to_string_lossy().as_ref() {
+    if entry.language != language || entry.root != canonical_root.to_string_lossy().as_ref() {
         return PersistentLookupResult::Miss;
     }
 
@@ -3383,6 +3420,7 @@ fn now_epoch_ms() -> u64 {
 
 /// Two-layer analysis cache: process-local memory + persistent disk.
 struct McpCache {
+    index_diff: Option<review_view::IndexContext>,
     /// In-memory layer (existing v0.3 behavior, enhanced).
     entries: HashMap<CacheKey, CacheEntry>,
     total_hits: u64,
@@ -3398,6 +3436,7 @@ struct McpCache {
 impl McpCache {
     fn new() -> Self {
         McpCache {
+            index_diff: None,
             entries: HashMap::new(),
             total_hits: 0,
             total_misses: 0,
@@ -3450,11 +3489,7 @@ impl McpCache {
                 &format!("Cannot canonicalize: {}", root.display()),
             )
         })?;
-        let key = CacheKey {
-            root: canonical.to_string_lossy().to_string(),
-            language: language.to_string(),
-            strict,
-        };
+        let key = self.review_cache_key(&canonical, language, strict);
         let cache_key_str = format!("{}:{}:{}", key.root, key.language, key.strict);
         let mut stale_reason_for_meta: Option<String> = None;
         let mut previous_scheduler_fingerprint_for_fresh: Option<String> = None;
@@ -4153,6 +4188,8 @@ impl McpCache {
             }
         }
 
+        // 覆盖冷建到原子发布，持有者退出后自动释放，命中路径不等锁。
+        let _cold_claim = cold_start::claim(&cache_key_str, language, mode);
         // Layer 2: Check persistent disk cache
         let mut persistent_stale_context = PersistentStaleContext::default();
         let persistent_result = try_load_persistent(
@@ -5268,6 +5305,12 @@ fn run_subcommand_with_timeout(args: &[&str], _timeout: Duration) -> Result<Valu
 
     let stdout = stdout_thread.join().unwrap_or_default();
     let _stderr = stderr_thread.join().unwrap_or_default();
+    // 仅转发显式启用的计数器，不把分析器其他输出混入协议。
+    if std::env::var("CODELATTICE_CJ_REUSE_TRACE").as_deref() == Ok("1") {
+        for line in _stderr.lines().filter(|l| l.starts_with("cj-reuse ")) {
+            eprintln!("{line}");
+        }
+    }
 
     if !status.success() {
         return Err(mcp_error(
@@ -6136,6 +6179,10 @@ fn handle_symbol_search_with_boundary(
         }
         if let Some(node) = id.as_str().and_then(|id| gv.nodes_by_id.get(id)) {
             daily::annotate(matches.last_mut().unwrap(), node);
+            matches.last_mut().unwrap()["endLine"] = node["properties"]
+                .get("lineEnd")
+                .unwrap_or(&node["properties"]["endLine"])
+                .clone();
         }
     }
     let query_tokens = tokenize_for_match(query);
@@ -10602,6 +10649,16 @@ fn parse_git_diff(diff_output: &str) -> Vec<FileChange> {
 
         // Detect file-level change kinds
         if let Some(ref mut fc) = current_file {
+            // 以路径头覆盖含空格的 diff --git 首行；纯改名没有 +++ 行。
+            if fc.hunks.is_empty() {
+                if let Some(name) = line
+                    .strip_prefix("+++ b/")
+                    .or_else(|| line.strip_prefix("rename to "))
+                    .or_else(|| line.strip_prefix("--- a/"))
+                {
+                    fc.path = name.trim_end_matches('\t').to_owned();
+                }
+            }
             if line.starts_with("new file mode ") {
                 fc.change_kind = "added".to_string();
             } else if line.starts_with("deleted file mode ") {
@@ -10737,7 +10794,13 @@ fn map_hunks_to_symbols(
                     if sym_start == 0 && sym_end == 0 {
                         continue;
                     }
-                    let overlaps = hunk_start <= sym_end && hunk_end >= sym_start;
+                    // 纯删除的锚点在新侧第 n 与 n+1 行之间。必须两行都在同一
+                    // 幸存声明内，文件开头、声明边界和尾部删除都不能借用相邻符号。
+                    let overlaps = if hunk.new_count == 0 {
+                        sym_start > 0 && sym_start <= hunk_start && hunk_start < sym_end
+                    } else {
+                        hunk_start <= sym_end && hunk_end >= sym_start
+                    };
                     if overlaps {
                         let sym_id = sym["id"].as_str().unwrap_or("").to_string();
                         if seen_symbol_ids.contains(&sym_id) {
@@ -10893,6 +10956,7 @@ fn find_git_root_upwards(start: &std::path::Path) -> Option<std::path::PathBuf> 
 }
 
 fn detect_changed_symbols(
+    frozen: Option<&str>,
     git_root: &std::path::Path,
     analysis_root: &std::path::Path,
     gv: &GraphView,
@@ -10903,61 +10967,16 @@ fn detect_changed_symbols(
     snippet_ctx: usize,
     limit: usize,
 ) -> Result<Value, Value> {
-    // Run git diff
-    let mut args: Vec<String> = vec!["diff".to_string()];
-
-    match diff_mode {
-        "staged" if base_ref.is_none() => args.push("--staged".to_string()),
-        "unstaged" => { /* default git diff is unstaged */ }
-        // base-ref 存在时 diffMode 的 ref 选择被 base 替代（下方
-        // --merge-base <base>），此处不再 push HEAD —— `git diff HEAD
-        // --merge-base <base>` 会被 git 解释为 HEAD 与 base 的共同
-        // 祖先对比 HEAD，恒为空 diff（2026-08-26 修复）。
-        "head" if base_ref.is_none() => args.extend(["HEAD"].iter().map(|s| s.to_string())),
-        _ => { /* working-tree = staged + unstaged, default git diff */ }
-    }
-
-    if let Some(base) = base_ref {
-        // `git diff <base>`：与 base 对比工作树。原来的 `{base}...`（三点）
-        // 需要 base...HEAD 两个 ref 才合法，单独 `HEAD~1...` 会触发 git
-        // usage 错误（2026-08-26 外部评审实测）。--merge-base 与 base...HEAD
-        // 语义等价且单 ref 合法。
-        args.push("--merge-base".to_string());
-        args.push(base.to_string());
-    }
-
-    if let Ok(relative_root) = analysis_root.strip_prefix(git_root) {
-        let relative = relative_root.to_string_lossy();
-        if !relative.is_empty() {
-            args.push(format!("--relative={relative}"));
-        }
-    }
-
-    // Add common flags for machine-readable output
-    args.push("--unified=0".to_string());
-    args.push("--no-color".to_string());
-    args.push("--".to_string()); // separator before paths
-
-    let output = std::process::Command::new("git")
-        .args(&args)
-        .current_dir(git_root)
-        .output()
-        .map_err(|e| mcp_error("git_error", &format!("Failed to run git diff: {e}")))?;
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !output.status.success() && !stderr.is_empty() {
-        // Git diff may return non-zero for some edge cases but still produce output
-        // Only error if there's no stdout
-        if output.stdout.is_empty() {
-            return Err(mcp_error(
-                "git_error",
-                &format!("git diff failed: {stderr}"),
-            ));
-        }
-    }
-
-    let diff_text = String::from_utf8_lossy(&output.stdout);
-    let changes = parse_git_diff(&diff_text);
+    let changes = if let Some(diff) = frozen {
+        parse_git_diff(diff)
+    } else {
+        parse_git_diff(&review_view::working_diff(
+            git_root,
+            analysis_root,
+            diff_mode,
+            base_ref,
+        )?)
+    };
 
     let root_str = analysis_root;
     let (matched_symbols, unknown_hunks) = map_hunks_to_symbols(
@@ -10970,6 +10989,7 @@ fn detect_changed_symbols(
         limit,
     );
 
+    let symbol_count_reached = matched_symbols.len() >= limit;
     // Build changed files summary
     let changed_files: Vec<Value> = changes
         .iter()
@@ -11008,6 +11028,8 @@ fn detect_changed_symbols(
             "renamedFileCount": renamed_files.len(),
         },
         "diffMode": diff_mode,
+        "sourceView": {"kind":if frozen.is_some(){"index"}else{"worktree"}},
+        "possiblyTruncated":symbol_count_reached,
         "baseRef": base_ref,
         "previewOnly": true,
         "noWrites": true,
@@ -11016,6 +11038,9 @@ fn detect_changed_symbols(
 
 /// Handle `codelattice_changed_symbols` MCP tool.
 fn handle_changed_symbols(cache: &mut McpCache, params: &Value) -> Result<Value, Value> {
+    if review_view::staged(params) && cache.index_diff.is_none() {
+        return review_view::tool(cache, params, handle_changed_symbols);
+    }
     let root = params["root"]
         .as_str()
         .ok_or_else(|| mcp_error("missing_parameter", "Missing required parameter: root"))?;
@@ -11027,10 +11052,10 @@ fn handle_changed_symbols(cache: &mut McpCache, params: &Value) -> Result<Value,
     let compact = params["compact"].as_bool().unwrap_or(true);
     let include_snippet = params["includeSnippet"].as_bool().unwrap_or(true);
     let snippet_ctx = params["snippetContext"].as_u64().unwrap_or(2).min(10) as usize;
-    let limit = params["limit"].as_u64().unwrap_or(100).min(500) as usize;
+    let limit = params["limit"].as_u64().unwrap_or(100).clamp(1, 5000) as usize;
     check_language_feature(language)?;
 
-    let git_root = if let Some(git_root) = find_git_root_upwards(&validated) {
+    let git_root = if let Some(git_root) = cache.review_git_root(&validated) {
         git_root
     } else {
         return Err(mcp_error_with_hint(
@@ -11045,6 +11070,7 @@ fn handle_changed_symbols(cache: &mut McpCache, params: &Value) -> Result<Value,
         cache.lookup_analysis(&validated, language, false, ReadMode::Review)?;
 
     let diff_result = detect_changed_symbols(
+        cache.index_diff.as_ref().map(|i| i.diff.as_str()),
         &git_root,
         &validated,
         &gv,
@@ -11062,6 +11088,9 @@ fn handle_changed_symbols(cache: &mut McpCache, params: &Value) -> Result<Value,
 /// Production assist dry-run: aggregates quality, impact, and symbol info
 /// for a quick project health check. Read-only, no file writes.
 fn handle_production_assist(cache: &mut McpCache, params: &Value) -> Result<Value, Value> {
+    if review_view::staged(params) && cache.index_diff.is_none() {
+        return review_view::tool(cache, params, handle_production_assist);
+    }
     let root = params["root"]
         .as_str()
         .ok_or_else(|| mcp_error("missing_parameter", "Missing required parameter: root"))?;
@@ -11174,13 +11203,14 @@ fn handle_production_assist(cache: &mut McpCache, params: &Value) -> Result<Valu
         (info, false, vec![], 0)
     } else {
         // Auto-detect from git diff
-        if let Some(git_root) = find_git_root_upwards(&validated) {
+        if let Some(git_root) = cache.review_git_root(&validated) {
             match detect_changed_symbols(
+                cache.index_diff.as_ref().map(|i| i.diff.as_str()),
                 &git_root,
                 &validated,
                 &gv,
-                "working-tree",
-                None,
+                params["diffMode"].as_str().unwrap_or("working-tree"),
+                params["baseRef"].as_str(),
                 true,  // compact
                 false, // no snippets in auto mode
                 2,
@@ -11200,6 +11230,7 @@ fn handle_production_assist(cache: &mut McpCache, params: &Value) -> Result<Valu
                         .unwrap_or(0) as usize;
                     (syms, true, hunks, fc)
                 }
+                Err(e) if params.get("diffMode").is_some() => return Err(e),
                 Err(_) => {
                     // git diff failed — not a hard error, just warn
                     (vec![], false, vec![], 0)
@@ -13528,6 +13559,7 @@ fn handle_review_plan(cache: &mut McpCache, params: &Value) -> Result<Value, Val
                 }).collect()
             } else if let Some(git_root) = find_git_root_upwards(&validated) {
                 detect_changed_symbols(
+                    cache.index_diff.as_ref().map(|i| i.diff.as_str()),
                     &git_root,
                     &validated,
                     &gv,
@@ -13545,6 +13577,7 @@ fn handle_review_plan(cache: &mut McpCache, params: &Value) -> Result<Value, Val
             };
             let uhunks: Vec<Value> = if let Some(git_root) = find_git_root_upwards(&validated) {
                 detect_changed_symbols(
+                    cache.index_diff.as_ref().map(|i| i.diff.as_str()),
                     &git_root,
                     &validated,
                     &gv,
@@ -14363,6 +14396,7 @@ fn tools_list() -> Value {
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "diffMode":{"type":"string","enum":["working-tree","staged","unstaged","head"]},
                        "changedSymbols": {
                            "type": "array",
                            "items": { "type": "string" },
@@ -14837,17 +14871,19 @@ fn tools_list() -> Value {
             },
             {
                 "name": "codelattice_symbol",
-                "description": "Symbol-level queries for a SINGLE project root after root selection. Use search/context when you know a symbol or name; use callers/callees/call_chains for relationships and flow. For large projects, use mode=job to submit an engine-backed analysis job with progress tracking, then mode=job_status and mode=job_detail.",
+                "description": "Symbol-level queries for a SINGLE project root after root selection. Use search/context when you know a symbol or name; use callers/callees/call_chains for relationships and flow. Cangjie evidence checks interfaces, registrations and bindings.json. For large projects, use mode=job to submit an engine-backed analysis job with progress tracking, then mode=job_status and mode=job_detail.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Absolute path to project root. Required for search/context/callers/callees/graph/job; not needed for job_status/job_detail." },
-                        "mode": { "type": "string", "enum": ["search", "context", "callers", "callees", "call_chains", "graph", "job", "job_status", "job_detail", "job_cancel"], "default": "search", "description": "Query mode. call_chains returns readable static paths; job_status/job_detail use jobId only after a job response." },
+                        "mode": { "type": "string", "enum": ["search", "context", "callers", "callees", "call_chains", "evidence", "source", "graph", "job", "job_status", "job_detail", "job_cancel"], "default": "search", "description": "Query mode. call_chains returns readable static paths; job_status/job_detail use jobId only after a job response." },
                         "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": false },
                         "jobId": { "type": "string", "description": "Required for job_status and job_detail; root is not required for these modes" },
                         "page": { "type": "integer", "default": 0, "minimum": 0, "description": "job_detail page index" },
                         "pageSize": { "type": "integer", "default": 50, "minimum": 1, "maximum": 200, "description": "job_detail page size" },
+                        "file":{"type":"string","description":"Relative filter for source"},
+                        "line":{"type":"integer","minimum":1,"description":"source with file, read around line"},
                         "name": { "type": "string", "description": "Symbol name or exact ID for context, callers, callees and call_chains" },
                         "symbol": { "type": "string", "description": "Alias of name for callers, callees and call_chains" },
                         "direction": {"type":"string","enum":["both","upstream","downstream"]},
@@ -14871,6 +14907,7 @@ fn tools_list() -> Value {
                         "root": { "type": "string", "description": "Absolute path to project root — must be a single project directory, not a workspace root. Required except for job_status/job_detail." },
                         "mode": { "type": "string", "enum": ["changed_symbols", "impact", "production_assist", "breaking_change", "consistency", "full_review", "native_review", "safe_cleanup_review", "dead_code", "reachability", "external_api", "framework_entries", "release_check", "docs_tests", "config_examples", "root_cause", "job", "job_status", "job_detail", "job_cancel"], "default": "impact", "description": "Review mode. job_status/job_detail use jobId and do not need root." },
                         "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "diffMode":{"type":"string","enum":["working-tree","staged","unstaged","head"],"description":"staged reads index blobs; unstaged compares index to worktree"},
                         "compact": { "type": "boolean", "default": false },
                         "jobId": { "type": "string", "description": "Required for job_status and job_detail; root is not required for these modes" },
                         "page": { "type": "integer", "default": 0, "minimum": 0, "description": "job_detail page index" },
@@ -15170,8 +15207,9 @@ fn filter_tools_by_toolset(tools_val: &mut Value, toolset: McpToolset) {
     if let Some(tools) = tools_val.get_mut("tools").and_then(|t| t.as_array_mut()) {
         tools.retain(|t| is_tool_allowed_in_toolset(t["name"].as_str().unwrap_or(""), toolset));
         if toolset == McpToolset::Ai {
-            if daily::enabled() {
+            if ai_query::enabled() {
                 daily::shorten(tools);
+                ai_query::describe(tools);
             }
             tools.sort_by_key(|t| {
                 let name = t["name"].as_str().unwrap_or("");
@@ -20203,10 +20241,14 @@ fn handle_request(request: &Value, cache: &mut McpCache) -> Option<Value> {
                 "codelattice_rename_preview" => handle_rename_preview(cache, &arguments),
                 "codelattice_cache_status" => handle_cache_status(cache, &arguments),
                 "codelattice_cache_clear" => handle_cache_clear(cache, &arguments),
-                "codelattice_production_assist" => handle_production_assist(cache, &arguments),
+                "codelattice_production_assist" => {
+                    review_view::guard(&arguments, || handle_production_assist(cache, &arguments))
+                }
                 "codelattice_compare_runs" => handle_compare_runs(cache, &arguments),
                 "codelattice_cache_prewarm" => handle_cache_prewarm(cache, &arguments),
-                "codelattice_changed_symbols" => handle_changed_symbols(cache, &arguments),
+                "codelattice_changed_symbols" => {
+                    review_view::guard(&arguments, || handle_changed_symbols(cache, &arguments))
+                }
                 "codelattice_project_insights" => handle_project_insights(cache, &arguments),
                 "codelattice_review_plan" => handle_review_plan(cache, &arguments),
                 "codelattice_dead_code_candidates" => {
@@ -20243,7 +20285,9 @@ fn handle_request(request: &Value, cache: &mut McpCache) -> Option<Value> {
                 }
                 "codelattice_project" => handle_project(cache, &arguments),
                 "codelattice_symbol" => handle_symbol(cache, &arguments),
-                "codelattice_change_review" => handle_change_review(cache, &arguments),
+                "codelattice_change_review" => {
+                    review_view::guard(&arguments, || handle_change_review(cache, &arguments))
+                }
                 "codelattice_cleanup" => handle_cleanup(cache, &arguments),
                 "codelattice_workspace" => handle_workspace(cache, &arguments),
                 "codelattice_release_check" => handle_release_check(cache, &arguments),
@@ -26868,6 +26912,10 @@ fn facade_auto_job_check(
     // - 大项目 cache miss 走 async job，返回 analyzing/jobId
     // - 大项目 cache hit 时 get_or_analyze 直接返回 top-N（无需走本函数）
 
+    let small_project_threshold = 10usize;
+    if cold_start::direct(root, language, small_project_threshold) {
+        return None;
+    }
     let probe = cache.probe_analysis_cache(Path::new(root), language, false);
     let probe_status = probe["status"].as_str().unwrap_or("miss");
 
@@ -26947,14 +26995,18 @@ fn facade_auto_job_check(
     };
 
     // 小项目允许同步跑，避免过度 job 化
-    let small_project_threshold = 10usize;
     if file_count <= small_project_threshold {
         return None;
     }
 
     let estimate = crate::mcp_job::estimate_analysis_duration(file_count, language, probe_status);
 
-    match crate::mcp_job::submit_project_job(root, language, "serial") {
+    let auto_cold = language == "cangjie"
+        && probe_status == "miss"
+        && params["strict"] != true
+        && params["force"] != true
+        && params["forceRefresh"] != true;
+    match crate::mcp_job::submit_with_policy(root, language, "serial", auto_cold) {
         Ok(job_resp) => {
             let job_id = job_resp["jobId"].as_str().unwrap_or("").to_string();
             Some(with_contract(json!({
@@ -28724,6 +28776,8 @@ fn handle_symbol_with_routing(
             "callees",
             "graph",
             "call_chains",
+            "evidence",
+            "source",
             "job",
             "job_status",
             "job_detail",
@@ -28819,8 +28873,14 @@ fn handle_symbol_with_routing(
     }
     let analysis_params = &effective_params;
 
+    if mode == "source" {
+        return source_windows::query(&validated_root, analysis_params);
+    }
     // 分析面 mode 的自动 job 化：大项目 cache miss → 异步 job
-    if matches!(mode, "search" | "context" | "callers" | "callees" | "graph") {
+    if matches!(
+        mode,
+        "search" | "context" | "callers" | "callees" | "graph" | "evidence"
+    ) {
         if let Some(auto_job_resp) = facade_auto_job_check(
             cache,
             root,
@@ -28834,6 +28894,13 @@ fn handle_symbol_with_routing(
         }
     }
 
+    if ai_query::brief(params) {
+        return ai_query::lookup(cache, &validated_root, language, analysis_params);
+    }
+    if mode == "evidence" {
+        return cj_evidence::query(cache, &validated_root, language, analysis_params)
+            .map(|v| tool_result(&v));
+    }
     if matches!(mode, "callers" | "callees")
         && (daily::brief(params)
             || (daily::enabled()
@@ -29165,6 +29232,9 @@ fn handle_symbol_with_routing(
 // ── codelattice_change_review ────────────────────────────────────────
 
 fn handle_change_review(cache: &mut McpCache, params: &Value) -> Result<Value, Value> {
+    if review_view::staged(params) && cache.index_diff.is_none() {
+        return review_view::tool(cache, params, handle_change_review);
+    }
     let mode = params["mode"].as_str().unwrap_or("impact");
     let compact = facade_compact_default(params);
     let requested_language = params["language"].as_str().unwrap_or("auto");
@@ -29222,26 +29292,28 @@ fn handle_change_review(cache: &mut McpCache, params: &Value) -> Result<Value, V
     }
 
     let validated_root = validate_root_path(root)?;
-    if let Some(route) = workspace_auto_route_decision(
-        cache,
-        root,
-        requested_language,
-        params,
-        "codelattice_change_review",
-        mode,
-    ) {
-        match route {
-            Ok(route) => {
-                let mut routed_params = params.clone();
-                routed_params["root"] = json!(route.selected_root);
-                routed_params["language"] = json!(route.selected_language);
-                let routed_result = handle_change_review(cache, &routed_params)?;
-                return Ok(attach_root_router_to_tool_result(
-                    routed_result,
-                    route.router,
-                ));
+    if cache.index_diff.is_none() {
+        if let Some(route) = workspace_auto_route_decision(
+            cache,
+            root,
+            requested_language,
+            params,
+            "codelattice_change_review",
+            mode,
+        ) {
+            match route {
+                Ok(route) => {
+                    let mut routed_params = params.clone();
+                    routed_params["root"] = json!(route.selected_root);
+                    routed_params["language"] = json!(route.selected_language);
+                    let routed_result = handle_change_review(cache, &routed_params)?;
+                    return Ok(attach_root_router_to_tool_result(
+                        routed_result,
+                        route.router,
+                    ));
+                }
+                Err(guidance) => return Ok(tool_result(&guidance)),
             }
-            Err(guidance) => return Ok(tool_result(&guidance)),
         }
     }
     let language_owned = resolve_auto_language_for_root(&validated_root, requested_language)?;
@@ -29252,18 +29324,20 @@ fn handle_change_review(cache: &mut McpCache, params: &Value) -> Result<Value, V
     let analysis_params = &effective_params;
 
     // 分析面 mode 的自动 job 化：大项目 cache miss → 异步 job
-    if matches!(
-        mode,
-        "impact"
-            | "breaking_change"
-            | "consistency"
-            | "full_review"
-            | "native_review"
-            | "safe_cleanup_review"
-            | "dead_code"
-            | "reachability"
-            | "whatif"
-    ) {
+    if cache.index_diff.is_none()
+        && matches!(
+            mode,
+            "impact"
+                | "breaking_change"
+                | "consistency"
+                | "full_review"
+                | "native_review"
+                | "safe_cleanup_review"
+                | "dead_code"
+                | "reachability"
+                | "whatif"
+        )
+    {
         if let Some(auto_job_resp) = facade_auto_job_check(
             cache,
             root,
@@ -29280,7 +29354,12 @@ fn handle_change_review(cache: &mut McpCache, params: &Value) -> Result<Value, V
     let (mut inner, underlying): (Value, Vec<&str>) = match mode {
         "changed_symbols" => {
             let r = handle_changed_symbols(cache, analysis_params)?;
-            (unwrap_tool_result(&r), vec!["codelattice_changed_symbols"])
+            let mut data = unwrap_tool_result(&r);
+            review_view::attach_owners(&mut data, &validated_root);
+            if daily::brief(params) {
+                return Ok(tool_result(&review_view::brief(data)));
+            }
+            (data, vec!["codelattice_changed_symbols"])
         }
         "impact" => {
             let mut impact_params = analysis_params.clone();
@@ -32886,7 +32965,9 @@ pub fn run_mcp_server() -> Result<(), String> {
             let mode_str = arguments["mode"].as_str().unwrap_or("");
             if is_control_plane_call(tool_name, &arguments) {
                 let response = match handle_control_plane_call(tool_name, &arguments) {
-                    Some(Ok(result)) => make_response(&id, result),
+                    Some(Ok(result)) => {
+                        make_response(&id, ai_query::status(tool_name, &arguments, result))
+                    }
                     Some(Err(err)) => make_response(
                         &id,
                         json!({
@@ -32906,7 +32987,7 @@ pub fn run_mcp_server() -> Result<(), String> {
             let _ = (root_str, lang_str, mode_str);
 
             active_tool_calls.fetch_add(1, Ordering::SeqCst);
-            let request_for_worker = request.clone();
+            let request_for_worker = request;
             let cache_for_worker = Arc::clone(&cache);
             let response_tx_for_worker = response_tx.clone();
             let ready = wake.clone();
@@ -32919,21 +33000,9 @@ pub fn run_mcp_server() -> Result<(), String> {
                 .stack_size(16 * 1024 * 1024)
                 .spawn(move || {
                     let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        match cache_for_worker.lock() {
-                            Ok(mut cache) => handle_request(&request_for_worker, &mut cache),
-                            Err(_) => {
-                                let id =
-                                    request_for_worker.get("id").cloned().unwrap_or(Value::Null);
-                                Some(make_error_response(
-                                    &id,
-                                    -32000,
-                                    "Internal MCP cache lock is poisoned",
-                                ))
-                            }
-                        }
+                        ai_query::dispatch(request_for_worker, &cache_for_worker)
                     }))
                     .unwrap_or_else(|_| {
-                        let id = request_for_worker.get("id").cloned().unwrap_or(Value::Null);
                         Some(make_error_response(
                             &id,
                             -32000,

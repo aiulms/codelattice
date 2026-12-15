@@ -44,7 +44,7 @@ gitnexus-shell = { path = "../shell" }
 gitnexus-workspace-model = { path = "../workspace-model" }
 gitnexus-analysis-engine = { path = "../analysis-engine" }
 
+tempfile = "3"
 [dev-dependencies]
 assert_cmd = "2"
 predicates = "3"
-tempfile = "3"

@@ -6,7 +6,7 @@
 use super::CangjieParseError;
 
 /// Kinds of top-level symbols extractable from Cangjie source files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CangjieSymbolKind {
     Function,
     Class,
@@ -38,7 +38,7 @@ impl std::fmt::Display for CangjieSymbolKind {
 ///
 /// `Unknown` 只用于无法从 AST/所属类型确定的情况；不得把它折算成
 /// public 或 private。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CangjieVisibility {
     Public,
     Protected,
@@ -60,7 +60,7 @@ impl CangjieVisibility {
 }
 
 /// 可见性结论的来源，供消费者区分确定声明与派生/未知结论。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VisibilitySource {
     Explicit,
     LanguageDefault,
@@ -80,7 +80,7 @@ impl VisibilitySource {
 }
 
 /// A top-level symbol extracted from a Cangjie source file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct CangjieSymbol {
     pub kind: CangjieSymbolKind,
     pub name: String,

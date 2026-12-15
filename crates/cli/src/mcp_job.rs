@@ -102,6 +102,14 @@ pub struct McpJobHandle {
     pub completed_at_ms: Option<u64>,
     pub error: Option<String>,
     pub reused_existing_job: bool,
+    auto_cold: bool,
+}
+
+impl McpJobHandle {
+    // 等待与恢复只做校验，不把另一个进程的分析算在本任务上。
+    fn analyzed_locally(&self) -> bool {
+        !self.auto_cold || self.progress.as_ref().is_some_and(|p| p.cache_misses > 0)
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -218,10 +226,23 @@ impl McpJobRegistry {
     }
 
     pub fn submit(&self, root: &str, language: &str, mode: &str) -> McpJobHandle {
+        self.submit_policy(root, language, mode, false)
+    }
+    fn submit_policy(
+        &self,
+        root: &str,
+        language: &str,
+        mode: &str,
+        auto_cold: bool,
+    ) -> McpJobHandle {
         let key = Self::dedup_key(root, language, mode);
         let mut jobs = self.jobs.lock().unwrap();
 
         for job in jobs.values() {
+            // 显式分析不能被一个仅准备恢复快照的自动任务替代。
+            if !auto_cold && job.auto_cold {
+                continue;
+            }
             if Self::dedup_key(&job.root, &job.language, &job.mode) == key {
                 if matches!(job.status, JobStatus::Running | JobStatus::Queued) {
                     let mut deduped = job.clone();
@@ -249,6 +270,7 @@ impl McpJobRegistry {
             completed_at_ms: None,
             error: None,
             reused_existing_job: false,
+            auto_cold,
         };
         jobs.insert(job_id, handle.clone());
         handle
@@ -302,8 +324,22 @@ impl McpJobRegistry {
                 if is_terminal_status(j.status) {
                     return;
                 }
+                // 自动续查依赖可用快照。发布失败（如分析期间改源）不能宣告就绪。
+                if j.auto_cold && summary["facadeCacheReady"] != true {
+                    j.error = Some(
+                        summary["facadeCacheWarmError"]
+                            .as_str()
+                            .unwrap_or("snapshot unavailable, retry query")
+                            .to_owned(),
+                    );
+                    j.status = JobStatus::Failed;
+                    if let Some(progress) = j.progress.as_mut() {
+                        progress.stage = "warm_failed".into();
+                    }
+                } else {
+                    j.status = JobStatus::Succeeded;
+                }
                 j.summary = Some(summary);
-                j.status = JobStatus::Succeeded;
                 j.completed_at_ms = Some(now_ms());
                 self.finish(&mut jobs, job_id);
             }
@@ -387,7 +423,7 @@ impl McpJobRegistry {
                 "coverageVerified": false
             },
             "analysisSemantics": {
-                "staticAnalysisExecuted": true,
+                "staticAnalysisExecuted": handle.analyzed_locally(),
                 "targetCodeExecuted": false,
                 "targetScriptsExecuted": false,
                 "runtimeProof": false
@@ -483,7 +519,7 @@ impl McpJobRegistry {
                 Some(JobStatus::Queued) => "queued", _ => "unknown",
             },
             "analysisSemantics": {
-                "staticAnalysisExecuted": true, "targetCodeExecuted": false,
+                "staticAnalysisExecuted": handle.analyzed_locally(), "targetCodeExecuted": false,
                 "targetScriptsExecuted": false, "runtimeProof": false, "coverageProof": false
             }
         })
@@ -517,7 +553,15 @@ impl McpJobRegistry {
             .collect()
     }
 
-    /// 列出匹配 root/language 的已 succeeded job，用于闭环检查
+    /// 任一同根同语言任务都保留原探测流程，避免跳过已有的续查提示。
+    pub(crate) fn has_root_job(&self, root: &str, language: &str) -> bool {
+        self.jobs
+            .lock()
+            .unwrap()
+            .values()
+            .any(|j| j.root == root && (j.language == language || j.language == "auto"))
+    }
+
     pub fn list_succeeded_jobs(&self, root: &str, language: &str) -> Vec<McpJobHandle> {
         let jobs = self.jobs.lock().unwrap();
         jobs.values()
@@ -576,12 +620,12 @@ impl McpJobRegistry {
                 "coverageVerified": false
             },
             "analysisSemantics": {
-                "staticAnalysisExecuted": true,
+                "staticAnalysisExecuted": handle.analyzed_locally(),
                 "targetCodeExecuted": false,
                 "targetScriptsExecuted": false,
                 "runtimeProof": false,
                 "coverageProof": false,
-                "explanation": "CodeLattice executed static analysis only. It did NOT run target project code."
+                "explanation": if handle.analyzed_locally() {"CodeLattice executed static analysis only. It did NOT run target project code."} else {"No local analysis executed. Check progress and summary.snapshotSource."}
             },
             "cacheStats": cache_stats(),
             "nextActions": match handle.status {
@@ -714,7 +758,16 @@ pub fn cache_store(key: gitnexus_analysis_engine::cache::CacheKey, artifact: &An
 /// 异步提交 project analysis job：spawn 后台 worker thread，立即返回 job handle。
 /// 分析在后台执行，通过 job_status/job_detail 查询进度和结果。
 pub fn submit_project_job(root: &str, language: &str, mode: &str) -> Result<Value, String> {
-    let handle = MCP_JOBS.submit(root, language, mode);
+    submit_with_policy(root, language, mode, false)
+}
+
+pub(crate) fn submit_with_policy(
+    root: &str,
+    language: &str,
+    mode: &str,
+    auto_cold: bool,
+) -> Result<Value, String> {
+    let handle = MCP_JOBS.submit_policy(root, language, mode, auto_cold);
 
     if handle.reused_existing_job {
         return Ok(MCP_JOBS.to_response(&handle));
@@ -840,22 +893,29 @@ fn spawn_project_job_worker(
             return;
         }
 
-        MCP_JOBS.update_progress(
-            &job_id,
-            McpJobProgress {
-                stage: "executing".into(),
-                completed_units: 0,
-                total_units: 1,
-                failed_units: 0,
-                elapsed_ms: 0,
-                executor_mode: "project-once".into(),
-                cache_hits: 0,
-                cache_misses: 0,
-            },
-        );
-
+        let auto_cold = MCP_JOBS.get(&job_id).is_some_and(|h| h.auto_cold);
         let start = std::time::Instant::now();
-        let project_run =
+        let progress = |stage: &str, misses| {
+            MCP_JOBS.update_progress(&job_id, McpJobProgress {
+                stage: stage.into(), completed_units: 0, total_units: 1, failed_units: 0,
+                elapsed_ms: start.elapsed().as_millis() as u64,
+                executor_mode: "project-once".into(), cache_hits: 0, cache_misses: misses,
+            });
+        };
+        // 文件锁跟随 worker 到发布结束。等待期间不持有进程内的缓存锁。
+        let (_claim, shared) = if auto_cold {
+            progress("checking_shared_snapshot", 0);
+            crate::mcp_server::coordinate_auto_job(Path::new(&root_owned), &job_id)
+        } else {
+            (None, None)
+        };
+        if MCP_JOBS.is_cancelled(&job_id) { return; }
+        let restored = shared.is_some();
+        let executor = if restored { "persistent-restore" } else { "project-once" };
+        let project_run = if let Some(run) = shared {
+            run
+        } else {
+            progress("executing", usize::from(auto_cold));
             match crate::engine_bridge::run_project_analysis_once(Path::new(&root_owned), &lang_owned)
             {
                 Ok(run) => run,
@@ -863,7 +923,8 @@ fn spawn_project_job_worker(
                     MCP_JOBS.set_error(&job_id, format!("project analysis failed: {}", e));
                     return;
                 }
-            };
+            }
+        };
         let duration_ms = start.elapsed().as_millis() as u64;
 
         // adapter 的粗扫可能包含 manifest/src-dir 之外的文件；结果统计必须
@@ -906,7 +967,7 @@ fn spawn_project_job_worker(
             total_duration_ms: duration_ms,
             artifacts: vec![artifact],
             stage_times,
-            executor_mode: "project-once".into(),
+            executor_mode: executor.into(),
         };
 
         MCP_JOBS.update_progress(
@@ -917,9 +978,9 @@ fn spawn_project_job_worker(
                 total_units: 1,
                 failed_units: 0,
                 elapsed_ms: duration_ms,
-                executor_mode: "project-once".into(),
-                cache_hits: 0,
-                cache_misses: 0,
+                executor_mode: executor.into(),
+                cache_hits: usize::from(restored),
+                cache_misses: usize::from(auto_cold && !restored),
             },
         );
 
@@ -944,11 +1005,18 @@ fn spawn_project_job_worker(
             content_hash: format!("{:x}", result.total_duration_ms),
             language: lang_owned.clone(),
             adapter_version: "1.3".into(),
-            parser_version: "project-once".into(),
+            parser_version: executor.into(),
             stage: AnalysisStage::Merge.name().to_string(),
             engine_version: "1.3".into(),
         };
-        cache_store(key, &result.artifacts[0]);
+        if MCP_JOBS.is_cancelled(&job_id) { return; }
+        if !restored {
+            cache_store(key, &result.artifacts[0]);
+        }
+        if auto_cold {
+            summary["snapshotSource"] = json!(if restored { "persistent" } else { "local_analysis" });
+        }
+
 
         let detail_items: Vec<Value> = result.artifacts.iter().map(|a| serde_json::json!({
             "taskId": a.task_id, "stage": a.stage.name(), "unitId": a.unit_id,
@@ -957,7 +1025,7 @@ fn spawn_project_job_worker(
             "callEdgeCount": a.data.get("callEdgeCount").and_then(|v| v.as_u64()).unwrap_or(0),
             "nodeCount": a.data.get("nodeCount").and_then(|v| v.as_u64()).unwrap_or(0),
             "edgeCount": a.data.get("edgeCount").and_then(|v| v.as_u64()).unwrap_or(0),
-            "executorMode": "project-once",
+            "executorMode": executor,
         })).collect();
 
         // P1: 生成 compact AI digest，提高 job_detail 信息密度
@@ -968,7 +1036,7 @@ fn spawn_project_job_worker(
             "callEdgeCount": result.artifacts[0].data.get("callEdgeCount").and_then(|v| v.as_u64()).unwrap_or(0),
             "nodeCount": result.artifacts[0].data.get("nodeCount").and_then(|v| v.as_u64()).unwrap_or(0),
             "edgeCount": result.artifacts[0].data.get("edgeCount").and_then(|v| v.as_u64()).unwrap_or(0),
-            "executorMode": "project-once",
+            "executorMode": executor,
         });
         let engine_digest = ai_digest.clone();
 
@@ -999,12 +1067,13 @@ fn spawn_project_job_worker(
                 failed_units: result.failed,
                 elapsed_ms: result.total_duration_ms,
                 executor_mode: result.executor_mode.clone(),
-                cache_hits: 0,
-                cache_misses: 0,
+                cache_hits: usize::from(restored),
+                cache_misses: usize::from(auto_cold && !restored),
             },
         );
 
         // 闭环：只有 facade 图谱缓存完成预热后（且有真实符号），job 才能对外宣称 succeeded。
+        if MCP_JOBS.is_cancelled(&job_id) { return; }
         let warm_result = try_warm_facade_cache_from_result(&root_owned, &lang_owned, &mut result);
 
         // 从 warm_from_result 获取真实缓存质量数据
@@ -1081,8 +1150,8 @@ fn spawn_project_job_worker(
                 failed_units: result.failed,
                 elapsed_ms: job_wall_clock_ms,
                 executor_mode: result.executor_mode.clone(),
-                cache_hits: 0,
-                cache_misses: 0,
+                cache_hits: usize::from(restored),
+                cache_misses: usize::from(auto_cold && !restored),
             },
         );
         MCP_JOBS.set_summary(&job_id, summary);

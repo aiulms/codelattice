@@ -1,4 +1,4 @@
-"""独立进程验证 detect-changes。只在临时副本初始化 Git，不提交。"""
+"""独立进程验证 detect-changes。只在临时副本建立 Git 基线。"""
 from collections import Counter
 import json
 import os
@@ -36,6 +36,12 @@ class Workspace(unittest.TestCase):
         path.write_text(body + "\n")
 
     def check(self, files, direct, language="cangjie", repeats=4):
+        # 未修改的清单和同级文件属于样本基线，不能从未跟踪的工作目录借用。
+        baseline = [str(p.relative_to(self.root)) for p in self.root.rglob("*")
+                    if p.is_file() and ".git" not in p.parts and str(p.relative_to(self.root)) not in files]
+        if baseline:
+            self.git("add", "--", *baseline)
+            self.git("-c","user.name=Fixture","-c","user.email=test@example.invalid","commit","-qm","baseline")
         self.git("add", "--", *files)
         checked = []
         for strict in (False, True):

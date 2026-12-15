@@ -21,7 +21,7 @@ use super::symbol::CangjieSymbolKind;
 // ---------------------------------------------------------------------------
 
 /// Kind of a reference extracted from Cangjie AST.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReferenceKind {
     /// 已唯一解析的直接函数/构造调用；与类型使用分开，禁止把 Uses 当调用。
     Calls,
@@ -34,7 +34,7 @@ pub enum ReferenceKind {
 }
 
 /// A reference from one symbol (source) to another symbol (target).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct CangjieReference {
     pub kind: ReferenceKind,
     /// Method/Constructor/Function node ID where this reference occurs.
@@ -491,7 +491,7 @@ fn find_importable_symbols_in_package(
 /// Used to differentiate confidence in reference edge emission:
 /// explicit imports have higher confidence than wildcard fallbacks.
 #[cfg(feature = "tree-sitter-cangjie")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportKind {
     /// Explicit named import (simple, grouped, or alias).
     ExplicitImport,
@@ -503,7 +503,7 @@ pub enum ImportKind {
 
 /// A resolved import binding for cross-file reference lookup.
 #[cfg(feature = "tree-sitter-cangjie")]
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ImportBinding {
     /// The file containing the target symbol definition.
     pub target_file: String,
@@ -522,7 +522,7 @@ pub struct ImportBinding {
 #[cfg(feature = "tree-sitter-cangjie")]
 pub struct ImportBindingTable {
     pub(crate) functions: HashMap<String, function_imports::FunctionImports>,
-    bindings: HashMap<(String, String), Vec<ImportBinding>>,
+    pub(crate) bindings: HashMap<(String, String), Vec<ImportBinding>>,
 }
 
 #[cfg(feature = "tree-sitter-cangjie")]

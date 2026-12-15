@@ -20,7 +20,7 @@ use crate::subprocess::cjpm_tree::resolve_tree_dependency_dir;
 // ---------------------------------------------------------------------------
 
 /// Visibility modifier on an import statement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportVisibility {
     Public,
     Protected,
@@ -29,14 +29,14 @@ pub enum ImportVisibility {
 }
 
 /// Package alias from `import demo.math as math`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct PackageAlias {
     pub package_name: String,
     pub alias: String,
 }
 
 /// A parsed Cangjie import statement.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct CangjieImport {
     /// Raw import path text (e.g. "demo.math.{add, sub}").
     pub raw_path: String,

@@ -6,7 +6,7 @@
     feature = "tree-sitter-objc",
     feature = "tree-sitter-arkts"
 ))]
-mod query;
+use gitnexus_rust_core_cli::native_bindings as query;
 fn main() {
     #[cfg(all(
         feature = "tree-sitter-cangjie",
