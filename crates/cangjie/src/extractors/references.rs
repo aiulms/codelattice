@@ -124,7 +124,14 @@ fn type_name_kind(parent_kind: &str) -> Option<&'static str> {
 
 /// Context for the current enclosing function/method/constructor during AST walk.
 #[cfg(feature = "tree-sitter-cangjie")]
+mod evidence;
+#[cfg(feature = "tree-sitter-cangjie")]
+mod function_imports;
+#[cfg(feature = "tree-sitter-cangjie")]
 struct FuncContext {
+    id: String,
+    suffix: String,
+    locals: std::collections::HashSet<String>,
     /// Function name (funcName for functionDefinition, "init" for init, "main" for mainDefinition).
     func_name: String,
     /// Owner type name for methods (class/struct/interface/enum), None for top-level functions.
@@ -193,7 +200,7 @@ struct CrossFileSymbolIndex {
 }
 
 #[cfg(feature = "tree-sitter-cangjie")]
-fn module_root_for_file(
+pub(crate) fn module_root_for_file(
     project: &crate::project::CangjieProject,
     file: &std::path::Path,
 ) -> Option<String> {
@@ -514,6 +521,7 @@ pub struct ImportBinding {
 /// Used by reference extraction to resolve cross-file targets.
 #[cfg(feature = "tree-sitter-cangjie")]
 pub struct ImportBindingTable {
+    pub(crate) functions: HashMap<String, function_imports::FunctionImports>,
     bindings: HashMap<(String, String), Vec<ImportBinding>>,
 }
 
@@ -522,7 +530,10 @@ impl ImportBindingTable {
     /// Create a new ImportBindingTable for testing purposes.
 
     pub fn new(bindings: HashMap<(String, String), Vec<ImportBinding>>) -> Self {
-        Self { bindings }
+        Self {
+            bindings,
+            functions: HashMap::new(),
+        }
     }
 
     /// Build the import binding table from the project's imports and symbol index.
@@ -574,6 +585,9 @@ impl ImportBindingTable {
         );
         let mut bindings: HashMap<(String, String), Vec<ImportBinding>> = HashMap::new();
 
+        let mut functions = HashMap::new();
+        let mut targets =
+            function_imports::Targets::new(&cross_index, symbols_by_file, &project.root);
         let all_kinds = &[
             CangjieSymbolKind::Function,
             CangjieSymbolKind::Class,
@@ -588,11 +602,22 @@ impl ImportBindingTable {
             let file_key = file_path.to_string_lossy().to_string();
             let importer_package = packages_by_file.get(file_path).map(String::as_str);
 
+            let calls = functions
+                .entry(file_key.clone())
+                .or_insert_with(function_imports::FunctionImports::default);
             for import in imports {
                 // Handle wildcard imports with conflict detection
                 if import.is_wildcard {
                     // Resolve the package for wildcard import
-                    if let Some(wildcard_package) = resolve_wildcard_package(&import, project) {
+                    let wildcard = resolve_wildcard_package(import, project);
+                    let known = wildcard.as_ref().filter(|w| w.target_dir.is_some());
+                    calls.wildcard(
+                        import,
+                        known.map(|w| w.target_package_name.as_str()),
+                        packages_by_file,
+                        imports_by_file,
+                    );
+                    if let Some(wildcard_package) = known {
                         // Find importable symbols in the exact target package; child
                         // packages are not part of `pkg.*`.
                         let importable_symbols = find_importable_symbols_in_package(
@@ -606,7 +631,17 @@ impl ImportBindingTable {
                         // Create wildcard import bindings.
                         // Conflicts (same symbol in multiple wildcard sources) are
                         // handled at resolve() time — multiple candidates → no-edge.
+                        let mut visited = std::collections::HashSet::new();
                         for (target_file, symbol) in &importable_symbols {
+                            if visited.insert((target_file, &symbol.name)) {
+                                targets.record(
+                                    calls.names.entry(symbol.name.clone()).or_default(),
+                                    target_file,
+                                    &symbol.name,
+                                    ImportKind::WildcardImport,
+                                    import,
+                                );
+                            }
                             bindings
                                 .entry((file_key.clone(), symbol.name.clone()))
                                 .or_default()
@@ -621,8 +656,33 @@ impl ImportBindingTable {
                     continue;
                 }
 
-                // Handle package alias: `import pkg as p`
-                if let Some(ref package_alias) = import.package_alias {
+                // 语法树把成员别名也标成 packageAlias。只有已知包或缺少成员路径时
+                // 才只保留限定名，否则按显式导入验证声明位置和可见性。
+                let mut candidates = parse_named_import_candidates(&import.raw_path);
+                if let Some(alias) = &import.package_alias {
+                    if packages_by_file.values().any(|p| p == &alias.package_name) {
+                        candidates.clear();
+                    } else if candidates.is_empty() {
+                        if let Some((package, name)) = alias.package_name.rsplit_once('.') {
+                            candidates.push(super::imports::ImportCandidate {
+                                package_name: package.to_owned(),
+                                exported_name: name.to_owned(),
+                                local_name: alias.alias.clone(),
+                            });
+                        }
+                    }
+                }
+                if let Some(package_alias) = import
+                    .package_alias
+                    .as_ref()
+                    .filter(|_| candidates.is_empty())
+                {
+                    calls
+                        .names
+                        .entry(package_alias.alias.clone())
+                        .or_default()
+                        .unknown
+                        .insert(import.raw_path.clone());
                     // Create a binding that allows "p.Func" references
                     // The binding key is (source_file, "p"), and package_prefix is "pkg"
                     bindings
@@ -637,8 +697,9 @@ impl ImportBindingTable {
                     continue;
                 }
 
-                let candidates = parse_named_import_candidates(&import.raw_path);
                 for candidate in candidates {
+                    let entry = calls.names.entry(candidate.local_name.clone()).or_default();
+                    let mut matched = false;
                     if let Some(resolved) = resolve_import_target(&candidate, project) {
                         if let Some(target_dir) = resolved.target_dir.as_deref() {
                             // import 路径的最后一段可能是 package 下的模块，
@@ -651,15 +712,25 @@ impl ImportBindingTable {
                                 all_kinds,
                             );
 
-                            if candidate_files.len() == 1
-                                && cross_index.is_importable(
-                                    &candidate_files[0],
+                            for target in &candidate_files {
+                                if cross_index.is_importable(
+                                    target,
                                     &candidate.exported_name,
                                     all_kinds,
                                     importer_package,
                                     Some(&file_key),
-                                )
-                            {
+                                ) {
+                                    matched = true;
+                                    targets.record(
+                                        entry,
+                                        target,
+                                        &candidate.exported_name,
+                                        ImportKind::ExplicitImport,
+                                        import,
+                                    );
+                                }
+                            }
+                            if candidate_files.len() == 1 && matched {
                                 bindings
                                     .entry((file_key.clone(), candidate.local_name.clone()))
                                     .or_default()
@@ -673,11 +744,17 @@ impl ImportBindingTable {
                             // else: ambiguous, inaccessible, or no match → no binding (no fake edge)
                         }
                     }
+                    if !matched {
+                        entry.unknown.insert(import.raw_path.clone());
+                    }
                 }
             }
         }
 
-        Self { bindings }
+        Self {
+            bindings,
+            functions,
+        }
     }
 
     /// Resolve a local name in a source file to a cross-file import binding.
@@ -813,6 +890,32 @@ pub fn extract_cangjie_references(
     tree: &tree_sitter::Tree,
     import_bindings: Option<&ImportBindingTable>,
 ) -> Result<Vec<CangjieReference>, CangjieParseError> {
+    extract_with_facts(
+        source,
+        file_path,
+        symbols,
+        tree,
+        import_bindings,
+        Path::new(""),
+        &mut HashMap::new(),
+    )
+}
+
+#[cfg(feature = "tree-sitter-cangjie")]
+pub fn extract_with_facts(
+    source: &str,
+    file_path: &Path,
+    symbols: &[CangjieSymbol],
+    tree: &tree_sitter::Tree,
+    import_bindings: Option<&ImportBindingTable>,
+    root_dir: &Path,
+    facts: &mut HashMap<String, serde_json::Map<String, serde_json::Value>>,
+) -> Result<Vec<CangjieReference>, CangjieParseError> {
+    let mut evidence = evidence::Evidence::new(file_path, root_dir, symbols, facts);
+    // 单文件提取 API 没有后续项目汇合步骤，保留其本地引用。
+    evidence.project = !root_dir.as_os_str().is_empty();
+    evidence.package_scope =
+        !root_dir.as_os_str().is_empty() && super::imports::extract_package_name(source).is_some();
     let index = SameFileIndex::build(symbols);
     let file_path_str = file_path.to_string_lossy().to_string();
     let root = tree.root_node();
@@ -828,7 +931,7 @@ pub fn extract_cangjie_references(
     fn build_source_id(func_ctx: Option<&FuncContext>, file_path: &str) -> Option<String> {
         let ctx = func_ctx?;
 
-        if ctx.is_init {
+        let base = if ctx.is_init {
             // init → Constructor:<filePath>:<Owner>.init#<arity>
             let owner = ctx.owner_name.as_ref()?; // orphan init: skip
             let qualified = format!("{}.init", owner);
@@ -847,7 +950,8 @@ pub fn extract_cangjie_references(
                 "Function:{}:{}#{}",
                 file_path, ctx.func_name, ctx.arity
             ))
-        }
+        }?;
+        Some(base + &ctx.suffix)
     }
 
     /// Extract name from a type declaration node (classDefinition/structDefinition/...).
@@ -1065,9 +1169,21 @@ pub fn extract_cangjie_references(
             return;
         }
 
+        // 本地重载或条件分支不能被同名 import 覆盖。
+        if index
+            .by_name
+            .get(target_name)
+            .is_some_and(|items| items.iter().any(|s| target_kinds.contains(&s.kind)))
+        {
+            return;
+        }
         // Step 2: cross-file resolution via import bindings
         if let Some(bindings) = import_bindings {
             if let Some(binding) = bindings.resolve(file_path, target_name) {
+                // 包别名占位不对应声明，不可提前吞掉调用位置。
+                if binding.target_file.is_empty() || binding.target_name.is_empty() {
+                    return;
+                }
                 let (import_confidence, import_reason) = match binding.import_kind {
                     ImportKind::ExplicitImport => {
                         (0.85, format!("{} (cross-file via explicit import)", reason))
@@ -1104,13 +1220,27 @@ pub fn extract_cangjie_references(
         index: &SameFileIndex,
         import_bindings: Option<&ImportBindingTable>,
         references: &mut Vec<CangjieReference>,
+        evidence: &mut evidence::Evidence,
     ) {
         let kind = node.kind();
 
+        // 函数值参数或局部绑定可能遮蔽同名声明。保守记录至当前函数末尾。
+        if let Some(ctx) = func_stack.last_mut() {
+            let binding = match kind {
+                "parameter" | "namedParameter" => node.child_by_field_name("paraName"),
+                "variableName" => Some(node),
+                "lambdaParameter" => node.named_child(0),
+                _ => None,
+            };
+            if let Some(text) = binding.and_then(|n| n.utf8_text(source.as_bytes()).ok()) {
+                ctx.locals.insert(text.to_owned());
+            }
+        }
         // ── Track enclosing type context ──
         if TYPE_DECLARATION_KINDS.contains(&kind) {
             let type_name = extract_type_name(node, source);
             if let Some(ref name) = type_name {
+                evidence.record_type(node, source, name);
                 type_stack.push(name.clone());
             }
 
@@ -1126,6 +1256,7 @@ pub fn extract_cangjie_references(
                         index,
                         import_bindings,
                         references,
+                        evidence,
                     );
                 }
             }
@@ -1145,11 +1276,15 @@ pub fn extract_cangjie_references(
             let owner = type_stack.last().cloned();
             let arity = count_params(node);
             func_stack.push(FuncContext {
+                id: String::new(),
+                suffix: String::new(),
+                locals: Default::default(),
                 func_name,
                 owner_name: owner,
                 is_init: false,
                 arity,
             });
+            evidence.enter(func_stack.last_mut().unwrap(), node, source);
 
             for i in 0..node.child_count() {
                 if let Some(child) = node.child(idx(i)) {
@@ -1162,6 +1297,7 @@ pub fn extract_cangjie_references(
                         index,
                         import_bindings,
                         references,
+                        evidence,
                     );
                 }
             }
@@ -1174,11 +1310,15 @@ pub fn extract_cangjie_references(
             let owner = type_stack.last().cloned();
             let arity = count_params(node);
             func_stack.push(FuncContext {
+                id: String::new(),
+                suffix: String::new(),
+                locals: Default::default(),
                 func_name: "init".to_string(),
                 owner_name: owner,
                 is_init: true,
                 arity,
             });
+            evidence.enter(func_stack.last_mut().unwrap(), node, source);
 
             for i in 0..node.child_count() {
                 if let Some(child) = node.child(idx(i)) {
@@ -1191,6 +1331,7 @@ pub fn extract_cangjie_references(
                         index,
                         import_bindings,
                         references,
+                        evidence,
                     );
                 }
             }
@@ -1201,11 +1342,15 @@ pub fn extract_cangjie_references(
 
         if kind == "mainDefinition" {
             func_stack.push(FuncContext {
+                id: String::new(),
+                suffix: String::new(),
+                locals: Default::default(),
                 func_name: "main".to_string(),
                 owner_name: None,
                 is_init: false,
                 arity: 0,
             });
+            evidence.enter(func_stack.last_mut().unwrap(), node, source);
 
             for i in 0..node.child_count() {
                 if let Some(child) = node.child(idx(i)) {
@@ -1218,6 +1363,7 @@ pub fn extract_cangjie_references(
                         index,
                         import_bindings,
                         references,
+                        evidence,
                     );
                 }
             }
@@ -1273,7 +1419,32 @@ pub fn extract_cangjie_references(
         // 简单函数调用 func(args) / Type(args) / pkg.func(args) → CALLS edge。
         // 不处理 method call（obj.method(args)）— 需要 receiver type inference（stop-line）。
         if kind == "postfixExpression" && has_call_suffix(node) {
-            if let Some(callee_name) = extract_callee_name(node, source) {
+            let before = references.len();
+            let callee = extract_callee_name(node, source);
+            let shadowed = callee
+                .as_ref()
+                .is_some_and(|name| func_stack.iter().any(|ctx| ctx.locals.contains(name)));
+            // 简单自由函数交给整图校验。导入表命中仅说明可见，不保证签名与条件成立。
+            let pending = evidence.project
+                && node.named_child_count() == 2
+                && node
+                    .named_child(0)
+                    .is_some_and(|n| n.kind() == "atomicVariable")
+                && callee
+                    .as_deref()
+                    .is_some_and(|name| match index.by_name.get(name) {
+                        Some(defs) => {
+                            evidence.package_scope
+                                && defs.iter().all(|d| {
+                                    d.kind == CangjieSymbolKind::Function && d.owner_name.is_none()
+                                })
+                        }
+                        None => import_bindings
+                            .and_then(|t| t.functions.get(file_path))
+                            .and_then(|f| f.names.get(name))
+                            .is_some_and(|n| !n.targets.is_empty()),
+                    });
+            if let Some(callee_name) = callee.as_ref().filter(|_| !shadowed && !pending) {
                 // 过滤 builtin type 的构造函数调用（如 Array(10)）
                 if !is_builtin_type(&callee_name) {
                     let source_id = build_source_id(func_stack.last(), file_path);
@@ -1293,6 +1464,11 @@ pub fn extract_cangjie_references(
                         0.80, // 同文件函数调用：confidence 0.80
                         "cangjie-function-call",
                     );
+                }
+            }
+            if references.len() == before && !callee.as_deref().is_some_and(is_builtin_type) {
+                if let Some(ctx) = func_stack.last() {
+                    evidence.gap(ctx, node, source, callee.as_deref(), shadowed);
                 }
             }
             // 不 return — 继续递归 walk children（callee 表达式内可能有嵌套调用如 foo(bar())）
@@ -1539,6 +1715,7 @@ pub fn extract_cangjie_references(
                     index,
                     import_bindings,
                     references,
+                    evidence,
                 );
             }
         }
@@ -1553,6 +1730,7 @@ pub fn extract_cangjie_references(
         &index,
         import_bindings,
         &mut references,
+        &mut evidence,
     );
 
     Ok(references)

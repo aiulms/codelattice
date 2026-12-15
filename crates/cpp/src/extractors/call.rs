@@ -135,7 +135,7 @@ fn extract_call_info(
 
         "field_expression" => {
             // Method call: obj.method() or obj->method()
-            extract_field_call(&func_node, source, file_path, project_fn_names, line)
+            extract_field_call(&func_node, source, file_path, line)
         }
 
         "qualified_identifier" => {
@@ -188,60 +188,20 @@ fn extract_field_call(
     node: &tree_sitter::Node,
     source: &[u8],
     file_path: &str,
-    project_fn_names: &[String],
     line: usize,
 ) -> Option<CppCall> {
-    // field_expression: object . name  or  object -> name
-    let mut cursor = node.walk();
-    let children: Vec<tree_sitter::Node> = node.children(&mut cursor).collect();
-
-    let mut object_name = String::new();
-    let mut method_name = String::new();
-
-    for child in &children {
-        match child.kind() {
-            "identifier" | "field_identifier" => {
-                method_name = text_of_node(child, source);
-            }
-            "this" => {
-                object_name = "this".to_string();
-            }
-            "." | "->" => {
-                // operator
-            }
-            _ => {
-                // Could be nested field expression or type
-                if object_name.is_empty() {
-                    object_name = text_of_node(child, source);
-                }
-            }
-        }
-    }
-
-    if method_name.is_empty() {
+    // 按语法字段分离接收者与成员。名称命中不证明类型，只给低置信度。
+    let object_name = text_of_node(&node.child_by_field_name("argument")?, source);
+    let method_name = text_of_node(&node.child_by_field_name("field")?, source);
+    if object_name.is_empty() || method_name.is_empty() {
         return None;
     }
-
-    let matches_project = project_fn_names
-        .iter()
-        .any(|f| f == &method_name || f.ends_with(&format!("::{method_name}")));
-
-    let (confidence, reason) = if object_name == "this" && matches_project {
-        (0.80, "this-method-call-project-match".to_string())
-    } else if matches_project {
-        (0.75, "receiver-method-project-match".to_string())
-    } else {
-        (0.45, "receiver-method-name-only".to_string())
-    };
+    let (confidence, reason) = (0.45, "receiver-method-name-only".into());
 
     Some(CppCall {
         callee_name: method_name,
         callee_qualified: None,
-        receiver: if object_name.is_empty() {
-            None
-        } else {
-            Some(object_name)
-        },
+        receiver: Some(object_name),
         caller_file: file_path.to_string(),
         line,
         confidence,
@@ -252,4 +212,20 @@ fn extract_field_call(
 #[cfg(feature = "tree-sitter-cpp")]
 fn text_of_node(node: &tree_sitter::Node, source: &[u8]) -> String {
     String::from_utf8_lossy(&source[node.byte_range()]).to_string()
+}
+
+#[cfg(all(test, feature = "tree-sitter-cpp"))]
+#[test]
+fn field_receiver_is_not_a_free_call() {
+    let calls = extract_cpp_calls(
+        "void f(){ logger.log(); p->log(); }",
+        "sample.cpp",
+        &["utils::log".into()],
+    );
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].receiver.as_deref(), Some("logger"));
+    assert_eq!(calls[1].receiver.as_deref(), Some("p"));
+    assert!(calls
+        .iter()
+        .all(|c| c.callee_name == "log" && c.confidence < 0.5));
 }

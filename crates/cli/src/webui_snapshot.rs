@@ -393,6 +393,26 @@ fn build_graph_section(nodes: &[Value], edge_list: &[Value]) -> Value {
         if let Some(mp) = prop_str(n, "modulePath") {
             gn["modulePath"] = mp.into();
         }
+        // 保留仓颉声明的原始条件和签名。工作区命名空间由 merge_node 负责。
+        if file.ends_with(".cj") {
+            for k in [
+                "lineEnd",
+                "condition",
+                "package",
+                "signature",
+                "symbolKind",
+                "declaredBases",
+                "declarationOnly",
+                "abiMarker",
+            ] {
+                if let Some(v) = prop(n, k) {
+                    gn[k] = v.clone();
+                }
+            }
+            if let Some(sites) = prop(n, "unresolvedCalls").and_then(Value::as_array) {
+                gn["unresolvedCount"] = json!(sites.len());
+            }
+        }
         // 节点语言身份（冻结规则）：文件节点 properties.language 优先、共享扩展名表兜底；
         // 符号节点跟随所属文件的扩展名（file 为空则省略）；package 跨语言容器不带；
         // 缺席即未知——禁止写 ""/null，判定不了就不写字段。
@@ -466,7 +486,8 @@ fn build_graph_section(nodes: &[Value], edge_list: &[Value]) -> Value {
             "symbolNodeCount": symbol_node_count,
             "callEdgeCount": call_edge_count,
         },
-        "truncated": sym_nodes.len() > MAX_NODES || edge_list.len() > MAX_EDGES,
+        // 各类有独立配额，边也可能因端点落在窗口外被丢弃。
+        "truncated": graph_nodes.len() < nodes.len() || graph_edges.len() < edge_list.len(),
         "cautions": if has_nodes {
             json!([
                 "Graph is a static preview — limited to top nodes and edges.",
@@ -742,8 +763,8 @@ fn build_insights(nodes: &[Value], edge_list: &[Value]) -> Value {
     let mut fan_out: HashMap<&str, u64> = HashMap::new();
     let mut fan_in: HashMap<&str, u64> = HashMap::new();
     for e in edge_list {
-        let s = edge_endpoint(e, &["source", "from"]);
-        let t = edge_endpoint(e, &["target", "to"]);
+        let s = edge_endpoint(e, &["source", "sourceId", "from"]);
+        let t = edge_endpoint(e, &["target", "targetId", "to"]);
         if !s.is_empty() {
             *fan_out.entry(s).or_insert(0) += 1;
         }

@@ -1,0 +1,11 @@
+{
+  "project":"cj",
+  "files":["native/display.h","native/display.c","native/bridge.cpp","native/view.m","native/reader.ets"],
+  "bindings":[
+    {"name":"measure","marker":"foreign","signature":"i32(i32)","header":"native/display.h","definition":"native/display.c"},
+    {"name":"activeTab","marker":"@C","signature":"i32(i32)","header":"native/display.h","definition":"src/main.cj"},
+    {"name":"layout","marker":"foreign","signature":"i32(i32)","header":"native/display.h","definition":"native/bridge.cpp"},
+    {"name":"cursor","marker":"foreign","signature":"i32(i32)","header":"native/display.h","definition":"native/view.m"},
+    {"name":"tabCount","marker":"foreign","signature":"i32(i32)","header":"native/display.h","definition":"native/display.c","arkts":{"module":"libreader.so","file":"native/reader.ets"}}
+  ]
+}

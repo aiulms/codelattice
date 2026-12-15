@@ -2030,21 +2030,9 @@ fn map_files_to_owners(changed_files: &[Value], root: &Path) -> Vec<Value> {
         return Vec::new();
     }
 
-    // 构建前缀映射：relative_path → (label, language, supported)
-    // 排序最长前缀优先，确保贪婪匹配
-    let mut prefixes: Vec<(String, String, String, bool)> = inventory
-        .iter()
-        .map(|p| {
-            let rel = p.relative_path.trim_end_matches('/');
-            (
-                rel.to_string(),
-                p.name.clone(),
-                p.language.clone(),
-                p.supported,
-            )
-        })
-        .collect();
-    prefixes.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    // 清单优先，再选最近的祖先。没有清单时只返回真实源码区域。
+    let mut prefixes = inventory;
+    prefixes.sort_by_key(|p| std::cmp::Reverse((p.is_manifest_backed, p.relative_path.len())));
 
     // 检测 config/script 文件的模式
     let config_patterns = ["Dockerfile", "Makefile", ".env", "docker-compose"];
@@ -2105,31 +2093,32 @@ fn map_files_to_owners(changed_files: &[Value], root: &Path) -> Vec<Value> {
                 }));
             }
 
-            // 前缀匹配 project（最长优先）
-            for (prefix, label, lang, supported) in &prefixes {
-                if prefix == "."
-                    || rel_path.starts_with(&format!("{}/", prefix))
-                    || rel_path == *prefix
-                {
-                    let owner_kind = if *supported { "project" } else { "unsupported" };
-                    return Some(json!({
-                        "file": file_path,
-                        "relativePath": rel_path,
-                        "projectId": format!("project:{}", prefix.replace('/', ":")),
-                        "ownerNodeId": format!("project:{}", prefix.replace('/', ":")),
-                        "projectLabel": label,
-                        "language": lang,
-                        "ownerKind": owner_kind,
-                        "confidence": if prefix == "." { 0.5 } else { 1.0 },
-                        "reason": if prefix == "." {
-                            "file under workspace root project"
-                        } else if *supported {
-                            "file under project relative_path"
-                        } else {
-                            "file under unsupported language project"
-                        }
-                    }));
+            for project in &prefixes {
+                let prefix = project.relative_path.as_str();
+                if prefix != "." && !Path::new(rel_path).starts_with(prefix) {
+                    continue;
                 }
+                let node_id = project.workspace_node_id();
+                let (kind, reason) = if !project.is_manifest_backed {
+                    (
+                        "source_area",
+                        "source directory without a manifest-backed owner",
+                    )
+                } else if !project.supported {
+                    ("unsupported", "file under unsupported language project")
+                } else if prefix == "." {
+                    ("project", "file under workspace root project")
+                } else {
+                    ("project", "file under project relative_path")
+                };
+                return Some(json!({
+                    "file":file_path,"relativePath":rel_path,
+                    "projectId":if project.is_manifest_backed {node_id.as_str()} else {"unknown"},
+                    "ownerNodeId":node_id,"projectLabel":project.name,
+                    "language":project.language,"ownerKind":kind,
+                    "confidence":if prefix=="." || !project.is_manifest_backed {0.5} else {1.0},
+                    "reason":reason
+                }));
             }
 
             // 无法确定归属
@@ -2243,7 +2232,11 @@ fn compute_workspace_impact(
 
     // 收集变更的 project node_id（去重）
     let mut changed_node_ids = HashSet::new();
-    let mut changed_project_ids = HashSet::new();
+    let nodes: std::collections::HashMap<_, _> = graph
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
 
     // 检查是否有 config/script 变更
     let has_config_changes = file_owners
@@ -2254,7 +2247,7 @@ fn compute_workspace_impact(
         .any(|o| o["ownerKind"].as_str().unwrap_or("") == "script");
     let has_unknown_owners = file_owners
         .iter()
-        .any(|o| o["ownerKind"].as_str().unwrap_or("") == "unknown");
+        .any(|o| matches!(o["ownerKind"].as_str(), Some("unknown" | "source_area")));
 
     // 对每个变更的 project 做跨项目影响 BFS（downstream 方向）
     let mut affected_projects = Vec::new();
@@ -2262,163 +2255,85 @@ fn compute_workspace_impact(
     let mut unsupported_hits = Vec::new();
     let mut risk_reasons: Vec<String> = Vec::new();
     let mut followups: Vec<String> = Vec::new();
-    let mut seen_project_ids = HashSet::new();
-    let mut seen_unsupported_ids = HashSet::new();
-
+    // 只从精确节点出发。缺失脚本或区域不能通过模糊匹配冒充直接项目。
+    let mut best = std::collections::BTreeMap::new();
     for owner in file_owners {
-        let owner_kind = owner["ownerKind"].as_str().unwrap_or("");
-        let owner_node_id = owner["ownerNodeId"]
-            .as_str()
-            .or_else(|| owner["projectId"].as_str())
-            .unwrap_or("");
-        let rel_path = owner["relativePath"].as_str().unwrap_or("");
-
-        let target = match owner_kind {
-            "project" | "unsupported" if !owner_node_id.is_empty() => ImpactTarget {
-                node_id: Some(owner_node_id.to_string()),
-                project_id: Some(owner_node_id.to_string()),
-                path: None,
-                snapshot_id: None,
-                query: None,
-            },
-            "config" | "script" => ImpactTarget {
-                node_id: if owner_node_id.starts_with("config:")
-                    || owner_node_id.starts_with("workflow:")
-                    || owner_node_id.starts_with("script:")
-                {
-                    Some(owner_node_id.to_string())
-                } else {
-                    None
-                },
-                project_id: None,
-                path: if rel_path.is_empty() {
-                    None
-                } else {
-                    Some(rel_path.to_string())
-                },
-                snapshot_id: None,
-                query: None,
-            },
-            _ => continue,
+        let Some(id) = owner["ownerNodeId"].as_str() else {
+            continue;
         };
-
+        let Some(node) = nodes.get(id) else {
+            continue;
+        };
+        if !changed_node_ids.insert(node.id.clone()) {
+            continue;
+        }
+        if node.kind == "project" {
+            // 直接证据总能覆盖更早遇到的间接路径。
+            best.insert(node.id.clone(), (0usize, 1.0_f64));
+        } else if !matches!(node.kind.as_str(), "config" | "script" | "workflow") {
+            continue;
+        }
+        let target = ImpactTarget {
+            node_id: Some(node.id.clone()),
+            project_id: None,
+            path: None,
+            snapshot_id: None,
+            query: None,
+        };
         let impact = cross_project_impact(&graph, &target, ImpactDirection::Downstream, 2);
-        if let Some(resolved_id) = impact.target.resolved_node_id.as_ref() {
-            changed_node_ids.insert(resolved_id.clone());
-
-            if let Some(node) = graph.nodes.iter().find(|n| n.id == *resolved_id) {
-                if node.kind == "project" {
-                    changed_project_ids.insert(node.id.clone());
-                    if seen_project_ids.insert(node.id.clone()) {
-                        affected_projects.push(make_affected_project_json(
-                            &node.id,
-                            &node.kind,
-                            &node.label,
-                            &node.path,
-                            &node.language,
-                            node.supported,
-                            0,
-                            1.0,
-                            "direct",
-                        ));
-                    }
-                    if !node.supported && seen_unsupported_ids.insert(node.id.clone()) {
-                        unsupported_hits.push(json!({
-                            "nodeId": node.id,
-                            "kind": node.kind,
-                            "label": node.label,
-                            "path": node.path,
-                            "language": node.language,
-                            "supported": false,
-                            "distance": 0,
-                            "confidence": 1.0,
-                            "reason": "changed file belongs to unsupported language project"
-                        }));
-                    }
-                }
+        for hit in impact
+            .affected_projects
+            .into_iter()
+            .chain(impact.unsupported_boundaries)
+        {
+            let current = best
+                .entry(hit.node_id)
+                .or_insert((hit.distance, hit.confidence));
+            // 同一目标只计一次。保留更高置信度，同分取较短路径。
+            if current.0 != 0
+                && (hit.confidence > current.1
+                    || (hit.confidence == current.1 && hit.distance < current.0))
+            {
+                *current = (hit.distance, hit.confidence);
             }
         }
-
-        for proj in &impact.affected_projects {
-            if seen_project_ids.insert(proj.node_id.clone()) {
-                let supported = graph
-                    .nodes
-                    .iter()
-                    .find(|n| n.id == proj.node_id)
-                    .map(|n| n.supported)
-                    .unwrap_or(true);
-                let language = graph
-                    .nodes
-                    .iter()
-                    .find(|n| n.id == proj.node_id)
-                    .map(|n| n.language.clone())
-                    .unwrap_or_default();
-                affected_projects.push(make_affected_project_json(
-                    &proj.node_id,
-                    &proj.kind,
-                    &proj.label,
-                    &proj.path,
-                    &language,
-                    supported,
-                    proj.distance,
-                    proj.confidence,
-                    if proj.distance == 0 {
-                        "direct"
-                    } else {
-                        "indirect"
-                    },
-                ));
-                if !supported && seen_unsupported_ids.insert(proj.node_id.clone()) {
-                    unsupported_hits.push(json!({
-                        "nodeId": proj.node_id,
-                        "kind": proj.kind,
-                        "label": proj.label,
-                        "path": proj.path,
-                        "language": graph.nodes.iter()
-                            .find(|n| n.id == proj.node_id)
-                            .map(|n| n.language.clone())
-                            .unwrap_or_default(),
-                        "supported": false,
-                        "distance": proj.distance,
-                        "confidence": proj.confidence,
-                        "reason": "affected project uses unsupported language"
-                    }));
-                }
-            }
-        }
-
-        for boundary in &impact.unsupported_boundaries {
-            if seen_unsupported_ids.insert(boundary.node_id.clone()) {
-                unsupported_hits.push(json!({
-                    "nodeId": boundary.node_id,
-                    "kind": boundary.kind,
-                    "label": boundary.label,
-                    "path": boundary.path,
-                    "language": graph.nodes.iter()
-                        .find(|n| n.id == boundary.node_id)
-                        .map(|n| n.language.clone())
-                        .unwrap_or_default(),
-                    "supported": false,
-                    "distance": boundary.distance,
-                    "confidence": boundary.confidence,
-                    "reason": "adjacent to changed project or downstream dependent"
-                }));
-            }
-        }
-
-        // cross_project_impact 的原始风险理由基于完整 BFS 结果，包含大量
-        // fixture/adjacency-only 噪声。detect-changes 在这里重新按 precision
-        // buckets 计算风险理由，避免日常治理被低信号项目淹没。
-        // review_checklist 可能包含每个 BFS 命中的项目。这里先不直接继承，
-        // 后面按 precision buckets 生成更短、更可执行的跟进项。
     }
+    // 合并完成后再划分降噪分组和不支持边界，保证两种策略看到相同的直接项目。
+    for (id, (distance, confidence)) in best {
+        let Some(node) = nodes.get(id.as_str()) else {
+            continue;
+        };
+        let direct = distance == 0;
+        if node.kind == "project" {
+            affected_projects.push(make_affected_project_json(
+                &id,
+                &node.kind,
+                &node.label,
+                &node.path,
+                &node.language,
+                node.supported,
+                distance,
+                confidence,
+                if direct { "direct" } else { "indirect" },
+            ));
+        }
+        if !node.supported || node.kind == "unsupported" {
+            unsupported_hits.push(json!({
+                "nodeId":id,"kind":node.kind,"label":node.label,"path":node.path,
+                "language":node.language,"supported":false,"distance":distance,"confidence":confidence,
+                "reason": if direct {"changed file belongs to unsupported language project"}
+                    else if node.kind=="unsupported" {"adjacent to changed project or downstream dependent"}
+                    else {"affected project uses unsupported language"}
+            }));
+        }
+    }
+    // 保持直接项目排在前面，组内沿用稳定的 ID 顺序。
+    affected_projects.sort_by_key(|p| p["distance"].as_u64().unwrap_or(u64::MAX));
 
     // 从 graph edges 中收集与变更 project 相关的边
     for edge in &graph.edges {
-        let touches_changed = changed_node_ids.contains(&edge.source)
-            || changed_node_ids.contains(&edge.target)
-            || changed_project_ids.contains(&edge.source)
-            || changed_project_ids.contains(&edge.target);
+        let touches_changed =
+            changed_node_ids.contains(&edge.source) || changed_node_ids.contains(&edge.target);
         if touches_changed && edge.kind != "contains" {
             affected_edges.push(json!({
                 "edgeId": edge.id,
@@ -3457,14 +3372,17 @@ fn run_cangjie_analysis_with_trace(
     let stage_start = std::time::Instant::now();
     let mut all_references = Vec::new();
     let mut reference_error_count = 0usize;
+    let mut facts = std::collections::HashMap::new();
     for (file_path, (source, tree)) in &parsed_by_file {
         if let Some(symbols) = symbols_by_file.get(file_path) {
-            match gitnexus_cangjie::extractors::references::extract_cangjie_references(
+            match gitnexus_cangjie::extractors::references::extract_with_facts(
                 source,
                 file_path,
                 symbols,
                 tree,
                 Some(&import_bindings),
+                &project.root,
+                &mut facts,
             ) {
                 Ok(refs) => all_references.extend(refs),
                 Err(error) => {
@@ -3510,6 +3428,13 @@ fn run_cangjie_analysis_with_trace(
         &project.root,
     );
 
+    gitnexus_cangjie::graph::attach_declaration_facts(
+        &mut graph_output,
+        facts,
+        &packages_by_file,
+        &project,
+        &import_bindings,
+    );
     let (ref_edges, resolved_source_ids) = gitnexus_cangjie::graph::emit_cangjie_reference_edges(
         &all_references,
         &symbols_by_file,
@@ -7476,6 +7401,42 @@ pub fn run() {
             if let Err(payload) = mcp_handle.join() {
                 std::panic::resume_unwind(payload);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn direct_project_impact_is_invariant_to_file_order() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/dev-queries/packages");
+    let mut files = vec![
+        json!({"path":"alpha/src/main.cj"}),
+        json!({"path":"beta/src/main.cj"}),
+        json!({"path":"beta/cjpm.toml"}),
+    ];
+    for strict_workspace in [false, true] {
+        let policy = WorkspaceImpactPolicy {
+            include_fixtures: false,
+            strict_workspace,
+        };
+        let review = |files: &[Value]| {
+            compute_workspace_impact(&root, &map_files_to_owners(files, &root), policy)
+        };
+        let first = review(&files);
+        files.reverse();
+        assert_eq!(first, review(&files));
+        assert_eq!(first["workspaceImpactSummary"]["directProjectCount"], 2);
+        for id in ["project:alpha", "project:beta"] {
+            let hits: Vec<_> = first["affectedProjects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["nodeId"] == id)
+                .collect();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0]["changeType"], "direct");
+            assert_eq!(hits[0]["distance"], 0);
+            assert_eq!(hits[0]["confidence"], 1.0);
         }
     }
 }

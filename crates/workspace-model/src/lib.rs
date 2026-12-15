@@ -23,6 +23,18 @@ pub struct ProjectInfo {
     pub is_manifest_backed: bool,
 }
 
+impl ProjectInfo {
+    /// 文件归属与图节点共用身份。纯源码目录不能冒充有清单的项目。
+    pub fn workspace_node_id(&self) -> String {
+        let kind = if self.is_manifest_backed {
+            "project"
+        } else {
+            "source_area"
+        };
+        format!("{}:{}", kind, self.relative_path.replace('/', ":"))
+    }
+}
+
 /// 工作区图节点
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1140,7 +1152,7 @@ fn detect_by_extensions_visible(
     redact_root: bool,
     visible_files: &[PathBuf],
 ) -> Option<ProjectInfo> {
-    let mut lang_counts: HashMap<String, usize> = HashMap::new();
+    let mut lang_counts = BTreeMap::<String, usize>::new();
     let mut source_count = 0;
 
     for path in visible_files {
@@ -1540,14 +1552,14 @@ pub fn build_workspace_graph(root: &Path, redact_root: bool) -> Result<Workspace
 
     // 为每个 inventory entry 创建节点。只有 manifest-backed entries 是 project；
     // source-only areas 只是目录线索，不能参与 projectCount 或项目间依赖。
-    let mut project_node_ids: HashMap<String, String> = HashMap::new(); // relative_path → node_id
+    let mut project_node_ids = BTreeMap::new(); // relative_path → node_id
     for proj in &projects {
         let node_kind = if proj.is_manifest_backed {
             "project"
         } else {
             "source_area"
         };
-        let node_id = format!("{}:{}", node_kind, proj.relative_path.replace('/', ":"));
+        let node_id = proj.workspace_node_id();
         if proj.is_manifest_backed {
             project_node_ids.insert(proj.relative_path.clone(), node_id.clone());
         }
@@ -1706,7 +1718,7 @@ pub fn build_workspace_graph(root: &Path, redact_root: bool) -> Result<Workspace
     // 过滤 dangling edges：确保 source/target 都指向已有节点
     edges.retain(|e| all_node_ids.contains(&e.source) && all_node_ids.contains(&e.target));
 
-    // 相邻项目边 adjacent_to（弱边）
+    // 按清单相对路径固定单条弱边的存储方向，不表达依赖或反向传播。
     let project_ids: Vec<&str> = project_node_ids.values().map(|s| s.as_str()).collect();
     for i in 0..project_ids.len() {
         for j in (i + 1)..project_ids.len() {
@@ -1788,7 +1800,7 @@ fn resolve_rust_deps(
     proj_dir: &Path,
     root: &Path,
     proj_node_id: &str,
-    project_node_ids: &HashMap<String, String>,
+    project_node_ids: &BTreeMap<String, String>,
     all_node_ids: &HashSet<String>,
     edges: &mut Vec<WorkspaceEdge>,
     edge_counter: &mut usize,
@@ -1876,7 +1888,7 @@ fn resolve_ts_deps(
     proj_dir: &Path,
     root: &Path,
     proj_node_id: &str,
-    project_node_ids: &HashMap<String, String>,
+    project_node_ids: &BTreeMap<String, String>,
     all_node_ids: &HashSet<String>,
     _abs_path_to_node_id: &HashMap<String, String>,
     edges: &mut Vec<WorkspaceEdge>,
@@ -2034,7 +2046,7 @@ fn add_dep_edge(
     source_id: &str,
     rel_path: &str,
     _root: &Path,
-    project_node_ids: &HashMap<String, String>,
+    project_node_ids: &BTreeMap<String, String>,
     all_node_ids: &HashSet<String>,
     edges: &mut Vec<WorkspaceEdge>,
     edge_counter: &mut usize,
@@ -2137,7 +2149,7 @@ fn detect_config_nodes(
     let workflows = dir.join(".github").join("workflows");
     if workflows.is_dir() {
         if let Ok(entries) = fs::read_dir(&workflows) {
-            for entry in entries.flatten() {
+            for entry in sorted_asset_entries(entries) {
                 let path = entry.path();
                 if let Some(ext) = path.extension() {
                     if ext == "yml" || ext == "yaml" {
@@ -2178,7 +2190,7 @@ fn detect_script_nodes(
     let scripts_dir = dir.join("scripts");
     if scripts_dir.is_dir() {
         if let Ok(entries) = fs::read_dir(&scripts_dir) {
-            for entry in entries.flatten() {
+            for entry in sorted_asset_entries(entries) {
                 let path = entry.path();
                 if let Some(ext) = path.extension() {
                     if ext == "sh" {
@@ -2206,7 +2218,7 @@ fn detect_script_nodes(
 
     // 根目录 .sh 文件
     if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
+        for entry in sorted_asset_entries(entries) {
             let path = entry.path();
             if path.is_file() {
                 if let Some(ext) = path.extension() {
@@ -2232,6 +2244,13 @@ fn detect_script_nodes(
             }
         }
     }
+}
+
+// 文件系统枚举次序不保证一致，固定脚本和配置的节点及边编号。
+fn sorted_asset_entries(entries: fs::ReadDir) -> Vec<fs::DirEntry> {
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    entries
 }
 
 fn add_file_node(
@@ -2419,7 +2438,7 @@ fn extract_local_refs(content: &str) -> Vec<String> {
 fn compute_summary(
     nodes: &[WorkspaceNode],
     edges: &[WorkspaceEdge],
-    project_node_ids: &HashMap<String, String>,
+    project_node_ids: &BTreeMap<String, String>,
 ) -> WorkspaceGraphSummary {
     let node_count = nodes.len();
     let edge_count = edges.len();
@@ -2453,7 +2472,7 @@ fn compute_summary(
         .iter()
         .map(|(k, v)| (k.to_string(), *v))
         .collect();
-    top_connected.sort_by(|a, b| b.1.cmp(&a.1));
+    top_connected.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     top_connected.truncate(5);
     let top_connected_projects: Vec<serde_json::Value> = top_connected
         .iter()

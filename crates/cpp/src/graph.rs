@@ -204,6 +204,7 @@ pub fn build_cpp_graph(
 
     // 4. Symbol nodes
     let mut symbol_ids: BTreeMap<String, String> = BTreeMap::new();
+    let mut method_ids = BTreeMap::new();
     // Track project function names for call resolution
     let mut project_function_names: Vec<String> = Vec::new();
 
@@ -283,6 +284,17 @@ pub fn build_cpp_graph(
                 }
             }
 
+            // obj.f() 不能落到同名命名空间自由函数上；多声明也不能按覆盖顺序猜。
+            use crate::extractors::symbol::CppSymbolKind;
+            if matches!(
+                sym.kind,
+                CppSymbolKind::MethodDefinition | CppSymbolKind::MethodDeclaration
+            ) {
+                method_ids
+                    .entry(sym.name.clone())
+                    .or_insert_with(Vec::new)
+                    .push(sym_id.clone());
+            }
             symbol_ids.insert(sym.qualified_name.clone(), sym_id);
         }
     }
@@ -388,7 +400,12 @@ pub fn build_cpp_graph(
 
         for call in calls {
             // Try to resolve callee to a known symbol
-            let callee_id = resolve_callee(&call.callee_name, &call.callee_qualified, &symbol_ids);
+            let receiver = call.receiver.is_some();
+            let callee_id = if receiver {
+                unique_method(&method_ids, &call.callee_name)
+            } else {
+                resolve_callee(&call.callee_name, &call.callee_qualified, &symbol_ids)
+            };
 
             if let Some(target_id) = callee_id {
                 edges.push(CppGraphEdge {
@@ -461,19 +478,26 @@ fn resolve_callee(
     callee_qualified: &Option<String>,
     symbol_ids: &BTreeMap<String, String>,
 ) -> Option<String> {
-    // 1. Try exact qualified name match
-    if let Some(qname) = callee_qualified {
-        if let Some(id) = symbol_ids.get(qname) {
-            return Some(id.clone());
-        }
-    }
+    // 未限定名称不能据后缀绑定到任意命名空间，更不能忽略给定限定名。
+    symbol_ids
+        .get(callee_qualified.as_deref().unwrap_or(callee_name))
+        .cloned()
+}
 
-    // 2. Try matching callee_name against qualified names
-    for (qname, id) in symbol_ids {
-        if qname.ends_with(&format!("::{callee_name}")) || qname == callee_name {
-            return Some(id.clone());
-        }
-    }
+fn unique_method(index: &BTreeMap<String, Vec<String>>, name: &str) -> Option<String> {
+    let [id] = index.get(name)?.as_slice() else {
+        return None;
+    };
+    Some(id.clone())
+}
 
-    None
+#[test]
+fn receiver_requires_one_method() {
+    let methods = BTreeMap::from([
+        ("write".into(), vec!["A".into(), "B".into()]),
+        ("read".into(), vec!["A".into()]),
+    ]);
+    assert!(unique_method(&methods, "log").is_none());
+    assert!(unique_method(&methods, "write").is_none());
+    assert_eq!(unique_method(&methods, "read").as_deref(), Some("A"));
 }

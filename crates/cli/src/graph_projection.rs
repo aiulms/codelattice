@@ -292,7 +292,10 @@ pub(crate) fn extract_symbols_from_result(result: &Value) -> Vec<Value> {
             .unwrap_or(&file)
             .to_string();
         let owner = symbol_owner(props, &kind, &name);
-        let package_name = props["packageName"].as_str().unwrap_or("");
+        let package_name = props["packageName"]
+            .as_str()
+            .or_else(|| props["package"].as_str())
+            .unwrap_or("");
 
         let mut record = json!({
             "id": id,
@@ -309,6 +312,20 @@ pub(crate) fn extract_symbols_from_result(result: &Value) -> Vec<Value> {
             "owner": owner,
             "packageName": package_name
         });
+        // 保留仓颉条件与显式声明，候选关系不折算为调用。
+        for key in [
+            "condition",
+            "declaredBases",
+            "abiMarker",
+            "declarationOnly",
+            "signature",
+            "unresolvedCalls",
+            "possibleCallerIds",
+        ] {
+            if let Some(v) = props.get(key) {
+                record[key] = v.clone();
+            }
+        }
         // ObjC 语言事实：selector/声明-定义关系/头文件证据。其他语言没有这些
         // 字段时不输出，保持既有投影字段兼容。
         for key in [

@@ -82,6 +82,31 @@ fn merge_node(node: &mut Value, ns: &str, rel_prefix: &str, proj_root: &Path) {
         .map(|id| format!("{ns}::{id}"));
     if let Some(pid) = prefixed_id {
         node["id"] = json!(pid);
+        // 与真实端点共用项目命名空间；候选仍然只是属性，不能升级为边。
+        if let Some(props) = node.get_mut("properties") {
+            let qualify = |v: &mut Value| {
+                if let Some(ids) = v.as_array_mut() {
+                    for id in ids {
+                        if let Some(s) = id.as_str() {
+                            *id = json!(format!("{ns}::{s}"));
+                        }
+                    }
+                }
+            };
+            if let Some(ids) = props.get_mut("possibleCallerIds") {
+                qualify(ids);
+            }
+            if let Some(gaps) = props
+                .get_mut("unresolvedCalls")
+                .and_then(Value::as_array_mut)
+            {
+                for gap in gaps {
+                    if let Some(ids) = gap.get_mut("candidateIds") {
+                        qualify(ids);
+                    }
+                }
+            }
+        }
     }
     // 3. file 路径改仓库相对：统一覆盖 properties.sourcePath。
     if !orig_file.is_empty() {
@@ -115,7 +140,7 @@ fn merge_node(node: &mut Value, ns: &str, rel_prefix: &str, proj_root: &Path) {
 
 /// 合并单个项目的边：source/target 加与节点一致的命名空间前缀。
 fn merge_edge(edge: &mut Value, ns: &str) {
-    for key in ["source", "target"] {
+    for key in ["source", "target", "sourceId", "targetId", "from", "to"] {
         if let Some(s) = edge
             .get(key)
             .and_then(Value::as_str)
@@ -151,6 +176,9 @@ where
     let mut failures: Vec<Value> = Vec::new();
     let mut merged_count = 0usize;
 
+    #[cfg(feature = "tree-sitter-cangjie")]
+    let mut covered = std::collections::HashSet::new();
+    let mut partial = Vec::new();
     for (idx, (rel_path, lang)) in candidates.iter().enumerate() {
         // 取消条件：CLI 场景由 OS 信号直接终止进程（SIGINT/SIGTERM 默认行为），
         // 无需显式检查点；每段独立 try 保证单语言失败不阻塞后续编排。
@@ -162,8 +190,38 @@ where
         );
 
         let proj_root = root_path.join(rel_path);
+        #[cfg(feature = "tree-sitter-cangjie")]
+        if lang == "cangjie" && proj_root.canonicalize().is_ok_and(|p| covered.contains(&p)) {
+            continue;
+        }
         match analyze_fn(&proj_root, lang) {
-            Ok((_json_val, nodes, edges)) => {
+            Ok((raw, nodes, edges)) => {
+                if raw["analysis"]["complete"] == false {
+                    partial.push(rel_path);
+                }
+                // 仅完整 CJPM 聚合且实际分析过对应成员文件时跳过重复成员。
+                #[cfg(feature = "tree-sitter-cangjie")]
+                if lang == "cangjie" && raw["analysis"]["complete"] == true {
+                    if let Some(ws) =
+                        gitnexus_cangjie::load_cjpm_manifest(&proj_root.join("cjpm.toml"))
+                            .ok()
+                            .and_then(|m| m.workspace)
+                    {
+                        for member in gitnexus_cangjie::active_members(&ws) {
+                            if raw["analysis"]["analyzedFiles"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .any(|file| Path::new(file).starts_with(member))
+                            {
+                                if let Ok(dir) = proj_root.join(member).canonicalize() {
+                                    covered.insert(dir);
+                                }
+                            }
+                        }
+                    }
+                }
                 let ns = namespace_for(rel_path);
                 let rel_prefix = rel_prefix_for(rel_path);
                 let mut ns_nodes = nodes;
@@ -228,6 +286,9 @@ where
             "unsupportedAreasTotal": unsupported_total,
             "mergedProjectCount": merged_count,
         });
+        if !partial.is_empty() {
+            inspection_summary["partialProjects"] = json!(partial);
+        }
         if !failures.is_empty() {
             inspection_summary["failedProjects"] = json!(failures.len());
         }
@@ -326,6 +387,42 @@ pub fn run_analyze_workspace_command(root: &str, format: &str) {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn cangjie_workspace_identity() {
+        let fixture = |_: &Path, _: &str| {
+            Ok((
+                Value::Null,
+                vec![
+                    json!({"id":"a","kind":"symbol","label":"save","properties":{"condition":"@When[linux]","sourcePath":"src/a.cj"}}),
+                    json!({"id":"b","kind":"symbol","label":"write","properties":{"sourcePath":"src/a.cj"}}),
+                ],
+                vec![json!({"sourceId":"a","targetId":"b","kind":"calls"})],
+            ))
+        };
+        let roots = vec![
+            ("one".into(), "cangjie".into()),
+            ("two".into(), "cangjie".into()),
+        ];
+        let snap = build_merged_snapshot(Path::new("/ws"), (2, 0, 0), &roots, fixture).unwrap();
+        let edges = snap["graph"]["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 2);
+        for e in edges {
+            assert_eq!(
+                e["source"].as_str().unwrap().split("::").next(),
+                e["target"].as_str().unwrap().split("::").next()
+            );
+        }
+        assert_eq!(
+            snap["graph"]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|n| n["condition"] == "@When[linux]")
+                .count(),
+            2
+        );
+    }
 
     /// 单语言子图 fixture：package + file + 两个符号 + CALLS/DEFINES 边。
     /// 4 节点远小于 MAX_NODES，全部入选，便于直接断言端点完整性。

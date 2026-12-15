@@ -241,6 +241,39 @@ fn symbol_node_id(file_path: &Path, project_root: &Path, symbol: &CangjieSymbol)
     format!("sym:{}:{}:{}", rel.to_string_lossy(), kind_str, symbol.name)
 }
 
+// 只对碰撞组加位置后缀。相同行的重载再按声明顺序区分，保留唯一符号的旧 ID。
+pub(crate) fn symbol_ids<'a>(
+    file: &Path,
+    root: &Path,
+    symbols: &'a [CangjieSymbol],
+) -> Vec<(&'a CangjieSymbol, String, String)> {
+    let mut counts = HashMap::new();
+    let ids: Vec<_> = symbols
+        .iter()
+        .map(|sym| {
+            let base = symbol_node_id(file, root, sym);
+            *counts.entry(base.clone()).or_insert(0usize) += 1;
+            base
+        })
+        .collect();
+    let mut occurrences = HashMap::new();
+    symbols
+        .iter()
+        .zip(ids)
+        .map(|(sym, mut id)| {
+            let mut suffix = String::new();
+            if counts[&id] > 1 {
+                let line = sym.start_line;
+                let n = occurrences.entry((id.clone(), line)).or_insert(0usize);
+                *n += 1;
+                suffix = format!("@L{line}.{n}");
+                id.push_str(&suffix);
+            }
+            (sym, id, suffix)
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Graph emitter
 // ---------------------------------------------------------------------------
@@ -332,8 +365,7 @@ pub fn emit_cangjie_graph(
                 .unwrap_or(file_path)
                 .to_string_lossy()
                 .to_string();
-            for sym in symbols {
-                let sym_id = symbol_node_id(file_path, &project.root, sym);
+            for (sym, sym_id, _) in symbol_ids(file_path, &project.root, symbols) {
                 // 消费者（MCP/CLI/诊断）用 lowercase symbolKind；原始 PascalCase
                 // kind 保留兼容。owner 为类型成员时对外 kind 归一为 method。
                 let symbol_kind = match sym.kind {
@@ -361,6 +393,7 @@ pub fn emit_cangjie_graph(
                         "symbolKind": symbol_kind,
                         "name": sym.name,
                         "ownerName": sym.owner_name,
+                        "arity": sym.arity,
                         "sourcePath": rel_path,
                         "startLine": sym.start_line,
                         "endLine": sym.end_line,
@@ -495,10 +528,9 @@ pub fn emit_cangjie_diagnostics(
                 }
             }
 
-            for sym in symbols {
+            for (sym, sym_id, _) in symbol_ids(file_path, project_root, symbols) {
                 // Check line range overlap
                 if sym.start_line <= diag.end_line && sym.end_line >= diag.start_line {
-                    let sym_id = symbol_node_id(file_path, project_root, sym);
                     edges.push(GraphEdge {
                         kind: EdgeKind::Annotates,
                         source_id: diag_id.clone(),
@@ -642,17 +674,8 @@ pub fn emit_cangjie_reference_edges(
     symbols_by_file: &BTreeMap<PathBuf, Vec<CangjieSymbol>>,
     project_root: &Path,
 ) -> (Vec<GraphEdge>, std::collections::HashSet<String>) {
-    // Build a lookup from (file_path, symbol_name) → symbol_node_id for all symbols
-    // Store owned Strings as keys to avoid borrowing temporaries.
-    let mut symbol_id_lookup: HashMap<(String, String), String> = HashMap::new();
-    for (file_path, symbols) in symbols_by_file {
-        let file_key = file_path.to_string_lossy().to_string();
-        for sym in symbols {
-            let key = (file_key.clone(), sym.name.clone());
-            let node_id = symbol_node_id(file_path, project_root, sym);
-            symbol_id_lookup.insert(key, node_id);
-        }
-    }
+    // 保留所有定义。名称和类型筛选后仍有歧义时，不允许最后写入者胜出。
+    let mut symbol_id_lookup: HashMap<_, Vec<_>> = HashMap::new();
 
     // 构建 Constructor source_id → init symbol node_id 映射
     // 格式：Constructor:<abs-path>:<Owner>.init#arity → sym:<rel-path>:Init:<Owner>.init#arity
@@ -664,33 +687,30 @@ pub fn emit_cangjie_reference_edges(
     // 格式：Function:<abs-path>:<funcName>#arity → sym:<rel-path>:Function:<funcName>#arity
     let mut function_to_symbol_id: HashMap<String, String> = HashMap::new();
     for (file_path, symbols) in symbols_by_file {
-        for sym in symbols {
-            if sym.kind == crate::CangjieSymbolKind::Init {
-                if let Some(ref owner) = sym.owner_name {
-                    // 构建 Constructor source_id 格式（含 #arity 后缀，与 references.rs 的 build_source_id 输出对齐）
-                    let abs_path = file_path.to_string_lossy();
-                    let arity = sym.arity.unwrap_or(0);
-                    let constructor_source_id =
-                        format!("Constructor:{}:{}.init#{}", abs_path, owner, arity);
-                    let sym_id = symbol_node_id(file_path, project_root, sym);
-                    constructor_to_symbol_id.insert(constructor_source_id, sym_id);
+        let abs_path = file_path.to_string_lossy();
+        for (sym, sym_id, suffix) in symbol_ids(file_path, project_root, symbols) {
+            symbol_id_lookup
+                .entry((abs_path.to_string(), sym.name.clone()))
+                .or_default()
+                .push((sym.kind, sym_id.clone()));
+            let (prefix, map) = match sym.kind {
+                crate::CangjieSymbolKind::Init if sym.owner_name.is_some() => {
+                    ("Constructor", &mut constructor_to_symbol_id)
                 }
-            }
-            if sym.kind == crate::CangjieSymbolKind::Function {
-                let abs_path = file_path.to_string_lossy();
-                let arity = sym.arity.unwrap_or(0);
-                let sym_id = symbol_node_id(file_path, project_root, sym);
-                if sym.owner_name.is_some() {
-                    // sym.name 已经是 Owner.funcName 格式 → Method: prefix
-                    let method_source_id = format!("Method:{}:{}#{}", abs_path, sym.name, arity);
-                    method_to_symbol_id.insert(method_source_id, sym_id);
-                } else {
-                    // 顶级函数 → Function: prefix
-                    let function_source_id =
-                        format!("Function:{}:{}#{}", abs_path, sym.name, arity);
-                    function_to_symbol_id.insert(function_source_id, sym_id);
+                crate::CangjieSymbolKind::Function if sym.owner_name.is_some() => {
+                    ("Method", &mut method_to_symbol_id)
                 }
-            }
+                crate::CangjieSymbolKind::Function => ("Function", &mut function_to_symbol_id),
+                _ => continue,
+            };
+            map.insert(
+                format!(
+                    "{prefix}:{abs_path}:{}#{}{suffix}",
+                    sym.name,
+                    sym.arity.unwrap_or(0)
+                ),
+                sym_id,
+            );
         }
     }
 
@@ -721,7 +741,15 @@ pub fn emit_cangjie_reference_edges(
         // 1. Cross-file: use target_file if set
         // 2. Same-file: use reference's own file_path
         let lookup_file = r.target_file.as_deref().unwrap_or(&r.file_path);
-        let target_id = symbol_id_lookup.get(&(lookup_file.to_string(), r.target_name.clone()));
+        let target_id = symbol_id_lookup
+            .get(&(lookup_file.to_string(), r.target_name.clone()))
+            .and_then(|matches| {
+                let mut allowed = matches
+                    .iter()
+                    .filter(|(kind, _)| r.target_kinds.contains(kind));
+                let (_, id) = allowed.next()?;
+                allowed.next().is_none().then_some(id)
+            });
 
         if let Some(tid) = target_id {
             edges.push(GraphEdge {
@@ -997,17 +1025,20 @@ pub fn inspect_cangjie_project(
 
     // Extract references (same-file + cross-file via import bindings)
     let mut all_references: Vec<CangjieReference> = Vec::new();
+    let mut facts = HashMap::new();
     for file_path in &project.source_files {
         if let (Some(symbols), Some(tree)) =
             (symbols_by_file.get(file_path), file_trees.get(file_path))
         {
             if let Ok(source) = std::fs::read_to_string(file_path) {
-                if let Ok(refs) = crate::extractors::references::extract_cangjie_references(
+                if let Ok(refs) = crate::extractors::references::extract_with_facts(
                     &source,
                     file_path,
                     symbols,
                     tree,
                     Some(&import_bindings),
+                    &project.root,
+                    &mut facts,
                 ) {
                     all_references.extend(refs);
                 }
@@ -1017,6 +1048,13 @@ pub fn inspect_cangjie_project(
 
     let mut output = emit_cangjie_graph(&project, &symbols_by_file);
     output.analysis = analysis;
+    attach_declaration_facts(
+        &mut output,
+        facts,
+        &packages_by_file,
+        &project,
+        &import_bindings,
+    );
 
     // Reference edges (Uses/Accesses/Modifies) + resolved source IDs
     let (ref_edges, resolved_source_ids) =
@@ -1063,6 +1101,58 @@ pub fn inspect_cangjie_project(
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+/// 同步 CLI 与后台 project-once 必须保留相同的条件、歧义和调用点。
+#[cfg(feature = "tree-sitter-cangjie")]
+mod package_calls;
+
+#[cfg(feature = "tree-sitter-cangjie")]
+pub fn attach_declaration_facts(
+    output: &mut CangjieGraphOutput,
+    mut facts: HashMap<String, serde_json::Map<String, serde_json::Value>>,
+    packages_by_file: &BTreeMap<PathBuf, String>,
+    project: &CangjieProject,
+    imports: &crate::extractors::references::ImportBindingTable,
+) {
+    let root = &project.root;
+    package_calls::resolve(output, &mut facts, packages_by_file, project, imports);
+    // 反向候选索引只作查询提示，绝非已确认调用。
+    let mut possible: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    for (caller, props) in &facts {
+        for site in props
+            .get("unresolvedCalls")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            for id in site["candidateIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+            {
+                possible
+                    .entry(id.into())
+                    .or_default()
+                    .insert(caller.clone());
+            }
+        }
+    }
+    for node in &mut output.nodes {
+        if let Some(ids) = possible.remove(&node.id) {
+            node.properties["possibleCallerIds"] = serde_json::json!(ids);
+        }
+        if let Some(fact) = facts.remove(&node.id) {
+            node.properties.as_object_mut().unwrap().extend(fact);
+        }
+        if let Some(package) = node.properties["sourcePath"]
+            .as_str()
+            .and_then(|f| packages_by_file.get(&root.join(f)))
+        {
+            node.properties["package"] = serde_json::json!(package);
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

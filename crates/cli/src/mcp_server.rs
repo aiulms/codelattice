@@ -33,6 +33,13 @@
 //! Safety: path deny list, output path restrictions (/tmp only for export).
 //!         Tools advertise permission hints; source writes and project-code execution are not performed.
 
+mod cj_chains;
+mod daily;
+mod freshness;
+use freshness::ReadMode;
+mod memory;
+#[cfg(test)]
+mod memory_tests;
 use gitnexus_analysis_engine::executor::SerializableResult;
 use gitnexus_analysis_engine::job::JobStatus;
 
@@ -48,7 +55,7 @@ impl crate::mcp_job::FacadeCacheWarmer for McpCacheWarmer {
         &self,
         root: &str,
         language: &str,
-        result: &SerializableResult,
+        result: &mut SerializableResult,
     ) -> Result<WarmCacheMeta, String> {
         let canonical = Path::new(root)
             .canonicalize()
@@ -59,12 +66,17 @@ impl crate::mcp_job::FacadeCacheWarmer for McpCacheWarmer {
             strict: false,
         };
 
-        {
-            let cache = self
+        // 仓颉任务已重新提取条件和候选，不能让旧图遮住新结果。
+        if language != "cangjie" {
+            let mut cache = self
                 .cache
                 .lock()
                 .map_err(|_| "facade cache lock poisoned".to_string())?;
-            if let Some(existing) = cache.entries.get(&key) {
+            // 旧键可能仍是过期基线。只有通过文件、清单和调度检查的完整图可以复用。
+            let current = cache.entries.contains_key(&key)
+                && cache.probe_analysis_cache(&canonical, language, false)["status"] == "hit";
+            if let Some(existing) = cache.entries.get_mut(&key).filter(|_| current) {
+                existing.last_used_at = Instant::now();
                 // 已有缓存，返回其符号统计
                 let (_, _, sc) = existing.graph_view.stats();
                 let digest = build_facade_digest(
@@ -108,9 +120,8 @@ impl crate::mcp_job::FacadeCacheWarmer for McpCacheWarmer {
             .cache
             .lock()
             .map_err(|_| "facade cache lock poisoned".to_string())?;
-        if !cache.entries.contains_key(&key) {
-            cache.entries.insert(key, entry);
-        }
+        // 完成预热后替换过期条目，避免任务成功但后续查询仍命中旧图。
+        cache.admit(key, entry);
         Ok(meta)
     }
 }
@@ -583,13 +594,15 @@ fn facade_minimal_default(params: &Value) -> bool {
 }
 
 fn symbol_candidate_card(node: &Value) -> Value {
-    json!({
+    let mut card = json!({
         "id": node["id"],
         "name": node_display_name(node),
         "kind": node_symbol_kind(node),
         "file": node_source_path(node),
         "line": node_line_start(node)
-    })
+    });
+    daily::annotate(&mut card, node);
+    card
 }
 
 fn select_unique_non_test_candidate<'a>(nodes: &'a [Value]) -> Option<&'a Value> {
@@ -906,6 +919,7 @@ struct CacheKey {
 
 /// A cached analysis result with its pre-built GraphView.
 struct CacheEntry {
+    estimated_bytes: usize,
     /// Raw analyze JSON is immutable after insertion and shared across cache hits.
     analyze_result: Arc<Value>,
     /// Query indexes are shared as one container; individual nodes/edges are also Arc-backed.
@@ -1992,7 +2006,7 @@ fn build_facade_digest(
 fn build_warm_cache_entry_from_result(
     canonical: &Path,
     language: &str,
-    result: &SerializableResult,
+    result: &mut SerializableResult,
 ) -> Result<(CacheEntry, WarmCacheMeta), String> {
     let start = Instant::now();
     let root_str = canonical.to_string_lossy();
@@ -2009,7 +2023,7 @@ fn build_warm_cache_entry_from_result(
     // 若转换后无符号再 fallback 到 CLI subprocess。
     let project_once_artifact = result
         .artifacts
-        .iter()
+        .iter_mut()
         .find(|artifact| artifact.error.is_none() && artifact.data.get("analyzeValue").is_some());
 
     let (analyze_value, used_cli_fallback) = if let Some(artifact) = project_once_artifact {
@@ -2018,16 +2032,8 @@ fn build_warm_cache_entry_from_result(
                 analysis_trace_from_rust = Some(trace.clone());
             }
         }
-        (
-            artifact
-                .data
-                .get("analyzeValue")
-                .cloned()
-                .unwrap_or_else(|| {
-                    convert_job_result_to_analyze_format(result, language, &root_str)
-                }),
-            false,
-        )
+        // 摘要与磁盘副本已生成，直接接管完整 JSON，避免复制整张图。
+        (artifact.data["analyzeValue"].take(), false)
     } else if language == "rust" || language == "auto" {
         // Rust / auto: 直接调用进程内 run_rust_analysis(project_root)
         // engine adapter extract_symbols 有 bug（字段名不匹配 + 逐文件调用
@@ -2159,10 +2165,12 @@ fn build_warm_cache_entry_from_result(
         analysis_trace: analysis_trace_from_rust,
     };
 
+    let analyze_value = Arc::new(analyze_value);
     Ok((
         CacheEntry {
-            analyze_result: Arc::new(analyze_value.clone()),
-            baseline_analyze_result: Arc::new(analyze_value),
+            estimated_bytes: 0,
+            analyze_result: analyze_value.clone(),
+            baseline_analyze_result: analyze_value,
             graph_view: Arc::new(graph_view),
             scheduler: scheduler.value.clone(),
             scheduler_files: scheduler.file_snapshot.clone(),
@@ -2192,7 +2200,9 @@ fn build_warm_cache_entry_from_result(
 ///
 /// v3 不再持久化重复的 typed GraphView snapshot。跨进程命中从唯一的
 /// analyze JSON 重建 Arc-backed indexes，避免磁盘体积和启动峰值翻倍。
-const CACHE_SCHEMA_VERSION: u32 = 3;
+// v4：旧仓颉图可能已合并条件分支，不能按新身份复用。
+// v7：导入函数改用签名与条件校验，旧图可能缺边或误连。
+const CACHE_SCHEMA_VERSION: u32 = 7;
 
 fn build_scheduler_metadata(
     root: &Path,
@@ -2300,6 +2310,7 @@ enum StaleReason {
     FileAdded(Vec<String>),
     FileRemoved(Vec<String>),
     FileModified(Vec<String>),
+    MixedFiles,
     ManifestChanged,
     DocsChanged,
     SchedulerFingerprintChanged,
@@ -2311,6 +2322,7 @@ enum StaleReason {
 impl StaleReason {
     fn to_json(&self) -> Value {
         match self {
+            StaleReason::MixedFiles => json!({"staleReason":freshness::MIXED}),
             StaleReason::FileAdded(files) => json!({
                 "staleReason": "file_added",
                 "changedFiles": files,
@@ -2347,6 +2359,7 @@ impl StaleReason {
 
     fn reason_code(&self) -> &str {
         match self {
+            StaleReason::MixedFiles => freshness::MIXED,
             StaleReason::FileAdded(_) => "file_added",
             StaleReason::FileRemoved(_) => "file_removed",
             StaleReason::FileModified(_) => "file_modified",
@@ -2560,40 +2573,7 @@ fn check_stale(
     cached_mtimes: &HashMap<String, u64>,
     language: &str,
 ) -> Option<StaleReason> {
-    let current = scan_file_mtimes(root, language);
-
-    // Detect added files (excluding ignored paths)
-    let added: Vec<String> = current
-        .keys()
-        .filter(|p| !cached_mtimes.contains_key(*p))
-        .filter(|p| !should_ignore_for_fingerprint(p, root))
-        .cloned()
-        .collect();
-    if !added.is_empty() {
-        return Some(StaleReason::FileAdded(added));
-    }
-
-    // Detect removed and modified files (excluding ignored paths)
-    let mut removed = Vec::new();
-    let mut modified = Vec::new();
-    for (path, mtime) in cached_mtimes {
-        if should_ignore_for_fingerprint(path, root) {
-            continue;
-        }
-        match current.get(path) {
-            Some(current_mtime) if *current_mtime == *mtime => {}
-            Some(_) => modified.push(path.clone()),
-            None => removed.push(path.clone()),
-        }
-    }
-    if !removed.is_empty() {
-        return Some(StaleReason::FileRemoved(removed));
-    }
-    if !modified.is_empty() {
-        return Some(StaleReason::FileModified(modified));
-    }
-
-    None
+    freshness::classify(root, cached_mtimes, scan_file_mtimes(root, language))
 }
 
 /// Check if manifest files changed since cached.
@@ -2774,6 +2754,7 @@ enum PersistentLookupResult {
 
 #[derive(Default)]
 struct PersistentStaleContext {
+    file_change: Option<StaleReason>,
     previous_scheduler_fingerprint: Option<String>,
     previous_scheduler_files: Option<Vec<FileSnapshot>>,
     stale_reason: Option<String>,
@@ -2898,8 +2879,12 @@ fn try_load_persistent(
         analysis_duration_ms: entry.analysis_duration_ms,
     };
 
+    // 调度指纹变化不能掩盖同时发生的新增、删除和修改。保留同一次扫描供增量使用。
+    stale_context.file_change = check_stale(canonical_root, &persistent_hit.file_mtimes, language);
     // scheduler fingerprint 过时：不删除，返回 StaleHit
-    if scheduler_decision_action(&persistent_hit.scheduler) != Some("reuse") {
+    if scheduler_decision_action(&persistent_hit.scheduler) != Some("reuse")
+        && !matches!(stale_context.file_change, Some(StaleReason::MixedFiles))
+    {
         let reason_code = StaleReason::SchedulerFingerprintChanged
             .reason_code()
             .to_string();
@@ -2910,7 +2895,7 @@ fn try_load_persistent(
     }
 
     // 文件 mtime 过时：不删除，返回 StaleHit
-    if let Some(reason) = check_stale(canonical_root, &persistent_hit.file_mtimes, language) {
+    if let Some(reason) = &stale_context.file_change {
         let reason_code = reason.reason_code().to_string();
         stale_context.previous_scheduler_fingerprint = entry.scheduler_fingerprint.clone();
         stale_context.previous_scheduler_files = Some(entry.scheduler_files);
@@ -3446,6 +3431,19 @@ impl McpCache {
         language: &str,
         strict: bool,
     ) -> Result<(Arc<GraphView>, Arc<Value>, Value), Value> {
+        self.lookup_analysis(root, language, strict, ReadMode::Query)
+    }
+
+    // 大项目查链只允许一次缓存读取，禁止探测命中后再次读取或在失效时同步分析。
+    fn lookup_analysis(
+        &mut self,
+        root: &Path,
+        language: &str,
+        strict: bool,
+        mode: ReadMode,
+    ) -> Result<(Arc<GraphView>, Arc<Value>, Value), Value> {
+        let cache_only = mode == ReadMode::CacheOnly;
+        let mut require_full = freshness::requires_full(mode, language, None);
         let canonical = root.canonicalize().map_err(|_| {
             mcp_error(
                 "path_not_found",
@@ -3466,7 +3464,7 @@ impl McpCache {
         if let Some(mut entry) = self.entries.get_mut(&key) {
             // 持有 owned path：后续增量要可变借用 entry，不能再借 root_canonical。
             let root_path = Path::new(&entry.root_canonical).to_path_buf();
-            let file_stale_reason = check_stale(&root_path, &entry.file_mtimes, language);
+            let file_stale_reason = freshness::file_changes(entry, &root_path, language);
             let stale_reason_code: Option<String> = if let Some(reason) = &file_stale_reason {
                 Some(reason.reason_code().to_string())
             } else {
@@ -3510,8 +3508,19 @@ impl McpCache {
                 }
             };
 
+            if cache_only && stale_reason_code.is_some() {
+                return Err(mcp_error(
+                    "stale_snapshot",
+                    "Refresh the project job before tracing.",
+                ));
+            }
             // Stale baseline：保留条目，返回过时数据 + 增量提取新/改文件的符号
-            if let Some(ref reason_code) = stale_reason_code {
+            // 仓颉增量无法恢复声明条件及反向候选，过期时必须重建。
+            require_full = freshness::requires_full(mode, language, file_stale_reason.as_ref());
+            if require_full {
+                stale_reason_for_meta = stale_reason_code.clone();
+            }
+            if let Some(ref reason_code) = stale_reason_code.filter(|_| !require_full) {
                 entry.stale_reason = Some(reason_code.clone());
 
                 let mut delta_symbol_count: u32 = 0;
@@ -4136,7 +4145,11 @@ impl McpCache {
                         );
                     }
                 }
-                return Ok((entry.graph_view.clone(), entry.analyze_result.clone(), meta));
+                entry.last_used_at = Instant::now();
+                entry.reweigh();
+                let snapshot = (entry.graph_view.clone(), entry.analyze_result.clone(), meta);
+                self.trim(&key);
+                return Ok(snapshot);
             }
         }
 
@@ -4150,6 +4163,12 @@ impl McpCache {
             &mut persistent_stale_context,
         );
         match persistent_result {
+            PersistentLookupResult::StaleHit(_, _)
+                if require_full
+                    || matches!(
+                        persistent_stale_context.file_change,
+                        Some(StaleReason::MixedFiles)
+                    ) => {}
             PersistentLookupResult::FreshHit(persistent) => {
                 let (mut graph_view, graph_view_cache) =
                     graph_view_from_persistent_hit(&persistent);
@@ -4212,7 +4231,7 @@ impl McpCache {
                 let mut delta_symbol_count: u32 = 0;
                 let mut delta_call_count: u32 = 0;
                 let mut delta_files: Vec<String> = Vec::new();
-                let file_stale_reason = check_stale(&canonical, &persistent.file_mtimes, language);
+                let file_stale_reason = persistent_stale_context.file_change.take();
                 let files_to_extract: Vec<String> = match &file_stale_reason {
                     Some(StaleReason::FileAdded(files)) => files
                         .iter()
@@ -4811,6 +4830,8 @@ impl McpCache {
                         || !entry.delta.failures.is_empty()
                     {
                         finalize_delta_snapshot(entry, &reason);
+                        entry.reweigh();
+                        self.trim(&key);
                     }
                 }
                 let freshness = if delta_symbol_count > 0 || delta_call_count > 0 {
@@ -4886,22 +4907,15 @@ impl McpCache {
             stale_reason_for_meta = persistent_stale_context.stale_reason;
         }
 
+        if cache_only {
+            return Err(mcp_error(
+                "no_fresh_snapshot",
+                "Run a project job before tracing.",
+            ));
+        }
         // Layer 3: Cache miss — run fresh analyze
         self.persistent_misses += 1;
         self.total_misses += 1;
-
-        // LRU eviction if over limit
-        if self.entries.len() >= CACHE_MAX_ENTRIES {
-            let evict_key = self
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.last_used_at)
-                .map(|(k, _)| k.clone());
-            if let Some(k) = evict_key {
-                self.entries.remove(&k);
-                self.total_evictions += 1;
-            }
-        }
 
         let start = Instant::now();
         let scheduler = build_scheduler_metadata(
@@ -4932,9 +4946,10 @@ impl McpCache {
         // Store one immutable graph/result allocation and share it across hits.
         let graph_view = Arc::new(graph_view);
 
-        self.entries.insert(
+        self.admit(
             key.clone(),
             CacheEntry {
+                estimated_bytes: 0,
                 analyze_result: result.clone(),
                 baseline_analyze_result: result.clone(),
                 graph_view: graph_view.clone(),
@@ -5005,7 +5020,7 @@ impl McpCache {
 
         if let Some(entry) = self.entries.get(&key) {
             let root_path = Path::new(&entry.root_canonical);
-            if let Some(reason) = check_stale(root_path, &entry.file_mtimes, language) {
+            if let Some(reason) = freshness::file_changes(entry, root_path, language) {
                 return json!({
                     "status": "stale",
                     "cacheLayer": "memory",
@@ -5086,9 +5101,10 @@ impl McpCache {
         scheduler: Value,
         scheduler_files: Vec<FileSnapshot>,
     ) {
-        self.entries.insert(
+        self.admit(
             key,
             CacheEntry {
+                estimated_bytes: 0,
                 analyze_result: analyze_result.clone(),
                 baseline_analyze_result: analyze_result,
                 graph_view,
@@ -5131,6 +5147,7 @@ impl McpCache {
                 "layer": "memory",
                 "createdAtMs": entry.created_at.elapsed().as_millis() as u64,
                 "lastUsedAtMs": entry.last_used_at.elapsed().as_millis() as u64,
+                "estimatedBytes": entry.estimated_bytes,
                 "hitCount": entry.hit_count,
                 "analysisDurationMs": entry.analysis_duration_ms,
                 "trackedFiles": entry.file_mtimes.len(),
@@ -5144,6 +5161,8 @@ impl McpCache {
             "memory": {
                 "entryCount": memory_entries.len(),
                 "maxEntries": CACHE_MAX_ENTRIES,
+                "processEstimatedBytes": self.memory_bytes(),
+                "budgetBytes": memory::BUDGET,
                 "entries": memory_entries,
                 "totalHits": self.total_hits,
                 "totalMisses": self.total_misses,
@@ -6114,6 +6133,9 @@ fn handle_symbol_search_with_boundary(
                 "owner": symbol["owner"],
                 "modulePath": symbol["modulePath"],
             }));
+        }
+        if let Some(node) = id.as_str().and_then(|id| gv.nodes_by_id.get(id)) {
+            daily::annotate(matches.last_mut().unwrap(), node);
         }
     }
     let query_tokens = tokenize_for_match(query);
@@ -8229,7 +8251,11 @@ fn handle_calls_from(cache: &mut McpCache, params: &Value) -> Result<Value, Valu
     let root_str = validated.to_string_lossy();
 
     // Find source symbols
-    let sources = gv.find_symbols(symbol, None, 5);
+    if let Some(mut page) = daily::overloads(&gv, symbol, params) {
+        page["sourceCandidates"] = page["candidates"].clone();
+        return Ok(merge_cache_and_result(&page, &cache_meta));
+    }
+    let sources = daily::targets(&gv, symbol);
     if sources.is_empty() {
         return Ok(merge_cache_and_result(
             &json!({
@@ -8254,6 +8280,7 @@ fn handle_calls_from(cache: &mut McpCache, params: &Value) -> Result<Value, Valu
                 "file": s["properties"]["sourcePath"],
                 "line": s["properties"]["lineStart"]
             });
+            daily::annotate(&mut obj, s);
             if include_snippet {
                 if let Some(map) = obj.as_object_mut() {
                     let file = s["properties"]["sourcePath"].as_str().unwrap_or("");
@@ -8270,6 +8297,15 @@ fn handle_calls_from(cache: &mut McpCache, params: &Value) -> Result<Value, Valu
         .collect();
 
     // BFS traversal from source(s)
+    // 不把同名仓颉实现的路径并入一条调用链。
+    if language == "cangjie" && sources.len() > 1 {
+        return Ok(merge_cache_and_result(
+            &json!({"symbol":symbol,"sourceCandidates":source_candidates,
+            "edgeCount":0,"edges":[],"totalEdges":0,"truncated":false,"resolution":"ambiguous",
+            "scopeSelection":boundary.scope_selection_json(),"note":"Select an exact symbol id; target platform is unknown."}),
+            &cache_meta,
+        ));
+    }
     let mut all_edges = Vec::new();
     let mut visited = std::collections::HashSet::new();
     let mut queue: Vec<(String, usize)> = sources
@@ -8366,6 +8402,9 @@ fn handle_calls_from(cache: &mut McpCache, params: &Value) -> Result<Value, Valu
             "truncatedByMaxEdges": truncated
         }
     });
+    if language == "cangjie" {
+        result["callEvidence"] = daily::evidence(&gv, &sources[0], &_result, &cache_meta);
+    }
     if compact {
         if let Some(map) = result.as_object_mut() {
             map.insert("compact".to_string(), json!(true));
@@ -8405,7 +8444,11 @@ fn handle_calls_to(cache: &mut McpCache, params: &Value) -> Result<Value, Value>
         get_scoped_analysis(cache, &validated, language, params)?;
     let root_str = validated.to_string_lossy();
 
-    let targets = gv.find_symbols(symbol, None, 5);
+    if let Some(mut page) = daily::overloads(&gv, symbol, params) {
+        page["targetCandidates"] = page["candidates"].clone();
+        return Ok(merge_cache_and_result(&page, &cache_meta));
+    }
+    let targets = daily::targets(&gv, symbol);
     if targets.is_empty() {
         return Ok(merge_cache_and_result(
             &json!({
@@ -8430,6 +8473,7 @@ fn handle_calls_to(cache: &mut McpCache, params: &Value) -> Result<Value, Value>
                 "file": s["properties"]["sourcePath"],
                 "line": s["properties"]["lineStart"]
             });
+            daily::annotate(&mut obj, s);
             if include_snippet {
                 if let Some(map) = obj.as_object_mut() {
                     let file = s["properties"]["sourcePath"].as_str().unwrap_or("");
@@ -8446,6 +8490,15 @@ fn handle_calls_to(cache: &mut McpCache, params: &Value) -> Result<Value, Value>
         .collect();
 
     // BFS traversal backwards from target(s)
+    // 不把同名仓颉实现的路径并入一条调用链。
+    if language == "cangjie" && targets.len() > 1 {
+        return Ok(merge_cache_and_result(
+            &json!({"symbol":symbol,"targetCandidates":target_candidates,
+            "edgeCount":0,"edges":[],"totalEdges":0,"truncated":false,"resolution":"ambiguous",
+            "scopeSelection":boundary.scope_selection_json(),"note":"Select an exact symbol id; target platform is unknown."}),
+            &cache_meta,
+        ));
+    }
     let mut all_edges = Vec::new();
     let mut visited = std::collections::HashSet::new();
     let mut queue: Vec<(String, usize)> = targets
@@ -8542,6 +8595,9 @@ fn handle_calls_to(cache: &mut McpCache, params: &Value) -> Result<Value, Value>
             "truncatedByMaxEdges": truncated
         }
     });
+    if language == "cangjie" {
+        result["callEvidence"] = daily::evidence(&gv, &targets[0], &_result, &cache_meta);
+    }
     if compact {
         if let Some(map) = result.as_object_mut() {
             map.insert("compact".to_string(), json!(true));
@@ -9158,7 +9214,9 @@ fn compute_impact_risk_details(
             .as_str()
             .or_else(|| node["properties"]["manifestPath"].as_str())
             .unwrap_or("");
-        impacted_file_set.insert(file.to_string());
+        if !file.is_empty() {
+            impacted_file_set.insert(file.to_string());
+        }
 
         // Cross-file: any impacted node not in the target's file
         if !file.is_empty() && file != target_file {
@@ -9186,7 +9244,7 @@ fn compute_impact_risk_details(
             || kind == "interface"
             || kind == "const"
             || kind == "static";
-        if is_public {
+        if is_public && daily::exported(gv, node) {
             public_symbol_count += 1;
         }
 
@@ -9204,7 +9262,8 @@ fn compute_impact_risk_details(
         }
     }
 
-    let caller_edge_count = impacted_edge_types.get("CALLS").copied().unwrap_or(0);
+    let direct = gv.edges_to(target_id, Some("CALLS"));
+    let caller_edge_count = direct.len() as u64;
     let total_edges_considered: u64 = impacted_edge_types.values().sum();
 
     let impact_metrics = json!({
@@ -9335,32 +9394,19 @@ fn compute_impact_risk_details(
     }
 
     // --- reviewFocus ---
-    // Top callers (nodes with most incoming CALLS edges)
-    let mut caller_list: Vec<Value> = Vec::new();
-    for node in impacted_nodes.values() {
-        let nid = node["id"].as_str().unwrap_or("");
-        if nid == target_id {
-            continue;
-        }
-        let in_calls = gv.edges_to(nid, Some("CALLS")).len();
-        if in_calls > 0 {
-            caller_list.push(json!({
-                "id": nid,
-                "name": node["properties"]["name"],
-                "kind": node["properties"]["symbolKind"],
-                "file": node["properties"]["sourcePath"],
-                "line": node["properties"]["lineStart"],
-                "callerCount": in_calls,
-            }));
-        }
-    }
-    caller_list.sort_by(|a, b| {
-        b["callerCount"]
-            .as_u64()
-            .unwrap_or(0)
-            .cmp(&a["callerCount"].as_u64().unwrap_or(0))
-    });
-    let top_callers: Vec<Value> = caller_list.into_iter().take(5).collect();
+    // 只沿目标入边找直接调用者，不能把有入边的被调方算成调用者。
+    let top_callers: Vec<_> = direct
+        .iter()
+        .filter_map(|edge| gv.nodes_by_id.get(edge["source"].as_str()?))
+        .take(5)
+        .map(|n| {
+            let mut card = symbol_candidate_card(n);
+            card["callerCount"] = json!(gv
+                .edges_to(n["id"].as_str().unwrap_or(""), Some("CALLS"))
+                .len());
+            card
+        })
+        .collect();
 
     // Top callees (outgoing CALLS from target)
     let top_callees: Vec<Value> = gv
@@ -9369,15 +9415,10 @@ fn compute_impact_risk_details(
         .take(5)
         .filter_map(|e| {
             let tgt = e["target"].as_str().unwrap_or("");
-            impacted_nodes.get(tgt).map(|n| {
-                json!({
-                    "id": tgt,
-                    "name": n["properties"]["name"],
-                    "kind": n["properties"]["symbolKind"],
-                    "file": n["properties"]["sourcePath"],
-                    "line": n["properties"]["lineStart"],
-                    "confidence": e["properties"]["confidence"],
-                })
+            gv.nodes_by_id.get(tgt).map(|n| {
+                let mut card = symbol_candidate_card(n);
+                card["confidence"] = e["properties"]["confidence"].clone();
+                card
             })
         })
         .collect();
@@ -9434,6 +9475,7 @@ fn compute_impact_risk_details(
     // Public symbols
     let public_symbols: Vec<Value> = impacted_nodes
         .values()
+        .filter(|node| daily::exported(gv, node))
         .filter(|n| {
             let kind = n["properties"]["symbolKind"].as_str().unwrap_or("");
             kind == "function"
@@ -9511,10 +9553,13 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
     let snippet_ctx = params["snippetContext"].as_u64().unwrap_or(2).min(10) as usize;
     check_language_feature(language)?;
 
-    let (gv, _result, cache_meta) = cache.get_or_analyze(&validated, language, false)?;
+    let (gv, raw, cache_meta, _) = get_scoped_analysis(cache, &validated, language, params)?;
     let root_str = validated.to_string_lossy();
 
-    let targets = gv.find_symbols(symbol, None, 5);
+    if let Some(page) = daily::overloads(&gv, symbol, params) {
+        return Ok(merge_cache_and_result(&page, &cache_meta));
+    }
+    let targets = daily::targets(&gv, symbol);
     if targets.is_empty() {
         return Ok(merge_cache_and_result(
             &json!({
@@ -9528,7 +9573,7 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
         ));
     }
 
-    let heuristic_selected = if targets.len() > 1 {
+    let heuristic_selected = if targets.len() > 1 && language != "cangjie" {
         select_unique_non_test_candidate(&targets)
     } else {
         None
@@ -9660,7 +9705,7 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
 
     // Compute enhanced risk metrics
     let total_impacted = impacted_nodes.len();
-    let (impact_metrics, confidence_summary, risk_reasons, review_focus) =
+    let (impact_metrics, confidence_summary, mut risk_reasons, review_focus) =
         compute_impact_risk_details(
             &gv,
             target_id,
@@ -9742,7 +9787,7 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
     delta_evidence.truncate(5);
 
     // 若标准分析未产出有效 risk，用 fresh_delta 边覆盖
-    let (final_risk, final_confidence) = if risk == "UNKNOWN"
+    let (mut final_risk, mut final_confidence) = if risk == "UNKNOWN"
         && (delta_fan_in > 0 || delta_fan_out > 0)
     {
         let total_delta = delta_fan_in + delta_fan_out;
@@ -9759,8 +9804,8 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
         )
     } else if risk == "UNKNOWN" {
         (
-            "LOW".to_string(),
-            json!({"level": "low", "reason": "no callers or callees found in baseline or delta"}),
+            "UNKNOWN".to_string(),
+            json!({"level": "unknown", "reason": "no callers or callees found in baseline or delta"}),
         )
     } else {
         (
@@ -9772,11 +9817,21 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
         )
     };
 
+    let evidence = daily::evidence(&gv, target, &raw, &cache_meta);
+    if language == "cangjie"
+        && (matches!(evidence["status"].as_str(), Some("unresolved" | "unknown"))
+            || !target["properties"]["condition"].is_null()
+            || target["properties"]["possibleCallerIds"].is_array())
+    {
+        risk_reasons
+            .push("Incomplete binding or conditional target; verify source and platform.".into());
+        if final_risk != "HIGH" {
+            final_risk = "UNKNOWN".into();
+        }
+        final_confidence = json!({"level":"unknown","reason":"incomplete static evidence"});
+    }
     // Legacy reasons (kept for backward compat)
     let reasons = risk_reasons.clone();
-
-    // 快照 CALLS 计数，impacted_edge_types 后续会被 into_iter 消费
-    let baseline_calls_count = impacted_edge_types.get("CALLS").copied().unwrap_or(0);
 
     let node_kind_map: serde_json::Map<String, Value> = nodes_by_kind
         .into_iter()
@@ -9905,8 +9960,10 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
             "reviewFocus": review_focus,
             "relatedDocs": related_docs,
             "docsLikelyNeedUpdate": docs_likely_need_update,
-            "fanIn": delta_fan_in + baseline_calls_count,
-            "fanOut": delta_fan_out,
+            "target":symbol_candidate_card(target),
+            "callEvidence":evidence,
+            "fanIn":gv.edges_to(target_id,Some("CALLS")).len(),
+            "fanOut":gv.edges_from(target_id,Some("CALLS")).len(),
             "freshness": cache_meta.get("freshness").cloned().unwrap_or(json!("unknown")),
             "confidence": final_confidence,
             "evidence": delta_evidence,
@@ -10984,7 +11041,8 @@ fn handle_changed_symbols(cache: &mut McpCache, params: &Value) -> Result<Value,
         ));
     };
 
-    let (gv, _result, cache_meta) = cache.get_or_analyze(&validated, language, false)?;
+    let (gv, _result, cache_meta) =
+        cache.lookup_analysis(&validated, language, false, ReadMode::Review)?;
 
     let diff_result = detect_changed_symbols(
         &git_root,
@@ -11018,7 +11076,8 @@ fn handle_production_assist(cache: &mut McpCache, params: &Value) -> Result<Valu
         .unwrap_or(if compact { 1 } else { 3 })
         .min(if compact { 3 } else { 10 }) as usize;
 
-    let (gv, _result, cache_meta) = cache.get_or_analyze(&validated, language, false)?;
+    let (gv, _result, cache_meta) =
+        cache.lookup_analysis(&validated, language, false, ReadMode::Review)?;
     let (node_count, edge_count, symbol_count) = gv.stats();
     let root_str = validated.to_string_lossy();
 
@@ -14767,6 +14826,8 @@ fn tools_list() -> Value {
                         "query": { "type": "string", "description": "Keyword query for diagnose mode" },
                         "changedPath": { "type": "string", "description": "Known changed or suspicious file path for diagnose mode" },
                         "parallel": { "type": "boolean", "default": false, "description": "Use parallel engine execution for job mode when available" },
+                        "wait": {"type":"boolean","default":false,"description":"Wait for project job completion up to timeoutMs."},
+                        "timeoutMs": {"type":"integer","minimum":0,"description":"Job wait timeout in milliseconds."},
                         "jobId": { "type": "string", "description": "Required for job_status and job_detail; root is not required for these modes" },
                         "page": { "type": "integer", "default": 0, "minimum": 0, "description": "job_detail page index" },
                         "pageSize": { "type": "integer", "default": 50, "minimum": 1, "maximum": 200, "description": "job_detail page size" }
@@ -14787,7 +14848,10 @@ fn tools_list() -> Value {
                         "jobId": { "type": "string", "description": "Required for job_status and job_detail; root is not required for these modes" },
                         "page": { "type": "integer", "default": 0, "minimum": 0, "description": "job_detail page index" },
                         "pageSize": { "type": "integer", "default": 50, "minimum": 1, "maximum": 200, "description": "job_detail page size" },
-                        "name": { "type": "string", "description": "Symbol name (required for context, callers, callees modes)" },
+                        "name": { "type": "string", "description": "Symbol name or exact ID for context, callers, callees and call_chains" },
+                        "symbol": { "type": "string", "description": "Alias of name for callers, callees and call_chains" },
+                        "direction": {"type":"string","enum":["both","upstream","downstream"]},
+                        "maxDepth": {"type":"integer","minimum":0,"maximum":6},
                         "query": { "type": "string", "description": "Search query (for search mode)" },
                         "kind": { "type": "string", "description": "Filter by symbol kind" },
                         "limit": { "type": "integer", "default": 20, "description": "Max results" },
@@ -15106,6 +15170,9 @@ fn filter_tools_by_toolset(tools_val: &mut Value, toolset: McpToolset) {
     if let Some(tools) = tools_val.get_mut("tools").and_then(|t| t.as_array_mut()) {
         tools.retain(|t| is_tool_allowed_in_toolset(t["name"].as_str().unwrap_or(""), toolset));
         if toolset == McpToolset::Ai {
+            if daily::enabled() {
+                daily::shorten(tools);
+            }
             tools.sort_by_key(|t| {
                 let name = t["name"].as_str().unwrap_or("");
                 AI_TOOLSET_TOOLS
@@ -20107,7 +20174,7 @@ fn handle_request(request: &Value, cache: &mut McpCache) -> Option<Value> {
 
             let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
             let toolset = current_toolset();
-            if tool_exists(tool_name) && !is_tool_allowed_in_toolset(tool_name, toolset) {
+            if !is_tool_allowed_in_toolset(tool_name, toolset) && tool_exists(tool_name) {
                 return Some(make_response(
                     &id,
                     json!({
@@ -23248,7 +23315,7 @@ fn automation_is_shell_file(path: &Path) -> bool {
 mod tests {
     use super::*;
 
-    fn shared_graph_fixture() -> Value {
+    pub(super) fn shared_graph_fixture() -> Value {
         json!({
             "language": "rust",
             "root": "/tmp/shared-graph",
@@ -26807,7 +26874,8 @@ fn facade_auto_job_check(
     if probe_status == "hit" {
         return None;
     }
-    if probe_status == "stale" {
+    // 单类增量仍可同步返回，混合变化需要全图，沿用大项目异步限流。
+    if probe_status == "stale" && probe["staleReason"] != freshness::MIXED {
         return None;
     }
 
@@ -26880,7 +26948,7 @@ fn facade_auto_job_check(
 
     // 小项目允许同步跑，避免过度 job 化
     let small_project_threshold = 10usize;
-    if file_count <= small_project_threshold && probe_status == "miss" {
+    if file_count <= small_project_threshold {
         return None;
     }
 
@@ -28766,13 +28834,27 @@ fn handle_symbol_with_routing(
         }
     }
 
+    if matches!(mode, "callers" | "callees")
+        && (daily::brief(params)
+            || (daily::enabled()
+                && compact
+                && language == "cangjie"
+                && (params.get("page").is_some() || params.get("pageSize").is_some())
+                && params.get("responseProfile").is_none()))
+    {
+        return daily::overview(cache, analysis_params);
+    }
     let root_diag = diagnose_root(root, language);
 
     let (inner, underlying): (Value, Vec<&str>) = match mode {
         "search" => {
             let boundary = ProjectSourceBoundary::from_params(analysis_params);
             let r = handle_symbol_search_with_boundary(cache, analysis_params, &boundary)?;
-            (unwrap_tool_result(&r), vec!["codelattice_symbol_search"])
+            let result = unwrap_tool_result(&r);
+            if daily::brief(params) && result["matches"].is_array() {
+                return Ok(daily::search(&result));
+            }
+            (result, vec!["codelattice_symbol_search"])
         }
         "context" => {
             let r = handle_symbol_context(cache, analysis_params)?;
@@ -28812,18 +28894,58 @@ fn handle_symbol_with_routing(
         }
         "call_chains" => {
             let direction = analysis_params["direction"].as_str().unwrap_or("both");
-            let max_depth = analysis_params["maxDepth"].as_u64().unwrap_or(4).min(6) as usize;
+            let max_depth = analysis_params["maxDepth"]
+                .as_u64()
+                .or_else(|| analysis_params["depth"].as_u64())
+                .unwrap_or(4)
+                .min(6) as usize;
             let limit = analysis_params["limit"].as_u64().unwrap_or(8).min(20) as usize;
             let query = analysis_params["query"]
                 .as_str()
                 .or_else(|| analysis_params["name"].as_str())
+                .or_else(|| analysis_params["symbol"].as_str())
                 .unwrap_or("")
                 .to_string();
             let root_path = PathBuf::from(root);
             let chain_boundary = ProjectSourceBoundary::from_params(analysis_params);
 
-            if let Some((file_count, sample_files)) = call_chains_large_project_info(root, language)
-            {
+            let large = call_chains_large_project_info(root, language);
+            if language == "cangjie" {
+                match cache.lookup_analysis(
+                    &validated_root,
+                    language,
+                    false,
+                    if large.is_some() {
+                        ReadMode::CacheOnly
+                    } else {
+                        ReadMode::Query
+                    },
+                ) {
+                    Ok((gv, raw, meta)) => {
+                        let scoped;
+                        // 只裁剪查询索引。trace 从原始结果只读完整性字段，不复制整份 JSON。
+                        let view = if chain_boundary.excluded_prefixes.is_empty() {
+                            gv.as_ref()
+                        } else {
+                            scoped = gv.scoped_to(&chain_boundary);
+                            &scoped
+                        };
+                        return Ok(tool_result(&cj_chains::trace(
+                            view,
+                            &raw,
+                            &meta,
+                            &query,
+                            direction,
+                            max_depth,
+                            if compact { limit.min(5) } else { limit },
+                            analysis_params,
+                        )));
+                    }
+                    Err(e) if large.is_none() => return Err(e),
+                    Err(_) => {} // 冷缓存或过期时保留原有大项目引导。
+                }
+            }
+            if let Some((file_count, sample_files)) = large {
                 let sample_files: Vec<String> = sample_files
                     .into_iter()
                     .filter(|path| !chain_boundary.excludes_path(path))
@@ -28857,7 +28979,7 @@ fn handle_symbol_with_routing(
                         "scriptsExecuted": false
                     },
                     "nextActions": ask_large_project_next_actions(root, language, if query.is_empty() { None } else { Some(&query) }, "call_chains"),
-                    "detailHint": "Use codelattice_project(mode=job), then job_detail pages, before asking for deep call chains on this large project."
+                    "detailHint": "Run codelattice_project(mode=job, wait=true) and retry call_chains in the same session when facadeCacheReady is true."
                 });
                 let content_text = serde_json::to_string_pretty(&result_body)
                     .unwrap_or_else(|_| result_body.to_string());
@@ -28878,6 +29000,7 @@ fn handle_symbol_with_routing(
                 exit_points,
                 chain_summary,
             ) = build_call_chains_result(
+                cache,
                 &root_path,
                 language,
                 &query,
@@ -29007,7 +29130,8 @@ fn handle_symbol_with_routing(
         return Ok(tool_result(&output));
     }
 
-    let mut summary = json!({"riskLevel":"low","mode":mode});
+    let mut summary =
+        json!({"riskLevel":if language=="cangjie" {"unknown"} else {"low"},"mode":mode});
     if compact && mode == "search" {
         if let Some(obj) = summary.as_object_mut() {
             if let Some(count) = inner.get("matchCount") {
@@ -29392,7 +29516,15 @@ fn handle_change_review(cache: &mut McpCache, params: &Value) -> Result<Value, V
                 missing,
                 next_actions,
                 action_plan,
-            ) = build_whatif_result(root, language, &change, &symbol_param, &file_param, &action);
+            ) = build_whatif_result(
+                cache,
+                root,
+                language,
+                &change,
+                &symbol_param,
+                &file_param,
+                &action,
+            );
 
             let result_body = json!({
                 "schemaVersion": "codelattice.whatIf.v1",
@@ -29445,7 +29577,12 @@ fn handle_change_review(cache: &mut McpCache, params: &Value) -> Result<Value, V
             );
         }
     }
-    let facade_summary = if mode == "dead_code" {
+    let facade_summary = if mode == "impact" {
+        if daily::brief(params) {
+            return Ok(daily::answer(&inner));
+        }
+        json!({"mode":mode,"riskLevel":inner["risk"].as_str().unwrap_or("UNKNOWN").to_lowercase()})
+    } else if mode == "dead_code" {
         json!({
             "riskLevel": "medium",
             "mode": mode,
@@ -31604,6 +31741,7 @@ fn handle_workflow(cache: &mut McpCache, params: &Value) -> Result<Value, Value>
                     )
                 } else {
                     let (ci, tc, di, ii, risk, sa, tests, rf, me, _na, ap) = build_whatif_result(
+                        cache,
                         ask_root_ref,
                         ask_language_ref,
                         &question,
@@ -32641,6 +32779,7 @@ pub fn run_mcp_server() -> Result<(), String> {
     let active_tool_calls = Arc::new(AtomicUsize::new(0));
     let (request_tx, request_rx) = mpsc::channel::<Option<String>>();
     let (response_tx, response_rx) = mpsc::channel::<Value>();
+    let wake = request_tx.clone();
 
     thread::spawn(move || {
         let stdin = std::io::stdin();
@@ -32669,15 +32808,19 @@ pub fn run_mcp_server() -> Result<(), String> {
 
     let mut stdout = std::io::stdout();
     let mut stdin_eof = false;
+    let mut idle = memory::IdleTimer::new();
 
     loop {
+        // 先观察工作线程退出，再排空队列，避免 EOF 与最后一条响应交错时丢包。
+        let drained = stdin_eof && active_tool_calls.load(Ordering::SeqCst) == 0;
         while let Ok(response) = response_rx.try_recv() {
+            idle.touch();
             let response_str = serde_json::to_string(&response).unwrap_or_default();
             let _ = writeln!(stdout, "{}", response_str);
             let _ = stdout.flush();
         }
 
-        if stdin_eof && active_tool_calls.load(Ordering::SeqCst) == 0 {
+        if drained {
             eprintln!("[mcp] stdin EOF, shutting down");
             break;
         }
@@ -32688,7 +32831,14 @@ pub fn run_mcp_server() -> Result<(), String> {
                 stdin_eof = true;
                 continue;
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                idle.tick(
+                    &cache,
+                    active_tool_calls.load(Ordering::SeqCst) != 0
+                        || crate::mcp_job::active_analysis_count() != 0,
+                );
+                continue;
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 stdin_eof = true;
                 continue;
@@ -32746,6 +32896,7 @@ pub fn run_mcp_server() -> Result<(), String> {
                     ),
                     None => make_error_response(&id, -32603, "Control plane handler returned None"),
                 };
+                idle.touch();
                 let response_str = serde_json::to_string(&response).unwrap_or_default();
                 let _ = writeln!(stdout, "{}", response_str);
                 let _ = stdout.flush();
@@ -32758,6 +32909,7 @@ pub fn run_mcp_server() -> Result<(), String> {
             let request_for_worker = request.clone();
             let cache_for_worker = Arc::clone(&cache);
             let response_tx_for_worker = response_tx.clone();
+            let ready = wake.clone();
             let active_for_worker = Arc::clone(&active_tool_calls);
             // 大栈（analyze 栈溢出执行卡偏差项，详见该卡 closure）：本线程执行
             // tools/call 直通分析（McpCache::get_or_analyze → 串行 extract →
@@ -32792,6 +32944,8 @@ pub fn run_mcp_server() -> Result<(), String> {
                         let _ = response_tx_for_worker.send(response);
                     }
                     active_for_worker.fetch_sub(1, Ordering::SeqCst);
+                    // 唤醒阻塞在输入队列上的主循环，不让每个暖查询等满 25 ms。
+                    let _ = ready.send(Some(String::new()));
                 });
             continue;
         }
@@ -33233,6 +33387,7 @@ fn build_deferred_whatif_value(
 }
 
 fn build_call_chains_result(
+    cache: &mut McpCache,
     root: &Path,
     language: &str,
     query: &str,
@@ -33252,6 +33407,36 @@ fn build_call_chains_result(
     Vec<Value>,
     String,
 ) {
+    // workflow 与 symbol 使用同一份仓颉缓存和声明选择规则，避免退回 Rust 原始边格式。
+    if language == "cangjie" {
+        let params = json!({"root":root,"sourceBoundaryExcludedPrefixes":excluded_prefixes});
+        let mut data = match get_scoped_analysis(cache, root, language, &params) {
+            Ok((gv, raw, meta, _)) => cj_chains::trace(
+                &gv, &raw, &meta, query, direction, max_depth, limit, &params,
+            ),
+            Err(_) => {
+                json!({"missingEvidence":[{"kind":"no_graph_data"}],"chainSummary":"Cangjie analysis unavailable"})
+            }
+        };
+        let mut take = |key: &str| {
+            data[key]
+                .as_array_mut()
+                .map(std::mem::take)
+                .unwrap_or_default()
+        };
+        return (
+            take("candidates"),
+            take("callChains"),
+            take("readFirst"),
+            take("missingEvidence"),
+            take("nextActions"),
+            take("readOrder"),
+            take("filesInvolved"),
+            take("entryPoints"),
+            take("exitPoints"),
+            data["chainSummary"].as_str().unwrap_or_default().to_owned(),
+        );
+    }
     let mut candidates = Vec::new();
     let mut call_chains = Vec::new();
     let mut read_first = Vec::new();
@@ -34176,7 +34361,7 @@ fn route_ask_intent(
             } else {
                 let root_path = Path::new(root);
                 let (candidates, chains, rf, me, na, ro, fi, _, _, _) =
-                    build_call_chains_result(root_path, language, &query, "both", 4, 8, &[]);
+                    build_call_chains_result(cache, root_path, language, &query, "both", 4, 8, &[]);
                 call_chains = chains;
                 read_first = rf;
                 missing_evidence = me;
@@ -34573,7 +34758,7 @@ fn route_ask_intent(
                 next_actions = ask_job_next_actions(root, language, &auto_job, Some(&query));
             } else {
                 let (_ci, tc, di, ii, risk, _sa, _tests, rf, me, _na, _ap) =
-                    build_whatif_result(root, language, &question, &query, "", "");
+                    build_whatif_result(cache, root, language, &question, &query, "", "");
                 answer_summary = if !tc.is_empty() {
                     format!(
                         "Whatif preview for '{}': {} direct impacts, {} indirect. Risk: {}. {}",
@@ -34717,7 +34902,7 @@ fn route_ask_intent(
         } else if !root.is_empty() && !query.is_empty() {
             let root_path = Path::new(root);
             let (_, chains, _, me, _, ro, fi, _, _, _) =
-                build_call_chains_result(root_path, language, &query, "both", 4, 8, &[]);
+                build_call_chains_result(cache, root_path, language, &query, "both", 4, 8, &[]);
             if !chains.is_empty() {
                 answer_summary = format!(
                     "Located {} call chains involving '{}' for issue triage.",
@@ -35085,6 +35270,7 @@ fn extract_symbol_from_question(question: &str) -> String {
 }
 
 fn build_whatif_result(
+    cache: &mut McpCache,
     root: &str,
     language: &str,
     change: &str,
@@ -35148,8 +35334,16 @@ fn build_whatif_result(
     let mut next_actions = Vec::new();
 
     if !target_query.is_empty() && !root.is_empty() {
-        let (candidates, chains, _, me, _, ro, fi, _, _, _) =
-            build_call_chains_result(Path::new(root), language, &target_query, "both", 3, 10, &[]);
+        let (candidates, chains, _, me, _, ro, fi, _, _, _) = build_call_chains_result(
+            cache,
+            Path::new(root),
+            language,
+            &target_query,
+            "both",
+            3,
+            10,
+            &[],
+        );
 
         target_candidates = candidates;
 

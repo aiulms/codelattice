@@ -22,6 +22,7 @@ use gitnexus_analysis_engine::executor::SerializableResult;
 use gitnexus_analysis_engine::job::JobStatus;
 use gitnexus_workspace_model::ProjectInfo;
 
+const TERMINAL_HISTORY: usize = 32;
 const MAX_CONCURRENT_ANALYSIS_JOBS: usize = 2;
 
 fn max_concurrent_analysis_jobs() -> usize {
@@ -54,7 +55,7 @@ pub trait FacadeCacheWarmer {
         &self,
         root: &str,
         language: &str,
-        result: &SerializableResult,
+        result: &mut SerializableResult,
     ) -> Result<crate::mcp_server::WarmCacheMeta, String>;
 }
 
@@ -76,7 +77,7 @@ pub fn register_facade_cache(warmer: Box<dyn FacadeCacheWarmer + Send>) {
 fn try_warm_facade_cache_from_result(
     root: &str,
     language: &str,
-    result: &SerializableResult,
+    result: &mut SerializableResult,
 ) -> Result<crate::mcp_server::WarmCacheMeta, String> {
     let slot = MCP_FACADE_CACHE
         .get()
@@ -129,7 +130,7 @@ pub struct RunningJobInfo {
 /// Thread-safe MCP job registry.
 pub struct McpJobRegistry {
     jobs: Mutex<HashMap<String, McpJobHandle>>,
-    results: Mutex<HashMap<String, SerializableResult>>,
+    finished: Mutex<VecDeque<String>>,
     detail_pages: Mutex<HashMap<String, Vec<Value>>>,
     next_id: AtomicU64,
     active_analysis_count: AtomicUsize,
@@ -165,7 +166,7 @@ impl McpJobRegistry {
     pub fn new() -> Self {
         Self {
             jobs: Mutex::new(HashMap::new()),
-            results: Mutex::new(HashMap::new()),
+            finished: Mutex::new(VecDeque::new()),
             detail_pages: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             active_analysis_count: AtomicUsize::new(0),
@@ -253,15 +254,28 @@ impl McpJobRegistry {
         handle
     }
 
+    // 持有 jobs 锁时按完成顺序登记一次。只收终态，排队/运行任务不占历史名额。
+    fn finish(&self, jobs: &mut HashMap<String, McpJobHandle>, id: &str) {
+        let mut finished = self.finished.lock().unwrap();
+        finished.push_back(id.to_owned());
+        if finished.len() > TERMINAL_HISTORY {
+            let old = finished.pop_front().unwrap();
+            jobs.remove(&old);
+            self.detail_pages.lock().unwrap().remove(&old);
+            self.cancellation_flags.lock().unwrap().remove(&old);
+        }
+    }
+
     pub fn update_status(&self, job_id: &str, status: JobStatus) {
         if let Ok(mut jobs) = self.jobs.lock() {
             if let Some(j) = jobs.get_mut(job_id) {
-                if is_terminal_status(j.status) && j.status != status {
+                if is_terminal_status(j.status) {
                     return;
                 }
                 j.status = status;
                 if is_terminal_status(status) {
                     j.completed_at_ms = Some(now_ms());
+                    self.finish(&mut jobs, job_id);
                 }
             }
         }
@@ -291,6 +305,7 @@ impl McpJobRegistry {
                 j.summary = Some(summary);
                 j.status = JobStatus::Succeeded;
                 j.completed_at_ms = Some(now_ms());
+                self.finish(&mut jobs, job_id);
             }
         }
     }
@@ -304,6 +319,7 @@ impl McpJobRegistry {
                 j.error = Some(error);
                 j.status = JobStatus::Failed;
                 j.completed_at_ms = Some(now_ms());
+                self.finish(&mut jobs, job_id);
             }
         }
     }
@@ -313,19 +329,26 @@ impl McpJobRegistry {
     }
 
     pub fn store_detail(&self, job_id: &str, items: Vec<Value>) {
+        // 与回收保持 jobs → detail_pages 的锁顺序，拒绝已取消或已回收任务的迟到写入。
+        let Ok(jobs) = self.jobs.lock() else { return };
+        if !jobs
+            .get(job_id)
+            .is_some_and(|job| !is_terminal_status(job.status))
+        {
+            return;
+        }
         if let Ok(mut dp) = self.detail_pages.lock() {
             dp.insert(job_id.to_string(), items);
         }
     }
 
     pub fn get_detail_page(&self, job_id: &str, page: usize, page_size: usize) -> Option<Value> {
-        let handle = self.get(job_id)?;
-        let items = self
-            .detail_pages
-            .lock()
-            .ok()
-            .and_then(|dp| dp.get(job_id).cloned())
-            .unwrap_or_default();
+        // 同一把 jobs 锁下取得状态和详情，防止淘汰恰好发生在两次查询之间。
+        let jobs = self.jobs.lock().ok()?;
+        let handle = jobs.get(job_id)?.clone();
+        let pages = self.detail_pages.lock().ok()?;
+        drop(jobs);
+        let items = pages.get(job_id).map(Vec::as_slice).unwrap_or_default();
         let total = items.len();
         let page_size = page_size.clamp(1, 200);
         let total_pages = if total == 0 {
@@ -340,6 +363,7 @@ impl McpJobRegistry {
         } else {
             items[start..end].to_vec()
         };
+        drop(pages);
         let partial = matches!(handle.status, JobStatus::Queued | JobStatus::Running);
 
         Some(serde_json::json!({
@@ -471,7 +495,8 @@ impl McpJobRegistry {
                 return flag.load(Ordering::SeqCst);
             }
         }
-        false
+        // 被取消的 worker 可能晚于历史窗口退出，标记已回收也必须停止。
+        true
     }
 
     pub fn running_jobs_info(&self) -> Vec<RunningJobInfo> {
@@ -852,7 +877,7 @@ fn spawn_project_job_worker(
             return;
         };
 
-        let artifact = AnalysisArtifact {
+        let mut artifact = AnalysisArtifact {
             schema_version: "1.0".into(),
             task_id: format!("project:{}:{}", lang_owned, mode_owned),
             stage: AnalysisStage::Merge,
@@ -860,7 +885,6 @@ fn spawn_project_job_worker(
             unit_id: "__project__".into(),
             cache_key: None,
             data: json!({
-                "analyzeValue": project_run.analyze_value,
                 "nodeCount": project_run.node_count,
                 "edgeCount": project_run.edge_count,
                 "symbolCount": project_run.symbol_count,
@@ -872,9 +896,10 @@ fn spawn_project_job_worker(
             duration_ms,
             generated_from: ArtifactSemantics::default(),
         };
+        artifact.data["analyzeValue"] = project_run.analyze_value;
         let mut stage_times = std::collections::HashMap::new();
         stage_times.insert("project".to_string(), duration_ms);
-        let result = SerializableResult {
+        let mut result = SerializableResult {
             total_tasks: 1,
             completed: 1,
             failed: 0,
@@ -980,7 +1005,7 @@ fn spawn_project_job_worker(
         );
 
         // 闭环：只有 facade 图谱缓存完成预热后（且有真实符号），job 才能对外宣称 succeeded。
-        let warm_result = try_warm_facade_cache_from_result(&root_owned, &lang_owned, &result);
+        let warm_result = try_warm_facade_cache_from_result(&root_owned, &lang_owned, &mut result);
 
         // 从 warm_from_result 获取真实缓存质量数据
         let facade_symbol_count = warm_result.as_ref().map(|m| m.symbol_count).unwrap_or(0);
@@ -1489,7 +1514,7 @@ fn analyze_workspace_project_once(root: &str, project: ProjectInfo) -> Value {
     };
     let duration_ms = start.elapsed().as_millis() as u64;
 
-    let artifact = AnalysisArtifact {
+    let mut artifact = AnalysisArtifact {
         schema_version: "1.0".into(),
         task_id: format!("workspace-project:{}:{}", language, project.relative_path),
         stage: AnalysisStage::Merge,
@@ -1497,7 +1522,6 @@ fn analyze_workspace_project_once(root: &str, project: ProjectInfo) -> Value {
         unit_id: "__project__".into(),
         cache_key: None,
         data: json!({
-            "analyzeValue": project_run.analyze_value,
             "nodeCount": project_run.node_count,
             "edgeCount": project_run.edge_count,
             "symbolCount": project_run.symbol_count,
@@ -1509,9 +1533,10 @@ fn analyze_workspace_project_once(root: &str, project: ProjectInfo) -> Value {
         duration_ms,
         generated_from: ArtifactSemantics::default(),
     };
+    artifact.data["analyzeValue"] = project_run.analyze_value;
     let mut stage_times = HashMap::new();
     stage_times.insert("project".to_string(), duration_ms);
-    let result = SerializableResult {
+    let mut result = SerializableResult {
         total_tasks: 1,
         completed: 1,
         failed: 0,
@@ -1532,7 +1557,7 @@ fn analyze_workspace_project_once(root: &str, project: ProjectInfo) -> Value {
     };
     cache_store(key, &result.artifacts[0]);
 
-    let warm_result = try_warm_facade_cache_from_result(&project_root, &language, &result);
+    let warm_result = try_warm_facade_cache_from_result(&project_root, &language, &mut result);
     let facade_symbol_count = warm_result.as_ref().map(|m| m.symbol_count).unwrap_or(0);
     let facade_cache_ready = warm_result.is_ok() && facade_symbol_count > 0;
 
@@ -1604,6 +1629,36 @@ pub fn estimate_analysis_duration(file_count: usize, language: &str, cache_statu
 mod tests {
     use super::*;
 
+    #[test]
+    fn memory_limits_terminal_history() {
+        let r = McpJobRegistry::new();
+        let running = r.submit("running", "rust", "job").job_id;
+        r.update_status(&running, JobStatus::Running);
+        let queued = r.submit("queued", "rust", "job").job_id;
+        r.enqueue_job(&queued);
+        let old = r.submit("old", "rust", "job").job_id;
+        r.cancel_job(&old);
+        let mut last = String::new();
+        for i in 0..50 {
+            last = r.submit("same", "rust", "job").job_id;
+            r.store_detail(&last, vec![json!(i)]);
+            if i == 0 {
+                r.set_error(&last, "failed".into());
+            } else {
+                r.set_summary(&last, json!(i));
+            }
+        }
+        r.store_detail(&old, vec![json!("late")]);
+        assert_eq!(r.jobs.lock().unwrap().len(), 34);
+        assert_eq!(r.detail_pages.lock().unwrap().len(), 32);
+        assert_eq!(r.cancellation_flags.lock().unwrap().len(), 34);
+        assert!(r.get(&old).is_none());
+        assert!(r.is_cancelled(&old));
+        assert_eq!(r.get(&running).unwrap().status, JobStatus::Running);
+        assert_eq!(r.dequeue_next_eligible(), Some(queued));
+        assert_eq!(r.get_detail_page(&last, 0, 1).unwrap()["items"][0], 49);
+        assert_eq!(r.list_succeeded_jobs("same", "rust").len(), 32);
+    }
     fn progress(stage: &str) -> McpJobProgress {
         McpJobProgress {
             stage: stage.to_string(),

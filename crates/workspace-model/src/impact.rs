@@ -169,30 +169,26 @@ fn resolve_target<'a>(
 // ── BFS traversal ────────────────────────────────────────────────────────
 
 /// 邻接表：node_id → [(edge, neighbor_node_id)]
-type AdjList = HashMap<String, Vec<(WorkspaceEdge, String)>>;
+// 复用图中的边与节点 ID，避免为每个更改项目深拷贝全部邻接边。
+type AdjList<'a> = HashMap<&'a str, Vec<(&'a WorkspaceEdge, &'a String)>>;
 
-fn build_forward_adj(edges: &[WorkspaceEdge]) -> AdjList {
-    let mut adj: AdjList = HashMap::new();
+fn build_forward_adj(edges: &[WorkspaceEdge]) -> AdjList<'_> {
+    let mut adj: AdjList<'_> = HashMap::new();
     for e in edges {
-        adj.entry(e.source.clone())
-            .or_default()
-            .push((e.clone(), e.target.clone()));
+        adj.entry(&e.source).or_default().push((e, &e.target));
     }
     adj
 }
 
-fn build_reverse_adj(edges: &[WorkspaceEdge]) -> AdjList {
-    let mut adj: AdjList = HashMap::new();
+fn build_reverse_adj(edges: &[WorkspaceEdge]) -> AdjList<'_> {
+    let mut adj: AdjList<'_> = HashMap::new();
     for e in edges {
-        adj.entry(e.target.clone())
-            .or_default()
-            .push((e.clone(), e.source.clone()));
+        adj.entry(&e.target).or_default().push((e, &e.source));
     }
     adj
 }
 
 struct BfsState {
-    visited: HashSet<String>,
     items: Vec<AffectedItem>,
     paths: Vec<ImpactPath>,
 }
@@ -204,12 +200,9 @@ fn bfs_traverse(
     node_map: &HashMap<&str, &WorkspaceNode>,
     max_depth: usize,
 ) -> BfsState {
-    let mut state = BfsState {
-        visited: HashSet::new(),
-        items: Vec::new(),
-        paths: Vec::new(),
-    };
-    state.visited.insert(start_id.to_string());
+    // 结果与可传播路径分开。弱邻接只贡献候选，不能阻断稍后到达的依赖路径。
+    let mut best: HashMap<String, (f64, Vec<PathEdge>)> = HashMap::new();
+    let mut propagated = HashMap::from([(start_id.to_owned(), 1.0_f64)]);
 
     // BFS 队列：(node_id, depth, path_confidence, accumulated_path_edges)
     let mut queue: VecDeque<(String, usize, f64, Vec<PathEdge>)> = VecDeque::new();
@@ -220,13 +213,13 @@ fn bfs_traverse(
             continue;
         }
 
-        let neighbors = match adj.get(&cur_id) {
+        let neighbors = match adj.get(cur_id.as_str()) {
             Some(n) => n,
             None => continue,
         };
 
-        for (edge, neighbor_id) in neighbors {
-            if state.visited.contains(neighbor_id) {
+        for &(edge, neighbor_id) in neighbors {
+            if neighbor_id == start_id {
                 continue;
             }
 
@@ -247,47 +240,59 @@ fn bfs_traverse(
 
             let new_path_conf = path_conf.min(edge_conf);
 
-            state.visited.insert(neighbor_id.clone());
-
-            // 记录受影响项
-            if let Some(&node) = node_map.get(neighbor_id.as_str()) {
-                state.items.push(AffectedItem {
-                    node_id: neighbor_id.clone(),
-                    kind: node.kind.clone(),
-                    label: node.label.clone(),
-                    path: node.path.clone(),
-                    distance: depth + 1,
-                    confidence: new_path_conf,
-                });
+            // BFS 同深度先到，置信度未提升时无需再展开。结果同分保留短路径。
+            let expand = !is_weak
+                && depth + 1 < max_depth
+                && !propagated
+                    .get(neighbor_id)
+                    .is_some_and(|&prev| prev >= new_path_conf);
+            let improve = !best
+                .get(neighbor_id)
+                .is_some_and(|(prev, _)| *prev >= new_path_conf);
+            if !expand && !improve {
+                continue;
             }
-
-            // 记录路径
-            let mut new_edges = path_edges.clone();
-            new_edges.push(PathEdge {
+            let mut path = path_edges.clone();
+            path.push(PathEdge {
                 edge_id: edge.id.clone(),
                 from: cur_id.clone(),
                 to: neighbor_id.clone(),
                 kind: edge.kind.clone(),
                 confidence: edge_conf,
             });
-
-            if !path_edges.is_empty() || depth > 0 {
-                state.paths.push(ImpactPath {
-                    from: path_edges
-                        .first()
-                        .map(|p| p.from.clone())
-                        .unwrap_or_else(|| start_id.to_string()),
-                    to: neighbor_id.clone(),
-                    edges: new_edges.clone(),
-                });
+            if expand {
+                propagated.insert(neighbor_id.clone(), new_path_conf);
+                queue.push_back((neighbor_id.clone(), depth + 1, new_path_conf, path.clone()));
             }
-
-            // 弱边不继续传播
-            if is_weak {
-                continue;
+            if improve {
+                best.insert(neighbor_id.clone(), (new_path_conf, path));
             }
+        }
+    }
 
-            queue.push_back((neighbor_id.clone(), depth + 1, new_path_conf, new_edges));
+    let mut hits: Vec<_> = best.into_iter().collect();
+    hits.sort_by(|(a, (_, pa)), (b, (_, pb))| pa.len().cmp(&pb.len()).then_with(|| a.cmp(b)));
+    let mut state = BfsState {
+        items: Vec::new(),
+        paths: Vec::new(),
+    };
+    for (id, (confidence, edges)) in hits {
+        if let Some(node) = node_map.get(id.as_str()) {
+            state.items.push(AffectedItem {
+                node_id: id.clone(),
+                kind: node.kind.clone(),
+                label: node.label.clone(),
+                path: node.path.clone(),
+                distance: edges.len(),
+                confidence,
+            });
+        }
+        if edges.len() > 1 {
+            state.paths.push(ImpactPath {
+                from: start_id.to_owned(),
+                to: id,
+                edges,
+            });
         }
     }
 
@@ -687,6 +692,66 @@ mod tests {
             generated_from: serde_json::json!({}),
             scan: crate::ScanCompleteness::default(),
         }
+    }
+
+    #[test]
+    fn weak_neighbor_cannot_hide_stronger_path_or_propagate() {
+        let mut graph = make_test_graph();
+        let mut weak = graph.edges[4].clone();
+        weak.id = "weak".into();
+        weak.source = "project:web-ui".into();
+        weak.kind = "adjacent_to".into();
+        weak.confidence = 0.35;
+        graph.edges.insert(0, weak);
+        let target = ImpactTarget {
+            node_id: Some("project:web-ui".into()),
+            project_id: None,
+            path: None,
+            snapshot_id: None,
+            query: None,
+        };
+        for _ in 0..2 {
+            let result = cross_project_impact(&graph, &target, ImpactDirection::Downstream, 2);
+            let hits: Vec<_> = result
+                .affected_projects
+                .iter()
+                .filter(|p| p.node_id == "project:legacy-java")
+                .collect();
+            assert_eq!(hits.len(), 1);
+            assert_eq!((hits[0].distance, hits[0].confidence), (2, 0.4));
+            graph.edges.reverse();
+        }
+        // 真正的两跳依赖也不能被一跳弱边抢占。
+        graph.edges[5].kind = "depends_on".into();
+        graph.edges[5].confidence = 0.8;
+        let result = cross_project_impact(&graph, &target, ImpactDirection::Downstream, 2);
+        let hit = result
+            .affected_projects
+            .iter()
+            .find(|p| p.node_id == "project:legacy-java")
+            .unwrap();
+        assert_eq!((hit.distance, hit.confidence), (2, 0.8));
+        assert_eq!(
+            result
+                .paths
+                .iter()
+                .find(|path| path.to == hit.node_id)
+                .unwrap()
+                .edges
+                .len(),
+            2
+        );
+        // 单独的弱边不能将下游依赖带入结果。
+        graph.edges.retain(|e| e.id == "weak");
+        let mut dep = graph.edges[0].clone();
+        dep.id = "dep".into();
+        dep.source = "project:legacy-java".into();
+        dep.target = "project:rust-core".into();
+        dep.kind = "depends_on".into();
+        dep.confidence = 0.85;
+        graph.edges.push(dep);
+        let result = cross_project_impact(&graph, &target, ImpactDirection::Downstream, 2);
+        assert_eq!(result.affected_projects.len(), 1);
     }
 
     #[test]
