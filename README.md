@@ -1,35 +1,50 @@
 # CodeLattice
 
-**面向开发者与 AI 编程助手的本地代码图谱引擎。**
+**给 AI 编程助手的本地代码图谱。改一个函数之前，先查清谁在调用它。**
 
-理解项目结构，追踪调用与依赖，评估改动影响，让每一步代码审查都有可追溯的依据。
+CodeLattice 用 Rust 静态分析源码，把定义、引用、调用和依赖连成图。通过 MCP，AI 可以从一个函数名追到调用它的文件，再结合 Git 差异列出需要复查的代码。你也可以直接用命令行查询，或在浏览器里查看图谱。
 
-[快速开始](#快速开始) · [接入 AI 助手](#接入-ai-助手) · [可视化工作台](#可视化工作台) · [支持语言](#支持语言) · [文档](#文档) · [English](docs/README.en.md)
+**10 种语言** · [接入 AI 助手](#接入-ai-助手) · [快速开始](#快速开始) · [支持语言](#支持语言) · [可视化工作台](#可视化工作台) · [English](docs/README.en.md)
 
 [![zread](https://img.shields.io/badge/Ask_Zread-_.svg?style=flat&color=00b0aa&labelColor=000000&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB3aWR0aD0iMTYiIGhlaWdodD0iMTYiIHZpZXdCb3g9IjAgMCAxNiAxNiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTQuOTYxNTYgMS42MDAxSDIuMjQxNTZDMS44ODgxIDEuNjAwMSAxLjYwMTU2IDEuODg2NjQgMS42MDE1NiAyLjI0MDFWNC45NjAxQzEuNjAxNTYgNS4zMTM1NiAxLjg4ODEgNS42MDAxIDIuMjQxNTYgNS42MDAxSDQuOTYxNTZDNS4zMTUwMiA1LjYwMDEgNS42MDE1NiA1LjMxMzU2IDUuNjAxNTYgNC45NjAxVjIuMjQwMUM1LjYwMTU2IDEuODg2NjQgNS4zMTUwMiAxLjYwMDEgNC45NjE1NiAxLjYwMDFaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik00Ljk2MTU2IDEwLjM5OTlIMi4yNDE1NkMxLjg4ODEgMTAuMzk5OSAxLjYwMTU2IDEwLjY4NjQgMS42MDE1NiAxMS4wMzk5VjEzLjc1OTlDMS42MDE1NiAxNC4xMTM0IDEuODg4MSAxNC4zOTk5IDIuMjQxNTYgMTQuMzk5OUg0Ljk2MTU2QzUuMzE1MDIgMTQuMzk5OSA1LjYwMTU2IDE0LjExMzQgNS42MDE1NiAxMy43NTk5VjExLjAzOTlDNS42MDE1NiAxMC42ODY0IDUuMzE1MDIgMTAuMzk5OSA0Ljk2MTU2IDEwLjM5OTlaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik0xMy43NTg0IDEuNjAwMUgxMS4wMzg0QzEwLjY4NSAxLjYwMDEgMTAuMzk4NCAxLjg4NjY0IDEwLjM5ODQgMi4yNDAxVjQuOTYwMUMxMC4zOTg0IDUuMzEzNTYgMTAuNjg1IDUuNjAwMSAxMS4wMzg0IDUuNjAwMUgxMy43NTg0QzE0LjExMTkgNS42MDAxIDE0LjM5ODQgNS4zMTM1NiAxNC4zOTg0IDQuOTYwMVYyLjI0MDFDMTQuMzk4NCAxLjg4NjY0IDE0LjExMTkgMS42MDAxIDEzLjc1ODQgMS42MDAxWiIgZmlsbD0iI2ZmZiIvPgo8cGF0aCBkPSJNNCAxMkwxMiA0TDQgMTJaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik00IDEyTDEyIDQiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgo8L3N2Zz4K&logoColor=ffffff)](https://zread.ai/aiulms/codelattice) [![AtomGit](https://atomgit.com/aiulms/codelattice/star/new_badge.svg)](https://atomgit.com/aiulms/codelattice)
 
-CodeLattice 用 Rust 编写，通过静态分析将代码库整理成可查询的工程图谱。它适合接手陌生项目、维护大型遗留代码、规划重构和做提交前审查，既可以通过 CLI 独立使用，也可以通过 MCP 为 AI 助手提供结构化上下文。
+## 从一个改动开始
 
-**当前版本：`v0.17.0-beta.2` · 外部 Beta。** 各语言与入口的成熟度不同；桌面 Workbench 为 P0 开发构建。版本详情见 [发行说明](docs/release/0.17.0-beta.2-notes.md)，实际下载以 [GitCode Releases](https://gitcode.com/aiulms/codelattice/releases) 的附件为准。
+> 我要改编辑器的保存逻辑。哪些入口会走到这里？哪些调用还不能确定？请给出文件位置和建议回归的场景。
 
-## 能帮你做什么
+| 想弄清的问题 | CodeLattice 可以提供的依据 |
+| --- | --- |
+| 三个模块都定义了 `save`，我要改哪个？ | 按项目、文件和符号定位声明，查看周围源码，区分同名实现。 |
+| 改了签名，谁会受影响？ | 沿调用关系向上查找调用方，向下查看依赖，结合置信度和解析依据复核。 |
+| 这次提交漏改了什么？ | 把 Git 差异对应到符号，检查受影响的代码、相关测试和文档。 |
+| 仓库里有多个项目，应该从哪看起？ | 识别工作区和项目根目录，先看各项目摘要，再进入具体模块。 |
 
-| 场景 | 你可以问的问题 | CodeLattice 提供的依据 |
-|---|---|---|
-| 接手项目 | “入口在哪里？哪些模块相互依赖？” | 项目与包结构、符号位置、调用链、工作区关系 |
-| 修改前评估 | “改这个函数，哪些调用方可能受影响？” | 上下游关系、影响范围、风险理由与置信度 |
-| 提交前审查 | “这次改动是否遗漏了 API、文档或测试的同步？” | 变更符号、兼容风险候选、相关文件与验证建议 |
+**没有查到调用方，不能直接判定函数可以删除。** 动态派发、宏和解析失败都可能让静态图漏掉真实调用。让 AI 同时列出证据和缺口，再决定要读哪些源码、跑哪些测试。
 
-```mermaid
-flowchart LR
-    A[本地代码库] --> B[静态分析]
-    B --> C[符号、调用与依赖图谱]
-    C --> D[CLI 查询与变更审查]
-    C --> E[MCP：AI 助手上下文]
-    C --> F[工作台：图谱与证据导航]
-```
+## 支持语言
 
-关系结果保留源码位置、置信度与解析理由；图谱质量检查覆盖悬空边、重复节点等问题。你可以沿着证据回到源码复核，而不是只得到一段无法追溯的结论。**静态图谱不等同于运行时证明，清理候选也不能直接作为删代码的依据。**
+当前源码版本为 `0.17.0-beta.3`。下表对应 `scripts/install-mcp.sh --build` 构建的全语言版本。预编译包的版本与能力请查看 [GitCode Releases](https://gitcode.com/aiulms/codelattice/releases)。
+
+| 语言 | 可以查什么 | 需要另行核实 |
+| --- | --- | --- |
+| 仓颉 Cangjie | cjpm 项目、跨文件引用、成员调用和同名候选 | 重载、接口派发与完整类型绑定 |
+| Rust | Cargo 模块、导入、函数调用和依赖 | trait 求解、宏展开和条件编译 |
+| ArkTS | HarmonyOS 组件、`build` 方法和 UI 调用 | 复杂装饰器和 ArkUI DSL 语义 |
+| TypeScript | `tsconfig` 路径别名、工作区包导入和调用 | 依赖类型推断的调用 |
+| JavaScript | JS、JSX、MJS、CJS 中的 ESM 与 CommonJS 依赖 | 运行时拼出的模块路径 |
+| Python | 包导入、相对导入、再导出和函数调用 | 动态导入和运行时替换 |
+| C | 头文件、直接调用和编译数据库中的包含路径 | 宏展开与函数指针 |
+| C++ | 符号、头文件依赖和调用线索 | 模板实例化、重载与虚调用 |
+| Objective-C | `.m` 与关联 `.h` 中的声明、消息选择器和 C 函数调用 | 动态派发、Xcode 构建配置和 `.mm` 文件 |
+| Shell | 脚本函数、`source` 依赖、命令调用和环境变量 | 复杂参数展开与条件分支 |
+
+### 一个跨语言例子
+
+仓颉里的 `width()` 调用了 `measure(12)`，实现却在 C 文件里。可以沿着仓库中的示例逐步核对：
+
+[仓颉调用点和 foreign 声明](fixtures/dev-queries/cj/src/main.cj) → [显式绑定表](fixtures/dev-queries/bindings.json) → [C 头文件](fixtures/dev-queries/native/display.h) → [C 实现](fixtures/dev-queries/native/display.c)
+
+跨语言核对目前是开发工具中的实验能力，需要显式映射和匹配的签名。它能帮你找到对应源码，实际链接和运行结果仍需构建验证。
 
 ## 快速开始
 
@@ -50,11 +65,11 @@ target/release/codelattice analyze \
 
 国内也可从 AtomGit 托管克隆：`git clone https://atomgit.com/aiulms/codelattice.git`。
 
-默认构建启用当前全部语言适配器。成功后会输出项目摘要、图谱、诊断和质量检查结果。把 `--root` 换成你的项目目录即可继续；不确定语言时可用 `--language auto`，多项目根目录会返回工作区入口信息。
+在 JSON 里搜索 `multiply`，可以看到一条从 `main` 指向 `multiply` 的 `CALLS` 关系。对照 [调用位置](fixtures/rust/portable-smoke/src/main.rs) 和 [函数定义](fixtures/rust/portable-smoke/src/lib.rs)，就能读懂这条结果。换成自己的项目时，修改 `--root`，不确定语言可用 `--language auto`。
 
 ### 使用已发布的二进制
 
-macOS Apple Silicon 用户可在 [Releases](https://gitcode.com/aiulms/codelattice/releases) 选择带 `darwin-arm64` 附件的版本。克隆仓库后，在仓库根目录运行：
+以下命令以 `v0.17.0-beta.2` 为例。macOS Apple Silicon 用户可在 [Releases](https://gitcode.com/aiulms/codelattice/releases) 选择带 `darwin-arm64` 附件的版本。克隆仓库后，在仓库根目录运行：
 
 ```bash
 export CODELATTICE_TOOL_DIR="$HOME/.local/share/codelattice-tool"
@@ -86,11 +101,9 @@ bash scripts/install-mcp.sh --print-config --install-dir "$CODELATTICE_TOOL_DIR"
 
 脚本只打印配置，不自动修改客户端设置。按对应客户端格式填入稳定目录中的 `codelattice-mcp.sh` 绝对路径。
 
-默认 MCP 模式提供 6 个按任务组织的入口：工作流、项目、符号、变更审查、工作区和缓存。接入后可以尝试：
+接入后，可以用刚才的 Rust 示例试问：
 
-- “用 CodeLattice 概览这个项目，列出入口、核心模块和分析限制。”
-- “修改这个函数之前，检查它的调用方和潜在影响。”
-- “审查当前改动，列出需要同步检查的文档、测试和公开 API。”
+> 用 CodeLattice 分析 `fixtures/rust/portable-smoke`。谁调用了 `multiply`？请列出调用方、定义位置和源码依据。再检查 `add` 有几个同名定义。
 
 配置示例、工具选择和大项目异步查询见 [MCP 使用指南](docs/guides/ai-mcp-tool-guide.md)；更多提问方式见 [提示词示例](docs/guides/ai-prompt-cookbook.md)。
 
@@ -110,24 +123,6 @@ bash scripts/webui-runner.sh --open
 桌面工作台将静态分析结果与模型解释分开展示：选择节点或关系可以查看证据，模型解释需要显式触发，模型输出不会写回事实图谱。
 
 [WebUI 使用指南](docs/webui/beta-user-guide.md) · [桌面 Workbench 使用指南](docs/webui/workbench-user-guide.md) · [桌面构建说明](apps/desktop/README.md)
-
-## 支持语言
-
-以下状态是各语言分析路径的成熟度，**不代表整个产品已达到 GA**。Fixture smoke 是静态契约验证，不代表完整语言语义或目标项目运行验证。
-
-| 语言 | Beta 状态 | Fixture smoke | 主要支持 | 已知限制 |
-|------|-----------|---------------|----------|----------|
-| Rust | Stable | ✅ | Cargo 项目模型、符号、imports、CALLS、quality gates | 不做完整类型推断 / trait solving / macro expansion |
-| Cangjie / 仓颉 | Stable | ✅ | cjpm 项目模型、符号、跨文件引用、调用、diagnostics | 不替代 cjc / cjlint |
-| ArkTS / HarmonyOS | Production Trial | ✅ | HarmonyOS 项目识别、component/buildMethod、UI call extraction | 不完整解析 ArkUI DSL，不支持所有装饰器语义 |
-| TypeScript | Beta hardened | ✅ | 符号、imports、calls、tsconfig paths、workspace package import | 不等同 tsc，不做类型系统求值 |
-| C | Phase A hardened | ✅ | 符号、includes、compile_commands include path、qualityMetrics | 不做完整预处理器、宏展开或函数指针解析 |
-| C++ | Phase A hardened | ✅ | 符号、includes、calls、compile_commands include path | 不做模板实例化、重载解析、虚调用解析 |
-| Python | Phase A hardened | ✅ | 符号、calls、package import、relative import、re-export | 不执行代码，不解析动态 import / monkey patch |
-| JavaScript | Phase A hardened | ✅ | JS/JSX/MJS/CJS 符号、ESM import/export、CommonJS require/module.exports、package.json 入口 | 静态分析，不执行代码；dynamic import/require 为 diagnostic；不索引 node_modules |
-| Shell | Phase A hardened | ✅ | 脚本文件、函数、source 关系、命令调用、环境变量、风险诊断 | 不执行脚本，不替代 shellcheck，不展开复杂参数/条件 |
-
-更细的语言策略和示例见 [CLI 与工程参考](docs/guides/cli-reference.md)。
 
 ## 本地运行与能力边界
 
