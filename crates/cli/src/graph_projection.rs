@@ -102,6 +102,32 @@ fn edge_endpoint<'a>(edge: &'a Value, keys: &[&str]) -> &'a str {
         .unwrap_or("")
 }
 
+// 文件标签可能只是 basename。仅当 ID 用完整标签作独立末段时才用它替代适配器 ID。
+pub(crate) fn source_file_path(node: &Value) -> Option<String> {
+    let kind = node["kind"].as_str().unwrap_or_default();
+    let label = node["label"].as_str().unwrap_or_default();
+    if !["sourceFile", "source-file", "file"]
+        .iter()
+        .any(|s| kind.eq_ignore_ascii_case(s))
+        && !label.eq_ignore_ascii_case("source-file")
+    {
+        return None;
+    }
+    let props = &node["properties"];
+    if let Some(path) = [&props["path"], &props["sourcePath"], &node["path"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(|s| !s.is_empty())
+    {
+        return Some(strip_file_prefix(path));
+    }
+    let id = node["id"].as_str()?;
+    if !label.is_empty() && id.strip_suffix(label).is_some_and(|s| s.ends_with(':')) {
+        return Some(strip_file_prefix(label));
+    }
+    Some(strip_file_prefix(id))
+}
+
 /// 从源文件节点和 `DEFINES` edge 建立 symbol id → 相对文件路径的归属表。
 fn build_file_ownership(result: &Value) -> BTreeMap<String, String> {
     let nodes = result
@@ -113,26 +139,9 @@ fn build_file_ownership(result: &Value) -> BTreeMap<String, String> {
 
     let mut file_by_id: BTreeMap<String, String> = BTreeMap::new();
     for node in &nodes {
-        let kind = node.get("kind").and_then(Value::as_str).unwrap_or("");
-        let label = node.get("label").and_then(Value::as_str).unwrap_or("");
-        let is_file = kind.eq_ignore_ascii_case("sourceFile")
-            || kind.eq_ignore_ascii_case("source-file")
-            || kind.eq_ignore_ascii_case("file")
-            || label.eq_ignore_ascii_case("source-file");
-        if !is_file {
+        let Some(path) = source_file_path(node) else {
             continue;
-        }
-        let path = node["properties"]["path"]
-            .as_str()
-            .or_else(|| node["properties"]["sourcePath"].as_str())
-            .or_else(|| node.get("path").and_then(Value::as_str))
-            .map(strip_file_prefix)
-            .or_else(|| {
-                node.get("id")
-                    .and_then(Value::as_str)
-                    .map(strip_file_prefix)
-            })
-            .unwrap_or_default();
+        };
         if let Some(id) = node.get("id").and_then(Value::as_str) {
             file_by_id.insert(id.to_string(), path);
         }
@@ -158,7 +167,15 @@ fn build_file_ownership(result: &Value) -> BTreeMap<String, String> {
             .get(source)
             .cloned()
             .unwrap_or_else(|| strip_file_prefix(source));
-        owner_by_symbol.entry(target.to_string()).or_insert(path);
+        // 多个文件都声称定义该符号时不能按遍历顺序随意挑选。
+        owner_by_symbol
+            .entry(target.to_string())
+            .and_modify(|prev| {
+                if *prev != path {
+                    prev.clear()
+                }
+            })
+            .or_insert(path);
     }
     owner_by_symbol
 }
@@ -387,22 +404,9 @@ pub(crate) fn extract_analyzed_files(result: &Value) -> Vec<String> {
         .and_then(Value::as_array)
     {
         for node in nodes {
-            let kind = node.get("kind").and_then(Value::as_str).unwrap_or("");
-            let label = node.get("label").and_then(Value::as_str).unwrap_or("");
-            let is_file = kind.eq_ignore_ascii_case("sourceFile")
-                || kind.eq_ignore_ascii_case("source-file")
-                || kind.eq_ignore_ascii_case("file")
-                || label.eq_ignore_ascii_case("source-file");
-            if !is_file {
+            let Some(path) = source_file_path(node) else {
                 continue;
-            }
-            let path = node["properties"]["path"]
-                .as_str()
-                .or_else(|| node["properties"]["sourcePath"].as_str())
-                .or_else(|| node.get("path").and_then(Value::as_str))
-                .or_else(|| node.get("id").and_then(Value::as_str))
-                .map(strip_file_prefix)
-                .unwrap_or_default();
+            };
             if !path.is_empty() {
                 files.insert(path, ());
             }

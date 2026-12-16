@@ -14,6 +14,7 @@ use crate::diagnostics::CangjieDiagnostic;
 use crate::extractors::imports::CangjieImport;
 use crate::extractors::references::{CangjieReference, ReferenceKind};
 use crate::project::{CangjiePackageInfo, CangjieProject, CjDiscovery, CjDiscoveryError};
+mod syntax_fallback;
 use crate::CangjieSymbol;
 
 // ---------------------------------------------------------------------------
@@ -195,6 +196,13 @@ pub struct CangjieGraphOutput {
     pub edges: Vec<GraphEdge>,
     #[serde(default)]
     pub analysis: CangjieAnalysisReport,
+    /// parse-failed 文件的有界文本调用位置（basis=parse_failed_syntax_only，绝不生成 CALLS）。
+    #[serde(
+        rename = "syntaxOnlyCallSites",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub syntax_only_call_sites: Vec<serde_json::Value>,
 }
 
 // ---------------------------------------------------------------------------
@@ -429,6 +437,7 @@ pub fn emit_cangjie_graph(
         nodes,
         edges,
         analysis: CangjieAnalysisReport::default(),
+        syntax_only_call_sites: Vec::new(),
     }
 }
 
@@ -898,7 +907,10 @@ pub fn emit_cangjie_import_edges(
 #[cfg(feature = "tree-sitter-cangjie")]
 mod pipeline;
 #[cfg(feature = "tree-sitter-cangjie")]
-pub use pipeline::{inspect_cached, inspect_observed, FileFacts, FileStore, ReuseStats, Stage};
+pub use pipeline::{
+    inspect_cached, inspect_cached_limits, inspect_observed, inspect_observed_with_limits,
+    AnalysisLimits, FileFacts, FileStore, ReuseStats, Stage,
+};
 
 /// CLI 和后台均只生成静态事实；SDK 诊断由 diagnostics::run_all_diagnostics 显式请求。
 #[cfg(feature = "tree-sitter-cangjie")]
@@ -908,11 +920,22 @@ pub fn inspect_cangjie_project(
     inspect_observed(root, |_, _| {})
 }
 
+/// 显式预算入口，供 CLI/测试在不依赖进程环境变量的情况下验证大小准入。
+#[cfg(feature = "tree-sitter-cangjie")]
+pub fn inspect_cangjie_project_with_limits(
+    root: &Path,
+    limits: &AnalysisLimits,
+) -> Result<CangjieGraphOutput, crate::CangjieManifestError> {
+    inspect_observed_with_limits(root, |_, _| {}, limits)
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 /// 同步 CLI 与后台 project-once 必须保留相同的条件、歧义和调用点。
+#[cfg(feature = "tree-sitter-cangjie")]
+mod method_calls;
 #[cfg(feature = "tree-sitter-cangjie")]
 mod package_calls;
 
@@ -924,31 +947,84 @@ pub fn attach_declaration_facts(
     project: &CangjieProject,
     imports: &crate::extractors::references::ImportBindingTable,
 ) {
+    package_calls::resolve(
+        output,
+        &mut facts,
+        packages_by_file,
+        project,
+        imports,
+        &Default::default(),
+    );
+    attach_declaration_facts_inner(output, facts, packages_by_file, project);
+}
+#[cfg(feature = "tree-sitter-cangjie")]
+fn attach_declaration_facts_inner(
+    output: &mut CangjieGraphOutput,
+    mut facts: HashMap<String, serde_json::Map<String, serde_json::Value>>,
+    packages_by_file: &BTreeMap<PathBuf, String>,
+    project: &CangjieProject,
+) {
     let root = &project.root;
-    package_calls::resolve(output, &mut facts, packages_by_file, project, imports);
     // 反向候选索引只作查询提示，绝非已确认调用。
     let mut possible: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
-    for (caller, props) in &facts {
-        for site in props
-            .get("unresolvedCalls")
-            .and_then(|v| v.as_array())
+    // 只对超出前向预览的候选补存调用者及站点序号，不复制完整站点。
+    let mut overflow = BTreeMap::<String, BTreeMap<String, Vec<usize>>>::new();
+    let mut incomplete = false;
+    for (caller, props) in &mut facts {
+        for (index, site) in props
+            .get_mut("unresolvedCalls")
+            .and_then(|v| v.as_array_mut())
             .into_iter()
             .flatten()
+            .enumerate()
         {
-            for id in site["candidateIds"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str())
-            {
+            let extra = site.as_object_mut().and_then(|m| m.remove("indexOnlyIds"));
+            let shown = site["candidateIds"].as_array().map_or(0, Vec::len);
+            let ids = site["candidateIds"].as_array().into_iter().flatten().chain(
+                extra
+                    .as_ref()
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten(),
+            );
+            let mut indexed = 0;
+            for id in ids.filter_map(|v| v.as_str()) {
+                if indexed >= shown {
+                    overflow
+                        .entry(id.into())
+                        .or_default()
+                        .entry(caller.clone())
+                        .or_default()
+                        .push(index);
+                }
                 possible
                     .entry(id.into())
                     .or_default()
                     .insert(caller.clone());
+                indexed += 1;
+            }
+            if site["candidateIndexIncomplete"] == true
+                || site["indexLimited"] == true
+                || site["candidateCount"]
+                    .as_u64()
+                    .is_some_and(|n| n > indexed as u64)
+            {
+                site["candidateIndexIncomplete"] = serde_json::json!(true);
+                incomplete = true;
             }
         }
     }
+    if incomplete {
+        output.analysis.complete = false;
+        output
+            .analysis
+            .reasons
+            .push("candidate-index: incomplete reverse coverage; verify overloaded sites".into());
+    }
     for node in &mut output.nodes {
+        if let Some(offsets) = overflow.remove(&node.id) {
+            node.properties["additionalCallerOffsets"] = serde_json::json!(offsets);
+        }
         if let Some(ids) = possible.remove(&node.id) {
             node.properties["possibleCallerIds"] = serde_json::json!(ids);
         }

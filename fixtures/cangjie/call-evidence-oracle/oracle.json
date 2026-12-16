@@ -1,0 +1,216 @@
+{
+  "schemaVersion": "cangjieCallEvidenceOracle.v1",
+  "description": "Human-labeled call evidence oracle for fixtures/cangjie/call-evidence-oracle. grep is not ground truth; counts are static classifications.",
+  "confirmedEdges": [
+    {
+      "source": "useParam",
+      "target": "Sender.push",
+      "platforms": null,
+      "confidence": 0.85
+    },
+    {
+      "source": "useZero",
+      "target": "Sender.push",
+      "platforms": null,
+      "confidence": 0.85
+    },
+    {
+      "source": "useLocal",
+      "target": "Sender.push",
+      "platforms": null,
+      "confidence": 0.85
+    },
+    {
+      "source": "useBackup",
+      "target": "Backup.push",
+      "platforms": null,
+      "confidence": 0.85
+    },
+    {
+      "source": "Holder.viaField",
+      "target": "Sender.push",
+      "platforms": null,
+      "confidence": 0.85
+    },
+    {
+      "source": "Holder.viaThisField",
+      "target": "Sender.push",
+      "platforms": null,
+      "confidence": 0.85
+    },
+    {
+      "source": "Holder.directThis",
+      "target": "Holder.ownPing",
+      "platforms": null,
+      "confidence": 0.8
+    },
+    {
+      "source": "Holder.callHidden",
+      "target": "Holder.hidden",
+      "platforms": null,
+      "confidence": 0.8
+    },
+    {
+      "source": "callRemote",
+      "target": "Remote.send",
+      "platforms": null,
+      "confidence": 0.85
+    },
+    {
+      "source": "callAlias",
+      "target": "Remote.send",
+      "platforms": null,
+      "confidence": 0.85
+    },
+    {
+      "source": "callWildcard",
+      "target": "Remote.send",
+      "platforms": null,
+      "confidence": 0.85
+    },
+    {
+      "source": "linuxCaller",
+      "target": "Sender.push",
+      "platforms": [
+        "Linux"
+      ],
+      "confidence": 0.85
+    },
+    {
+      "source": "drivePlatform",
+      "target": "PlatformBox.go",
+      "platforms": [
+        "Linux"
+      ],
+      "confidence": 0.85
+    },
+    {
+      "source": "drivePlatform",
+      "target": "PlatformBox.go",
+      "platforms": [
+        "Windows"
+      ],
+      "confidence": 0.85
+    },
+    {
+      "source": "useExtend",
+      "target": "Sender.reset",
+      "platforms": null,
+      "confidence": 0.85
+    },
+    {
+      "source": "movePoint",
+      "target": "Point.shift",
+      "platforms": null,
+      "confidence": 0.85
+    },
+    {
+      "source": "bumpPoint",
+      "target": "Point.bump",
+      "platforms": null,
+      "confidence": 0.85
+    }
+  ],
+  "candidateSites": [
+    {
+      "source": "useSecret",
+      "member": "secret",
+      "target": "Sender.secret",
+      "basis": "visibility_excluded"
+    },
+    {
+      "source": "useDup",
+      "member": "choose",
+      "target": "Dup.choose",
+      "basis": "overload_ambiguous"
+    },
+    {
+      "source": "useBase",
+      "member": "openMethod",
+      "target": "Base.openMethod",
+      "basis": "dynamic_dispatch_unknown"
+    },
+    {
+      "source": "useDerived",
+      "member": "openMethod",
+      "target": "Derived.openMethod",
+      "basis": "inheritance_dynamic_dispatch"
+    },
+    {
+      "source": "useNotifier",
+      "member": "notify",
+      "target": "Notifier.notify",
+      "basis": "interface_dispatch"
+    },
+    {
+      "source": "useImpl",
+      "member": "notify",
+      "target": "NotifierImpl.notify",
+      "basis": "base_interface_dynamic_dispatch"
+    },
+    {
+      "source": "complexCaller",
+      "member": "push",
+      "target": "Sender.push",
+      "basis": "platform_condition_unknown"
+    },
+    {
+      "source": "linuxCallsWindowsOnly",
+      "member": "winOnly",
+      "target": "PlatformOnly.winOnly",
+      "basis": "platform_disjoint"
+    },
+    {
+      "source": "useNamed",
+      "member": "label",
+      "target": "Formatter.label",
+      "basis": "named_parameter_unverified"
+    },
+    {
+      "source": "useDefault",
+      "member": "padded",
+      "target": "Formatter.padded",
+      "basis": "default_parameter_unverified"
+    },
+    {
+      "source": "useDefaultOnly",
+      "member": "optional",
+      "target": "Formatter.optional",
+      "basis": "default_parameter_unverified"
+    },
+    {
+      "source": "paintShape",
+      "member": "draw",
+      "target": "Shape.draw",
+      "basis": "struct_interface_dynamic_dispatch"
+    }
+  ],
+  "falseEmptyTargets": [
+    {
+      "member": "push",
+      "expect": "Sender.push"
+    },
+    {
+      "member": "send",
+      "expect": "Remote.send"
+    },
+    {
+      "member": "go",
+      "expect": "PlatformBox.go"
+    }
+  ],
+  "constructorCalls": [
+    {
+      "source": "makeLocal",
+      "target": "LocalWidget",
+      "reason": "cangjie-function-call",
+      "confidence": 0.8
+    },
+    {
+      "source": "makeLocalPair",
+      "target": "LocalPair",
+      "reason": "cangjie-function-call",
+      "confidence": 0.8
+    }
+  ]
+}

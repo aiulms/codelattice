@@ -115,7 +115,7 @@ impl Drop for Mcp {
 #[test]
 fn cangjie_cli_call_counts_exclude_type_references_in_json_and_bridge() {
     let full = cli_json("json");
-    assert_eq!(full["summary"]["callEdgeCount"], 2);
+    assert_eq!(full["summary"]["callEdgeCount"], 3);
     assert_eq!(full["summary"]["sourceFileCount"], 2);
     let calls: Vec<_> = full["graph"]["edges"]
         .as_array()
@@ -123,14 +123,17 @@ fn cangjie_cli_call_counts_exclude_type_references_in_json_and_bridge() {
         .iter()
         .filter(|edge| edge["kind"] == "calls")
         .collect();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
     let bridge = cli_json("gitnexus-rc");
-    assert_eq!(bridge["stats"]["callEdgeCount"], 2);
-    assert_eq!(bridge["edges"]["calls"].as_array().unwrap().len(), 2);
+    assert_eq!(bridge["stats"]["callEdgeCount"], 3);
+    assert_eq!(bridge["edges"]["calls"].as_array().unwrap().len(), 3);
     assert!(!bridge["edges"]["uses"].as_array().unwrap().is_empty());
     for call in bridge["edges"]["calls"].as_array().unwrap() {
-        assert_eq!(call["confidence"], 0.8);
-        assert_eq!(call["reason"], "cangjie-function-call");
+        match call["reason"].as_str().unwrap() {
+            "cangjie-function-call" => assert_eq!(call["confidence"], 0.8),
+            "cangjie-method-call" => assert_eq!(call["confidence"], 0.85),
+            other => panic!("unexpected call reason: {other}"),
+        }
     }
 }
 
@@ -142,7 +145,7 @@ fn cangjie_snapshot_does_not_turn_type_uses_into_calls() {
         .iter()
         .filter(|edge| edge["kind"] == "calls")
         .collect();
-    assert_eq!(calls.len(), 2, "{edges:?}");
+    assert_eq!(calls.len(), 3, "{edges:?}");
     assert!(edges.iter().any(|edge| {
         edge["kind"] != "calls"
             && edge["source"] == "sym:src/main.cj:Function:typed#1"
@@ -175,7 +178,13 @@ fn cangjie_mcp_direct_calls_are_queryable_without_type_reference_pollution() {
             "codelattice_symbol",
             json!({"root":root,"language":"cangjie","mode":"callees","name":name,"compact":true}),
         );
-        assert_eq!(from["result"]["totalEdges"], 0, "{from}");
+        let expected = if name == "methodOnly" { 1 } else { 0 };
+        assert_eq!(from["result"]["totalEdges"], expected, "{from}");
+        if name == "methodOnly" {
+            assert!(from["result"]["edges"][0]
+                .to_string()
+                .contains("Function:Value.method#0"));
+        }
     }
 }
 
@@ -205,9 +214,9 @@ fn cangjie_job_digest_counts_symbols_and_files_without_symbols() {
     assert_eq!(summary["facadeDigest"]["symbolCount"], 8, "{summary}");
     assert_eq!(summary["engineDigest"]["sourceFileCount"], 2, "{summary}");
     assert_eq!(summary["facadeDigest"]["sourceFileCount"], 2, "{summary}");
-    assert_eq!(summary["facadeDigest"]["callEdgeCount"], 2, "{summary}");
-    assert_eq!(summary["engineDigest"]["callEdgeCount"], 2, "{summary}");
-    assert_eq!(summary["analysisTrace"]["callEdgeCount"], 2, "{summary}");
+    assert_eq!(summary["facadeDigest"]["callEdgeCount"], 3, "{summary}");
+    assert_eq!(summary["engineDigest"]["callEdgeCount"], 3, "{summary}");
+    assert_eq!(summary["analysisTrace"]["callEdgeCount"], 3, "{summary}");
     assert_eq!(summary["facadeCacheReady"], true, "{summary}");
 }
 
@@ -243,7 +252,7 @@ fn cangjie_persistent_cache_with_old_edge_semantics_is_rebuilt() {
             edge["type"] = json!("REFERENCES");
         }
     }
-    assert_eq!(rewritten, 2, "old-cache simulation must replace real calls");
+    assert_eq!(rewritten, 3, "old-cache simulation must replace real calls");
     // 缓存写入契约要求小头部先出现；Value 的键排序会把 header 挤到大图之后，
     // 那会误测成“损坏缓存被拒绝”，无法证明 adapter 旧语义的失效策略。
     let schema = entry

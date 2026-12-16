@@ -128,6 +128,8 @@ mod evidence;
 #[cfg(feature = "tree-sitter-cangjie")]
 mod function_imports;
 #[cfg(feature = "tree-sitter-cangjie")]
+mod receiver;
+#[cfg(feature = "tree-sitter-cangjie")]
 struct FuncContext {
     id: String,
     suffix: String,
@@ -1237,8 +1239,14 @@ pub fn extract_with_facts(
             }
         }
         // ── Track enclosing type context ──
-        if TYPE_DECLARATION_KINDS.contains(&kind) {
-            let type_name = extract_type_name(node, source);
+        if TYPE_DECLARATION_KINDS.contains(&kind) || kind == "extendDefinition" {
+            let type_name = if kind == "extendDefinition" {
+                find_named_child_by_kind(node, "extendType")
+                    .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+                    .map(str::to_owned)
+            } else {
+                extract_type_name(node, source)
+            };
             if let Some(ref name) = type_name {
                 evidence.record_type(node, source, name);
                 type_stack.push(name.clone());

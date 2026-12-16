@@ -82,7 +82,15 @@ pub(super) fn annotate(card: &mut Value, node: &Value) {
     }
 }
 
-pub(super) fn evidence(gv: &GraphView, node: &Value, raw: &Value, meta: &Value) -> Value {
+/// 把旧 legacy 字段（status/sites/possibleCallerIds/接口候选）装饰到已有证据对象上。
+/// 统一证据由 analyze 一次生成；这里不再重新计算计数，避免 impact 热路径重复 analyze。
+pub(super) fn decorate_evidence(
+    gv: &GraphView,
+    node: &Value,
+    raw: &Value,
+    meta: &Value,
+    result: &mut Value,
+) {
     let p = &node["properties"];
     let id = node["id"].as_str().unwrap_or("");
     let gaps = p["unresolvedCalls"]
@@ -103,7 +111,11 @@ pub(super) fn evidence(gv: &GraphView, node: &Value, raw: &Value, meta: &Value) 
         sites.push(site);
     }
     let report = raw.get("analysis").unwrap_or(&raw["graph"]["analysis"]);
-    let count = gv.edges_from(id, Some("CALLS")).len();
+    let count = gv
+        .outgoing
+        .get(id)
+        .map(|edges| edges.iter().filter(|e| e["type"] == "CALLS").count())
+        .unwrap_or(0);
     // 仅对完整且新鲜的仓颉函数体给出静态直接调用的空集结论。
     let state = if !gaps.is_empty() {
         "unresolved"
@@ -123,8 +135,21 @@ pub(super) fn evidence(gv: &GraphView, node: &Value, raw: &Value, meta: &Value) 
     } else {
         "unknown"
     };
-    let mut result = json!({"status":state,"resolvedCount":count,"unresolvedCount":gaps.len(),"sites":sites,
-        "possibleCallerIds":p["possibleCallerIds"].as_array().into_iter().flatten().filter(|v| v.as_str().is_some_and(|id|gv.nodes_by_id.contains_key(id))).collect::<Vec<_>>()});
+    let legacy = json!({
+        "status": state,
+        "resolvedCount": count,
+        "unresolvedCount": gaps.len(),
+        "sites": sites,
+        "possibleCallerIds": p["possibleCallerIds"].as_array().into_iter().flatten()
+            .filter(|v| v.as_str().is_some_and(|id| gv.nodes_by_id.contains_key(id)))
+            .collect::<Vec<_>>(),
+        "outgoingSitesTruncated": gaps.len() > sites.len(),
+    });
+    if let (Some(dst), Some(src)) = (result.as_object_mut(), legacy.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
     // 仅展示同文件中显式列出该接口名的声明，不声称编译器已验证接口实现。
     if gv.language == "cangjie" && p["symbolKind"] == "interface" {
         let name = node_display_name(node);
@@ -145,6 +170,11 @@ pub(super) fn evidence(gv: &GraphView, node: &Value, raw: &Value, meta: &Value) 
         candidates.truncate(8);
         result["declaredBaseCandidates"] = json!(candidates);
     }
+}
+
+pub(super) fn evidence(gv: &GraphView, node: &Value, raw: &Value, meta: &Value) -> Value {
+    let mut result = review_evidence::counts(gv, node, raw, meta, true);
+    decorate_evidence(gv, node, raw, meta, &mut result);
     result
 }
 
@@ -159,9 +189,73 @@ pub(super) fn search(inner: &Value) -> Value {
     tool_result(
         &json!({"staticOnly":true, "analysisStatus":complete["analysisStatus"],
         "freshness":inner["freshness"],"scope":contract["scopeSelection"], "truncated":truncated,
-        "matches":&matches[..matches.len().min(5)], "suggestions":inner["suggestions"],
-        "next":if truncated {"compact=false 展开或缩小搜索范围。"} else {"用精确 ID 查 callers 或 callees。"}}),
+        "page":inner["page"],"pageSize":inner["pageSize"],"total":inner["total"],"nextPage":inner["nextPage"],"matches":&matches[..matches.len().min(5)], "suggestions":inner["suggestions"],
+        "nextCall":inner["nextCall"],"next":if truncated {"传 nextPage 作为 page，保持 pageSize 与 query。"} else {"用精确 ID 查 callers 或 callees。"}}),
     )
+}
+
+// 默认每日短答保留兼容字段但去掉完整证据里的代表项/测试/缺口大数组；
+// 一页报告本体在 impactReport 中提供。
+fn compact_coverage(evidence: &Value) -> Value {
+    const KEYS: [&str; 47] = [
+        "schemaVersion",
+        "status",
+        "resolvedCount",
+        "unresolvedCount",
+        "sites",
+        "outgoingSitesTruncated",
+        "incomingEdges",
+        "lowConfidenceIncoming",
+        "pendingCallerSites",
+        "outgoingUnresolved",
+        "analysisComplete",
+        "failedFileCount",
+        "conditional",
+        "uncertain",
+        "candidateIndexIncomplete",
+        "freshDeltaCaller",
+        "receiverCoverageUnknown",
+        "sourceCall",
+        "outgoingResolved",
+        "pendingCallersTruncated",
+        "nextCall",
+        "pendingPage",
+        "pendingPageSize",
+        "pendingCallers",
+        "unattributed",
+        "possibleCallerIds",
+        "fanInBasis",
+        "confirmedCallerCount",
+        "confirmedCallerSymbolCount",
+        "pendingCallerSiteCount",
+        "unattributedSiteCount",
+        "excludedSiteCount",
+        "coverageStatus",
+        "reviewRequired",
+        "decisionStatus",
+        "groups",
+        "countsByPlatform",
+        "platformConditionUnknownSites",
+        "truncated",
+        "indexLimited",
+        "evidence",
+        "staleCursor",
+        "platform",
+        "platformFilteredOut",
+        "targetNotApplicableOnPlatform",
+        "parseFailedSiteCount",
+        "unverifiedCallSites",
+    ];
+    let mut out = serde_json::Map::new();
+    for key in KEYS {
+        if let Some(v) = evidence.get(key).filter(|v| !v.is_null()) {
+            if key == "platformFilteredOut" && v["total"].as_u64().unwrap_or(0) == 0 {
+                continue;
+            }
+            out.insert(key.to_string(), v.clone());
+        }
+    }
+    Value::Object(out)
 }
 
 pub(super) fn answer(impact: &Value) -> Value {
@@ -195,13 +289,48 @@ pub(super) fn answer(impact: &Value) -> Value {
         result["callees"] = focus["topCallees"].clone();
         result["fanIn"] = impact["fanIn"].clone();
         result["fanOut"] = impact["fanOut"].clone();
-        result["coverage"] = impact["callEvidence"].clone();
+        result["coverage"] = compact_coverage(&impact["callEvidence"]);
+        if impact["impactReport"].is_object() {
+            result["impactReport"] = impact["impactReport"].clone();
+        }
+        result["coverageStatus"] = impact["coverageStatus"].clone();
+        result["reviewRequired"] = impact["reviewRequired"].clone();
+        result["decisionStatus"] = impact["decisionStatus"].clone();
+        result["fanInBasis"] = json!("confirmed_edges_only");
+        result["confirmedCallerCount"] = impact["confirmedCallerCount"].clone();
+        result["pendingCallerSiteCount"] = impact["pendingCallerSiteCount"].clone();
+        result["unattributedSiteCount"] = impact["unattributedSiteCount"].clone();
+        result["excludedSiteCount"] = impact["excludedSiteCount"].clone();
+        if let Some(next) = impact["impactReport"]
+            .get("nextCall")
+            .filter(|v| v.is_object())
+        {
+            result["nextCall"] = next.clone();
+        }
+        if impact.get("traversalTruncated").is_some() {
+            result["traversalTruncated"] = impact["traversalTruncated"].clone();
+        }
+        if let Some(report) = impact.get("impactReport") {
+            for key in [
+                "truncated",
+                "displayTruncated",
+                "indexLimited",
+                "staleCursor",
+            ] {
+                if let Some(value) = report.get(key) {
+                    result[key] = value.clone();
+                }
+            }
+        }
+        review_evidence::bound(&mut result);
         if impact["risk"] == "UNKNOWN"
             || impact["fanIn"].as_u64().unwrap_or(0) > 5
             || impact["fanOut"].as_u64().unwrap_or(0) > 5
+            || impact["reviewRequired"] == true
         {
-            result["next"] =
-                json!("核对条件、未解析位置及候选。compact=false 展开，调用列表可分页。");
+            result["next"] = json!(
+                "核对 impactReport 的 gaps（失败文件/平台/动态分派/截断）与 pendingCallerSites；compact=false 展开，调用列表可按页续查。"
+            );
         }
     }
     tool_result(&result)
@@ -216,7 +345,20 @@ pub(super) fn overview(cache: &mut McpCache, params: &Value) -> Result<Value, Va
         .or_else(|| params.get("symbolId"))
         .cloned()
         .unwrap_or(Value::Null);
-    let impact = unwrap_tool_result(&handle_impact_preview(cache, &args)?);
+    let mut impact = unwrap_tool_result(&handle_impact_preview(cache, &args)?);
+    // 反查保留出向计数和明确续查，不用大段候选签名覆盖入向位置。
+    if params["mode"] == "callers"
+        && impact["callEvidence"]["sites"]
+            .as_array()
+            .is_some_and(|s| s.len() > 2)
+    {
+        let id = impact["target"]["id"].clone();
+        let coverage = &mut impact["callEvidence"];
+        coverage["sites"] = json!([]);
+        coverage["outgoingSitesTruncated"] = json!(true);
+        coverage["outgoingCall"] =
+            json!({"mode":"callees","name":id,"root":params["root"],"language":params["language"]});
+    }
     Ok(answer(&impact))
 }
 
@@ -254,7 +396,7 @@ pub(super) fn overloads(gv: &GraphView, query: &str, params: &Value) -> Option<V
     let cards: Vec<_> = nodes.iter().map(symbol_candidate_card).collect();
     let next = (start.saturating_add(size) < exact.len()).then(|| page + 1);
     let mut result = json!({"symbol":query,"candidateCount":exact.len(),"page":page,"pageSize":size,
-        "nextPage":next,"truncated":cards.len()<exact.len(),"resolution":"ambiguous","risk":"UNKNOWN",
+        "nextPage":next,"truncated":next.is_some(),"resolution":"ambiguous","risk":"UNKNOWN",
         "reasons":["Multiple declarations. Select an exact ID."],"selectionPolicy":{"selectedBy":"none"},
         "edges":[],"edgeCount":0,"totalEdges":0,"impactedNodes":[],"impactedEdges":[],
         "scopeSelection":params["projectScopeSelection"],"note":"Use page and pageSize or choose an exact ID."});

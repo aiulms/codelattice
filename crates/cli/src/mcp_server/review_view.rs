@@ -221,7 +221,18 @@ fn run(
     });
     let result = f(cache, &args, &view.root);
     cache.index_diff = None;
-    let mut data = result?;
+    let mut data = match result {
+        Ok(data) => data,
+        Err(mut err) => {
+            // 错误路径也要把临时物化根路径替换回调用方 root（例如 stale_cursor.restartCall）。
+            rebase(
+                &mut err,
+                &view.root.to_string_lossy(),
+                &original.to_string_lossy(),
+            );
+            return Err(err);
+        }
+    };
     rebase(
         &mut data,
         &view.root.to_string_lossy(),
@@ -386,10 +397,42 @@ pub(super) fn attach_owners(data: &mut Value, root: &Path) {
     }
 }
 
+const PREVIEW_LIMITS: [(&str, usize); 4] = [
+    ("changedFiles", 12),
+    ("fileOwners", 12),
+    ("changedSymbols", 16),
+    ("unknownHunks", 8),
+];
+pub(super) fn large_preview(data: &Value) -> bool {
+    PREVIEW_LIMITS
+        .iter()
+        .any(|(key, max)| data[*key].as_array().is_some_and(|rows| rows.len() > *max))
+}
+/// compact changed_symbols 行内 callCoverage 裁剪：移除空平台过滤与默认 platform 标签，
+/// 并保持旧有零/false 字段折叠，确保 5 行分页仍低于 7KB 预算。
+pub(super) fn compact_call_coverage(coverage: &mut Value) {
+    if let Some(obj) = coverage.as_object_mut() {
+        obj.retain(|k, v| {
+            if k == "platformFilteredOut" && v["total"].as_u64().unwrap_or(0) == 0 {
+                return false;
+            }
+            if k == "platform" && v.as_str() == Some("all") {
+                return false;
+            }
+            !matches!(
+                k.as_str(),
+                "analysisComplete" | "incomingEdges" | "failedFileCount"
+            ) && *v != false
+                && *v != 0
+        });
+    }
+}
+
 // 默认 AI 路径只带定位、调用数与未映射块；完整原始证据仍可按需展开。
 pub(super) fn brief(mut data: Value) -> Value {
     let mut result = json!({"staticOnly":true,"detail":"compact=false"});
     for key in [
+        "analysisComplete",
         "changedSymbols",
         "changedFiles",
         "fileOwners",
@@ -403,6 +446,36 @@ pub(super) fn brief(mut data: Value) -> Value {
     ] {
         if !data[key].is_null() {
             result[key] = data[key].take()
+        }
+    }
+    // 缩短默认预览，保留完整计数和显式补读参数。CLI 与展开模式保留明细。
+    for (key, max) in PREVIEW_LIMITS {
+        if let Some(rows) = result[key].as_array_mut() {
+            if key == "changedSymbols" {
+                rows.sort_by(|a, b| {
+                    // 未知需要人工核对，预览中优先于已知低风险。
+                    let priority = |v: &Value| match v["risk"].as_str() {
+                        Some("LOW") => 0,
+                        Some("UNKNOWN") | None => 1,
+                        Some(level) => crate::severity_rank(level),
+                    };
+                    priority(b)
+                        .cmp(&priority(a))
+                        .then(a["id"].as_str().cmp(&b["id"].as_str()))
+                });
+                for row in &mut *rows {
+                    if let Some(coverage) = row.get_mut("callCoverage") {
+                        compact_call_coverage(coverage);
+                    }
+                }
+            }
+            if rows.len() > max {
+                let available = rows.len();
+                rows.truncate(max);
+                result["preview"][key] = json!({"available":available,"shown":max});
+                result["possiblyTruncated"] = json!(true);
+                result["expandWith"] = json!({"compact":false,"limit":5000});
+            }
         }
     }
     result

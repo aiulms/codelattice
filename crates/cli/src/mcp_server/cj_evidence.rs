@@ -30,10 +30,8 @@ pub(super) fn query(
         .unwrap_or("");
     let (gv, raw, meta, _) = get_scoped_analysis(cache, root, lang, params)?;
     let report = raw.get("analysis").unwrap_or(&raw["graph"]["analysis"]);
-    if report["complete"] != true || meta["freshness"] != "fresh_snapshot" {
-        return Ok(unknown(
-            "Incomplete or stale graph. Fix diagnostics and retry project job",
-        ));
+    if meta["freshness"] != "fresh_snapshot" {
+        return Ok(unknown("Stale graph. Retry project job"));
     }
     let targets = if q.starts_with("sym:") {
         gv.nodes_by_id.get(q).map(Arc::as_ref).into_iter().collect()
@@ -59,6 +57,12 @@ pub(super) fn query(
     } else {
         registrations(root, &gv, node)
     };
+    answer["analysisComplete"] = report["complete"].clone();
+    if report["complete"] != true {
+        // 部分图还能定位声明和注册表达式，但缺失文件可能包含冲突。
+        answer["status"] = json!("unknown");
+        answer["coverageGap"] = json!({"reason":"Partial graph. Check failed files for conflicting declarations.","failedFileCount":report["failedFiles"].as_array().map_or(0,Vec::len),"examples":report["failedFiles"].as_array().into_iter().flatten().take(3).collect::<Vec<_>>()});
+    }
     answer["symbol"] = symbol_candidate_card(node);
     answer["runtimeVerified"] = json!(false);
     answer["freshness"] = meta["freshness"].clone();

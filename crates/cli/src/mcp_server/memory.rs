@@ -41,6 +41,7 @@ impl CacheEntry {
                 0
             }
         };
+        bytes += g.unbound.bytes();
         bytes += g.nodes_by_id.capacity() * 40;
         for (k, v) in &g.nodes_by_id {
             bytes += k.capacity() + charge(v);

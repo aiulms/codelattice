@@ -48,6 +48,7 @@
 - **缓存键粒度粗** — MCP 缓存键为 `{root, language, strict}`；任意源文件变化会使整个项目级 artifact 失效。
 - **静态结果不等于运行证明** — 静态分析无法证明运行时行为、测试覆盖率、真实外部使用、删除安全性。
 - **`full` toolset 是调试面** — 默认 `ai` toolset 只暴露 6 个 facade 工具；`full`（50 个工具）用于调试/回归，日常 AI 客户端不应启用。
+- **规模/内存预算语义** — `CODELATTICE_CJ_MAX_MEMORY_BYTES` 仅是 retained source bytes budget（已准入并保留在内存中的源码字节预算）；超限文件以 stage=`memory-limit` 跳过并进入 failedFiles。它不是进程 RSS 硬上限，也不限制 tree-sitter 语法树、图节点/边或 JSON 序列化总内存；进程 RSS/峰值须单独测量，不能把该配置值当作内存硬上限。
 
 ## 降级行为
 

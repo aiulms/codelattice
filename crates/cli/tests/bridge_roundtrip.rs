@@ -179,14 +179,11 @@ fn assert_stats_consistency(v: &Value) {
             .unwrap_or(0)
     })
     .sum();
+    // uses 也承载类型引用等非调用关系；callEdgeCount 只统计 calls 类边。
     let actual_call_edge_count: u64 = v["edges"]["calls"]
         .as_array()
         .map(|a| a.len() as u64)
-        .unwrap_or(0)
-        + v["edges"]["uses"]
-            .as_array()
-            .map(|a| a.len() as u64)
-            .unwrap_or(0);
+        .unwrap_or(0);
 
     assert_eq!(
         stats["symbolCount"].as_u64().unwrap_or(0),
@@ -221,11 +218,11 @@ fn assert_stats_consistency(v: &Value) {
         "stats.edgeCount 与实际边总数不一致"
     );
 
-    // callEdgeCount 应与实际 calls+uses 边数一致（Rust 使用 calls，Cangjie 使用 uses）
+    // callEdgeCount 应与实际 calls 边数一致（Rust/Cangjie 均只把 CALLS 计入 callEdgeCount）
     assert_eq!(
         stats["callEdgeCount"].as_u64().unwrap_or(0),
         actual_call_edge_count,
-        "stats.callEdgeCount ({}) 与 calls+uses 边数 ({}) 不一致",
+        "stats.callEdgeCount ({}) 与 calls 边数 ({}) 不一致",
         stats["callEdgeCount"].as_u64().unwrap_or(0),
         actual_call_edge_count
     );

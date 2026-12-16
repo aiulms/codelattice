@@ -38,8 +38,12 @@ fn calls_are_distinct_from_type_uses_and_method_dispatch() {
                 "sym:src/main.cj:Function:make#0",
                 "sym:src/main.cj:Class:Value",
             ),
+            (
+                "sym:src/main.cj:Function:methodOnly#1",
+                "sym:src/main.cj:Function:Value.method#0",
+            ),
         ]),
-        "only resolved direct calls and constructors belong in CALLS"
+        "confirmed direct calls, constructors, and proven explicit-receiver method calls belong in CALLS"
     );
     assert!(graph["edges"].as_array().unwrap().iter().any(|edge| {
         edge["kind"] == "uses"
@@ -63,11 +67,21 @@ fn call_edges_keep_resolution_evidence_and_existing_endpoints() {
         .iter()
         .filter(|edge| edge["kind"] == "calls")
         .collect();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
     for call in calls {
         assert!(ids.contains(call["sourceId"].as_str().unwrap()));
         assert!(ids.contains(call["targetId"].as_str().unwrap()));
-        assert_eq!(call["properties"]["reason"], "cangjie-function-call");
-        assert_eq!(call["properties"]["confidence"].as_f64(), Some(0.80));
+        let reason = call["properties"]["reason"].as_str().unwrap();
+        match reason {
+            "cangjie-function-call" => {
+                assert_eq!(call["properties"]["confidence"].as_f64(), Some(0.80));
+            }
+            "cangjie-method-call" => {
+                assert_eq!(call["properties"]["confidence"].as_f64(), Some(0.85));
+                assert_eq!(call["properties"]["dispatch"], "static_unique");
+                assert!(call["properties"]["bindingBasis"].is_array());
+            }
+            other => panic!("unexpected CALLS reason {other}"),
+        }
     }
 }

@@ -10439,7 +10439,13 @@ fn mcp_persistent_cache_corruption_graceful() {
 
 #[test]
 fn mcp_persistent_cache_manifest_change_stale() {
-    let root = portable_smoke_dir();
+    // 修改清单必须在隔离副本上进行，避免并行测试读取共享 fixture 时看到瞬态变化。
+    let source_root = portable_smoke_dir();
+    let isolated = tempfile::tempdir().expect("isolated manifest fixture");
+    let root = isolated.path().to_path_buf();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::copy(source_root.join("Cargo.toml"), root.join("Cargo.toml")).unwrap();
+    std::fs::copy(source_root.join("src/lib.rs"), root.join("src/lib.rs")).unwrap();
     let cache_dir = make_isolated_cache_dir("manifest");
 
     // Session 1: analyze

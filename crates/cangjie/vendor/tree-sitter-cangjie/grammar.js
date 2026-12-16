@@ -78,6 +78,7 @@ const M = {
         [$.callSuffix, $.parenthesizedExpression],
         [$.arrayLiteral, $.indexAccess],
         [$.functionDefinition],
+        [$.binaryExpreesion, $._conditionBinding],
         // operator 声明同样可能在换行后接返回类型，保留到下个 token 再判定。
         [$.operatorFunctionDefinition],
         [$.trailingLambdaExpression, $.lambdaExpression],
@@ -731,17 +732,19 @@ const M = {
         //typeConvertExpression: $ => seq($._type, '(', $._expression, ')'),
         lambdaExpression: $ => seq(
             '{',
-            optional($.lambdaParameters),
-            token('=>'),
-            $._expressionOrDeclarations, optional(repeat1(terminator)),
+            choice(token('=>'), seq(optional($.lambdaParameters), token('=>'),
+                $._expressionOrDeclarations, optional(repeat1(terminator)))),
             '}'
         ),
         spawnExpression: $ => seq(TOKENS.SPAWN, optional(seq('(', $._expression, ')')), $.trailingLambdaExpression),
         synchronizedExpression: $ => seq(TOKENS.SYNCHRONIZED, '(', $._expression, ')', $.block),
         unsafeExpression: $ => seq(TOKENS.UNSAFE, $.block),
+        // 后续绑定只允许位于 if 条件的合取项中，不放宽普通表达式。
+        _conditionBinding: $ => prec(PREC.AND, seq(TOKENS.LET, $._patternsMaybeIrrefutable, token('<-'), $._expression)),
+        _conditionTail: $ => seq(token('&&'), choice($._conditionBinding, seq('(', $._conditionBinding, ')'))),
         ifExpression: $ => prec.left(seq(
             TOKENS.IF,
-            field('condition', seq('(', optional(seq(TOKENS.LET, $._patternsMaybeIrrefutable, token('<-'))), $._expression, ')')),
+            field('condition', seq('(', choice($._conditionBinding, $._expression), repeat($._conditionTail), ')')),
             field('consequence', $.block),
             optional(field('alternative', seq(TOKENS.ELSE, choice($.ifExpression, $.block))))
         )),
@@ -760,7 +763,7 @@ const M = {
             )
         ),
         matchCase: $ => seq(
-            TOKENS.CASE, sep1($._pattern, '|'), optional($.patternGuard),
+            TOKENS.CASE, sep1(choice($._pattern, seq('-', $.integerLiteral)), '|'), optional($.patternGuard),
             token('=>'),
             $._expressionOrDeclarations, optional(repeat1(terminator)),
         ),

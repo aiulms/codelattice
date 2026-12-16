@@ -285,6 +285,7 @@ pub(super) fn lookup(
         let boundary = ProjectSourceBoundary::from_params(p);
         let mut args = p.clone();
         args["query"] = json!(q);
+        args["pageSize"] = json!(p["limit"].as_u64().unwrap_or(5).min(5));
         let mut inner = unwrap_tool_result(&handle_symbol_search_with_boundary(
             cache, &args, &boundary,
         )?);
@@ -298,6 +299,10 @@ pub(super) fn lookup(
         if let Some(a) = inner["matches"].as_array_mut() {
             a.truncate(5)
         }
+        out.as_object_mut()
+            .unwrap()
+            .extend(page(&inner).as_object().unwrap().clone());
+        next_page(&args, &mut out);
         out["matches"] = inner["matches"].take();
         out["suggestions"] = inner["suggestions"].take();
         out["next"] = if out["matches"].as_array().is_some_and(|m| !m.is_empty()) {
@@ -389,6 +394,13 @@ pub(super) fn lookup(
             }
             if let Some(n) = edge[key].as_str().and_then(|s| gv.nodes_by_id.get(s)) {
                 let mut item = card(n);
+                if k == "callers" {
+                    if let Some(site) = review_evidence::file_site(n, edge) {
+                        item.as_object_mut()
+                            .unwrap()
+                            .extend(site.as_object().unwrap().clone());
+                    }
+                }
                 for field in ["confidence", "reason", "line", "callLine"] {
                     if let Some(v) = edge["properties"].get(field) {
                         item[if field == "line" { "callLine" } else { field }] = v.clone()
@@ -428,4 +440,85 @@ pub(super) fn lookup(
         out["next"] = json!("compact=false 展开关系与缺口。")
     }
     Ok(tool_result(&out))
+}
+
+// 限定完整问句与单个标识符，避免把两项比较、否定句或自然语言尾词当目标。
+pub(super) fn caller_target(question: &str) -> Option<&str> {
+    let q = question
+        .trim()
+        .trim_end_matches(['?', '？', '。', '.'])
+        .trim();
+    let lower = q.to_ascii_lowercase();
+    for (prefix, suffix) in [
+        ("who calls ", ""),
+        ("where is ", " called"),
+        ("哪些代码调用了", ""),
+        ("哪些代码调用", ""),
+        ("谁调用了", ""),
+        ("谁调用", ""),
+    ] {
+        if lower.starts_with(prefix)
+            && lower.ends_with(suffix)
+            && q.len() > prefix.len() + suffix.len()
+        {
+            let name = q[prefix.len()..q.len() - suffix.len()]
+                .trim()
+                .trim_matches('`')
+                .trim_end_matches("()");
+            if name.split("::").flat_map(|s| s.split('.')).all(|s| {
+                s.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '$')
+                    && s.chars()
+                        .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            }) {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+// 延续同一选择范围，避免第二页因默认页长不同而跳过条目。
+pub(super) fn next_page(args: &Value, out: &mut Value) {
+    if let Some(page) = out["nextPage"].as_u64() {
+        // 只回传公开的查询参数。派生边界随根重新计算，不能把内部范围说明当输入。
+        let mut next = json!({"mode":"search","root":args["root"],"language":args["language"],
+            "query":args["query"],"compact":true,"page":page,"pageSize":out["pageSize"]});
+        if args["kind"].is_string() {
+            next["kind"] = args["kind"].clone();
+        }
+        out["nextCall"] = next;
+    }
+}
+pub(super) fn page(inner: &Value) -> Value {
+    json!({"page":inner["page"],"pageSize":inner["pageSize"],"total":inner["total"],"nextPage":inner["nextPage"],"truncated":inner["truncated"]})
+}
+
+pub(super) fn compact_page(root: &str, language: &str, mut inner: Value) -> Value {
+    compact_strip_schedule(&mut inner);
+    review_evidence::bound(&mut inner);
+    tool_result(
+        &json!({"schemaVersion":"facade.v1","tool":"codelattice_symbol","mode":"search","language":language,"root":root,"compact":true,"summary":page(&inner),"result":inner,"nextActions":if inner["nextPage"].is_number(){json!(["Continue with result.nextCall or select an exact ID."])}else{json!([])}}),
+    )
+}
+
+pub(super) fn execute_callers(
+    cache: &mut McpCache,
+    args: &Value,
+    job: &mut Value,
+    gaps: &mut Vec<Value>,
+    evidence: &mut Vec<Value>,
+) {
+    match handle_symbol(cache, args) {
+        Ok(v) => {
+            let result = unwrap_tool_result(&v);
+            if result["status"] == "analyzing" {
+                *job = result;
+            } else if result["error"].is_string() {
+                gaps.push(result);
+            } else {
+                evidence.push(result);
+            }
+        }
+        Err(_) => gaps.push(json!({"kind":"callers_unavailable"})),
+    }
 }

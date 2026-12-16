@@ -34,14 +34,22 @@
 //!         Tools advertise permission hints; source writes and project-code execution are not performed.
 
 mod ai_query;
+mod call_evidence;
 mod cj_chains;
 mod cj_evidence;
 mod cold_start;
+mod cursor;
+mod ffi_index;
+mod generated;
+mod impact_report;
 mod source_windows;
 pub(crate) use cold_start::automatic as coordinate_auto_job;
 mod daily;
 mod freshness;
+mod review_evidence;
+mod review_pages;
 pub(crate) mod review_view;
+mod unbound;
 use freshness::ReadMode;
 mod memory;
 #[cfg(test)]
@@ -536,7 +544,8 @@ fn project_recommendation_score(p: &ProjectInfo) -> (i64, Vec<String>) {
     }
 
     if rel == "." {
-        score += 8;
+        // 直接选中的清单项目优先于仅由子目录名推测的主项目。只影响导航排序。
+        score += if p.is_manifest_backed { 32 } else { 8 };
         reasons.push("project lives at the provided root".to_string());
     }
 
@@ -870,7 +879,9 @@ fn build_workspace_auto_entry(root: &str, protected: bool, compact: bool) -> Opt
             ],
             "compactSourceOnlyEntries": compact
         },
-        "supportedProjects": supported_manifest_projects.iter().map(|p| json!({
+        "projectsTruncated":compact && (supported_manifest_projects.len()>8 || unsupported.len()>8),
+        "expandWith":if compact {json!({"compact":false})} else {Value::Null},
+        "supportedProjects": supported_manifest_projects.iter().take(if compact {8}else{usize::MAX}).map(|p| json!({
             "path": p.path,
             "relativePath": p.relative_path,
             "name": p.name,
@@ -878,7 +889,7 @@ fn build_workspace_auto_entry(root: &str, protected: bool, compact: bool) -> Opt
             "manifestFile": p.manifest_file,
             "recommended": true
         })).collect::<Vec<_>>(),
-        "unsupportedModules": unsupported.iter().map(|p| json!({
+        "unsupportedModules": unsupported.iter().take(if compact {8}else{usize::MAX}).map(|p| json!({
             "path": p.path,
             "relativePath": p.relative_path,
             "name": p.name,
@@ -1764,7 +1775,7 @@ const CODELATTICE_CACHE_VERSION: &str = "0.17.0-beta.1";
 // 单独版本化 adapter 语义，避免使其它语言的持久缓存全部失效。
 const OBJC_SEMANTICS_VERSION: u32 = 1;
 // 仓颉 parser 与 Calls/Uses 契约更新：源码未变也不能复用旧图，其他语言不失效。
-const CANGJIE_SEMANTICS_VERSION: u32 = 4;
+const CANGJIE_SEMANTICS_VERSION: u32 = 9;
 
 /// 构建可写入 McpCache 的完整图谱缓存条目。
 ///
@@ -2212,7 +2223,7 @@ fn build_warm_cache_entry_from_result(
 /// analyze JSON 重建 Arc-backed indexes，避免磁盘体积和启动峰值翻倍。
 // v4：旧仓颉图可能已合并条件分支，不能按新身份复用。
 // v7：导入函数改用签名与条件校验，旧图可能缺边或误连。
-const CACHE_SCHEMA_VERSION: u32 = 7;
+const CACHE_SCHEMA_VERSION: u32 = 8;
 
 fn build_scheduler_metadata(
     root: &Path,
@@ -2312,6 +2323,11 @@ const MANIFEST_FILES: &[&str] = &[
     "oh-package.json5",
     "tsconfig.json",
     "package.json",
+    // FFI 与生成代码清单进入缓存身份，任一侧变化触发快照重建。
+    "bindings.json",
+    "codelattice.generated.json",
+    ".codelattice/generated.json",
+    "codelattice.test.json",
 ];
 
 /// Structured stale reason explaining why a cache entry is invalid.
@@ -6095,8 +6111,13 @@ fn handle_symbol_search_with_boundary(
     let validated = validate_root_path(root)?;
     let language = params["language"].as_str().unwrap_or("auto");
     let kind_filter = params["kind"].as_str();
-    let limit = params["limit"].as_u64().unwrap_or(20) as usize;
-    let limit = limit.min(100); // max 100
+    let page = params["page"].as_u64().unwrap_or(0) as usize;
+    let limit = params["pageSize"]
+        .as_u64()
+        .or_else(|| params["limit"].as_u64())
+        .unwrap_or(if params.get("page").is_some() { 5 } else { 20 })
+        .clamp(1, 100) as usize;
+    let offset = page.saturating_mul(limit);
     let compact = params["compact"].as_bool().unwrap_or(false);
     check_language_feature(language)?;
 
@@ -6135,7 +6156,7 @@ fn handle_symbol_search_with_boundary(
         .map(crate::graph_projection::normalize_symbol_kind)
         .filter(|kind| !kind.is_empty());
     let mut matches = Vec::new();
-    for symbol in projected
+    let filtered = projected
         .iter()
         .filter(|symbol| crate::graph_projection::symbol_matches_query(symbol, query))
         .filter(|symbol| {
@@ -6143,8 +6164,9 @@ fn handle_symbol_search_with_boundary(
                 .as_deref()
                 .is_none_or(|wanted| symbol["kind"].as_str() == Some(wanted))
         })
-        .take(limit)
-    {
+        .collect::<Vec<_>>();
+    let total = filtered.len();
+    for symbol in filtered.into_iter().skip(offset).take(limit) {
         let id = symbol["id"].clone();
         if compact {
             let mut compact_obj = json!({
@@ -6186,7 +6208,7 @@ fn handle_symbol_search_with_boundary(
         }
     }
     let query_tokens = tokenize_for_match(query);
-    let suggestions = if matches.is_empty() {
+    let suggestions = if total == 0 {
         fuzzy_symbol_suggestions(&gv, query, kind_filter, limit.min(5), Some(&boundary))
     } else {
         Vec::new()
@@ -6208,7 +6230,7 @@ fn handle_symbol_search_with_boundary(
         .iter()
         .filter(|item| item["visibility"].as_str() == Some("unknown"))
         .count();
-    let truncated_by_limit = !matches.is_empty() && matches.len() >= limit;
+    let truncated_by_limit = offset.saturating_add(matches.len()) < total;
     let analysis_report = result
         .get("analysis")
         .or_else(|| result.get("graph").and_then(|graph| graph.get("analysis")));
@@ -6276,6 +6298,7 @@ fn handle_symbol_search_with_boundary(
             "language": result["language"],
             "query": query,
             "matchCount": matches.len(),
+            "page":page,"pageSize":limit,"total":total,"nextPage":truncated_by_limit.then(||page+1),"truncated":truncated_by_limit,
             "matches": matches,
             "queryTokens": query_tokens,
             "matchReason": match_reason,
@@ -6897,6 +6920,13 @@ fn normalize_node_properties(node: &Value) -> Value {
 /// In-memory graph view built from a single analyze output.
 /// Provides efficient lookup without repeated parsing.
 struct GraphView {
+    unbound: Arc<unbound::Index>,
+    /// 按成员名索引的 unresolvedCalls 位置（excluded/test selection 证据；有界）。
+    call_sites: Arc<call_evidence::CallSiteIndex>,
+    /// 当前快照的 FFI 静态绑定索引（含 stamp 失效校验）。
+    ffi: Arc<ffi_index::Index>,
+    /// 生成代码 manifest/文件头溯源索引。
+    generated: Arc<generated::Index>,
     /// All nodes indexed by id
     nodes_by_id: HashMap<String, Arc<Value>>,
     /// Symbol nodes indexed by lowercase name
@@ -7187,7 +7217,16 @@ impl GraphView {
             }
         }
 
+        let root_string = analyze_result["root"].as_str().unwrap_or("").to_string();
+        let root_path = Path::new(&root_string);
+        let call_sites = Arc::new(call_evidence::CallSiteIndex::build(&nodes_by_id));
+        let ffi = Arc::new(ffi_index::Index::build(root_path, &nodes_by_id));
+        let generated = Arc::new(generated::Index::load(root_path, &nodes_by_id));
         GraphView {
+            unbound: Arc::new(unbound::Index::build(&nodes_by_id, analyze_result)),
+            call_sites,
+            ffi,
+            generated,
             nodes_by_id,
             symbols_by_name,
             outgoing,
@@ -7197,7 +7236,7 @@ impl GraphView {
                 .as_str()
                 .unwrap_or("unknown")
                 .to_string(),
-            root: analyze_result["root"].as_str().unwrap_or("").to_string(),
+            root: root_string,
             doc_scanner: None, // set later via set_doc_scanner
         }
     }
@@ -7212,6 +7251,10 @@ impl GraphView {
             diagnostics: self.diagnostics.clone(),
             language: self.language.clone(),
             root: self.root.clone(),
+            unbound: self.unbound.clone(),
+            call_sites: self.call_sites.clone(),
+            ffi: self.ffi.clone(),
+            generated: self.generated.clone(),
             doc_scanner: self.doc_scanner.clone(),
         }
     }
@@ -7283,6 +7326,10 @@ impl GraphView {
             diagnostics,
             language: self.language.clone(),
             root: self.root.clone(),
+            unbound: self.unbound.clone(),
+            call_sites: self.call_sites.clone(),
+            ffi: self.ffi.clone(),
+            generated: self.generated.clone(),
             doc_scanner: self.doc_scanner.clone(),
         }
     }
@@ -8449,7 +8496,7 @@ fn handle_calls_from(cache: &mut McpCache, params: &Value) -> Result<Value, Valu
             "truncatedByMaxEdges": truncated
         }
     });
-    if language == "cangjie" {
+    if !sources.is_empty() {
         result["callEvidence"] = daily::evidence(&gv, &sources[0], &_result, &cache_meta);
     }
     if compact {
@@ -8570,7 +8617,7 @@ fn handle_calls_to(cache: &mut McpCache, params: &Value) -> Result<Value, Value>
             let src_id = edge["source"].as_str().unwrap_or("");
             let src_node = gv.nodes_by_id.get(src_id);
 
-            let edge_obj = if compact {
+            let mut edge_obj = if compact {
                 json!({
                     "sourceId": src_id,
                     "sourceName": src_node.and_then(|n| n["properties"]["name"].as_str()),
@@ -8608,6 +8655,11 @@ fn handle_calls_to(cache: &mut McpCache, params: &Value) -> Result<Value, Value>
                 eo
             };
 
+            if let Some(site) = src_node.and_then(|n| review_evidence::file_site(n, &edge)) {
+                edge_obj["sourceFile"] = site["file"].clone();
+                edge_obj["sourceLine"] = site["line"].clone();
+                edge_obj["sourceGranularity"] = json!("file");
+            }
             all_edges.push(edge_obj);
 
             if current_depth + 1 < depth && !visited.contains(src_id) {
@@ -8642,7 +8694,7 @@ fn handle_calls_to(cache: &mut McpCache, params: &Value) -> Result<Value, Value>
             "truncatedByMaxEdges": truncated
         }
     });
-    if language == "cangjie" {
+    if !targets.is_empty() {
         result["callEvidence"] = daily::evidence(&gv, &targets[0], &_result, &cache_meta);
     }
     if compact {
@@ -9309,7 +9361,14 @@ fn compute_impact_risk_details(
         }
     }
 
-    let direct = gv.edges_to(target_id, Some("CALLS"));
+    let direct: Vec<&Value> = gv
+        .incoming
+        .get(target_id)
+        .into_iter()
+        .flatten()
+        .filter(|e| e["type"].as_str() == Some("CALLS"))
+        .map(|e| e.as_ref())
+        .collect();
     let caller_edge_count = direct.len() as u64;
     let total_edges_considered: u64 = impacted_edge_types.values().sum();
 
@@ -9336,7 +9395,7 @@ fn compute_impact_risk_details(
     let mut all_confidences: Vec<f64> = Vec::new();
 
     for node_id in impacted_nodes.keys() {
-        for edge in gv.edges_from(node_id, None) {
+        for edge in gv.outgoing.get(node_id).map(Vec::as_slice).unwrap_or(&[]) {
             if !impacted_nodes.contains_key(edge["target"].as_str().unwrap_or("")) {
                 continue;
             }
@@ -9354,7 +9413,7 @@ fn compute_impact_risk_details(
                 all_confidences.push(conf);
             }
         }
-        for edge in gv.edges_to(node_id, None) {
+        for edge in gv.incoming.get(node_id).map(Vec::as_slice).unwrap_or(&[]) {
             if !impacted_nodes.contains_key(edge["source"].as_str().unwrap_or("")) {
                 continue;
             }
@@ -9444,10 +9503,19 @@ fn compute_impact_risk_details(
     // 只沿目标入边找直接调用者，不能把有入边的被调方算成调用者。
     let top_callers: Vec<_> = direct
         .iter()
-        .filter_map(|edge| gv.nodes_by_id.get(edge["source"].as_str()?))
+        .filter_map(|edge| {
+            gv.nodes_by_id
+                .get(edge["source"].as_str()?)
+                .map(|n| (n, edge))
+        })
         .take(5)
-        .map(|n| {
+        .map(|(n, edge)| {
             let mut card = symbol_candidate_card(n);
+            if let Some(site) = review_evidence::file_site(n, edge) {
+                card.as_object_mut()
+                    .unwrap()
+                    .extend(site.as_object().unwrap().clone());
+            }
             card["callerCount"] = json!(gv
                 .edges_to(n["id"].as_str().unwrap_or(""), Some("CALLS"))
                 .len());
@@ -9457,8 +9525,12 @@ fn compute_impact_risk_details(
 
     // Top callees (outgoing CALLS from target)
     let top_callees: Vec<Value> = gv
-        .edges_from(target_id, Some("CALLS"))
+        .outgoing
+        .get(target_id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
         .iter()
+        .filter(|e| e["type"].as_str() == Some("CALLS"))
         .take(5)
         .filter_map(|e| {
             let tgt = e["target"].as_str().unwrap_or("");
@@ -9495,7 +9567,7 @@ fn compute_impact_risk_details(
     // Low-confidence edges
     let mut low_conf_edges: Vec<Value> = Vec::new();
     for node_id in impacted_nodes.keys() {
-        for edge in gv.edges_from(node_id, None) {
+        for edge in gv.outgoing.get(node_id).map(Vec::as_slice).unwrap_or(&[]) {
             let tgt = edge["target"].as_str().unwrap_or("");
             if !impacted_nodes.contains_key(tgt) {
                 continue;
@@ -9670,10 +9742,26 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
     let target = &target_owned;
     let target_id = target["id"].as_str().unwrap_or("");
     let target_file = node_source_path(target);
+    if let Some(cursor_error) =
+        call_evidence::verify_tests_cursors(&gv, &raw, &cache_meta, params, target_id)
+    {
+        return Err(cursor_error);
+    }
 
     // Traverse graph in requested direction(s)
     let mut impacted_nodes: HashMap<String, Value> = HashMap::new();
     let mut impacted_edge_types: HashMap<String, u64> = HashMap::new();
+    let traversal_limit = std::env::var("CODELATTICE_GRAPH_MAX_VISITED")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(2000);
+    let queue_limit = std::env::var("CODELATTICE_GRAPH_MAX_QUEUE")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(1000);
+    let mut traversal_truncated = false;
 
     // Add the target itself
     impacted_nodes.insert(target_id.to_string(), target.clone());
@@ -9684,12 +9772,16 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
         let mut visited = std::collections::HashSet::new();
         visited.insert(target_id.to_string());
         while let Some((nid, d)) = queue.pop() {
-            if d >= depth {
+            if d >= depth || visited.len() >= traversal_limit || queue.len() > queue_limit {
+                if d < depth && (visited.len() >= traversal_limit || queue.len() > queue_limit) {
+                    traversal_truncated = true;
+                }
                 continue;
             }
-            for edge in gv.edges_from(&nid, None) {
+            for edge in gv.outgoing.get(&nid).map(Vec::as_slice).unwrap_or(&[]) {
                 if impacted_nodes.len() + impacted_edge_types.values().sum::<u64>() as usize > limit
                 {
+                    traversal_truncated = true;
                     break;
                 }
                 let tgt = edge["target"].as_str().unwrap_or("");
@@ -9713,12 +9805,16 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
         let mut visited = std::collections::HashSet::new();
         visited.insert(target_id.to_string());
         while let Some((nid, d)) = queue.pop() {
-            if d >= depth {
+            if d >= depth || visited.len() >= traversal_limit || queue.len() > queue_limit {
+                if d < depth && (visited.len() >= traversal_limit || queue.len() > queue_limit) {
+                    traversal_truncated = true;
+                }
                 continue;
             }
-            for edge in gv.edges_to(&nid, None) {
+            for edge in gv.incoming.get(&nid).map(Vec::as_slice).unwrap_or(&[]) {
                 if impacted_nodes.len() + impacted_edge_types.values().sum::<u64>() as usize > limit
                 {
+                    traversal_truncated = true;
                     break;
                 }
                 let src = edge["source"].as_str().unwrap_or("");
@@ -9777,7 +9873,14 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
     let mut delta_fan_out: u64 = 0;
     let mut delta_evidence: Vec<Value> = Vec::new();
 
-    for edge in gv.edges_to(target_id, Some("CALLS")) {
+    for edge in gv
+        .incoming
+        .get(target_id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|e| e["type"].as_str() == Some("CALLS"))
+    {
         let props = &edge["properties"];
         let ev_source = props["evidenceSource"]
             .as_str()
@@ -9804,7 +9907,14 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
         }
     }
 
-    for edge in gv.edges_from(target_id, Some("CALLS")) {
+    for edge in gv
+        .outgoing
+        .get(target_id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|e| e["type"].as_str() == Some("CALLS"))
+    {
         let props = &edge["properties"];
         let ev_source = props["evidenceSource"]
             .as_str()
@@ -9864,21 +9974,48 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
         )
     };
 
-    let evidence = daily::evidence(&gv, target, &raw, &cache_meta);
-    if language == "cangjie"
-        && (matches!(evidence["status"].as_str(), Some("unresolved" | "unknown"))
-            || !target["properties"]["condition"].is_null()
-            || target["properties"]["possibleCallerIds"].is_array())
-    {
-        risk_reasons
-            .push("Incomplete binding or conditional target; verify source and platform.".into());
-        if final_risk != "HIGH" {
+    // impact 热路径只做一次统一证据分析；legacy 字段随后由 decorate_evidence 补全。
+    let mut full_evidence = call_evidence::impact_evidence(
+        &gv,
+        target,
+        &raw,
+        &cache_meta,
+        params,
+        impact_report::change_from_params(params),
+    );
+    if full_evidence["uncertain"] == true {
+        risk_reasons.retain(|r| !r.starts_with("Small blast radius"));
+        risk_reasons.push("Coverage, binding or platform not confirmed; verify source.".into());
+        // 已见增量调用即需要复核，不因基线不完整丢失这条正面信号。
+        if final_risk == "LOW" && delta_fan_in > 0 {
+            final_risk = "MEDIUM".into();
+            risk_reasons
+                .push("Fresh incoming delta edge on partial baseline; review the caller.".into());
+        } else if final_risk == "LOW"
+            || (final_risk == "MEDIUM"
+                && full_evidence["incomingEdges"] == 0
+                && full_evidence["analysisComplete"] == true
+                && (full_evidence["conditional"] == true
+                    || full_evidence["outgoingUnresolved"].as_u64().unwrap_or(0) > 0))
+        {
             final_risk = "UNKNOWN".into();
         }
         final_confidence = json!({"level":"unknown","reason":"incomplete static evidence"});
     }
+    if traversal_truncated {
+        risk_reasons.retain(|r| !r.starts_with("Small blast radius"));
+        risk_reasons.push(
+            "Graph traversal hit configured visited/queue/limit budget; impactedNodes are partial."
+                .into(),
+        );
+        if final_risk == "LOW" {
+            final_risk = "UNKNOWN".into();
+        }
+        final_confidence =
+            json!({"level":"unknown","reason":"graph traversal truncated by budget"});
+    }
     // Legacy reasons (kept for backward compat)
-    let reasons = risk_reasons.clone();
+    let mut reasons = risk_reasons.clone();
 
     let node_kind_map: serde_json::Map<String, Value> = nodes_by_kind
         .into_iter()
@@ -9986,6 +10123,50 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
         (vec![], vec![])
     };
 
+    if traversal_truncated {
+        if let Some(gaps) = full_evidence["gaps"].as_array_mut() {
+            gaps.push(json!({
+                "kind": "traversalTruncated",
+                "reason": "impact graph traversal hit configured visited/queue/limit budget",
+                "blocking": true,
+            }));
+        }
+        full_evidence["truncated"] = json!(true);
+        // 与 impact_evidence 内相同的最终门禁推导；不要在追加 gap 后手写状态。
+        call_evidence::finalize_gate(&mut full_evidence);
+    }
+    full_evidence["traversalTruncated"] = json!(traversal_truncated);
+    daily::decorate_evidence(&gv, target, &raw, &cache_meta, &mut full_evidence);
+    // 目标在当前请求平台不适用时，清空 legacy possibleCallerIds，避免展示其他平台调用方。
+    if full_evidence["targetNotApplicableOnPlatform"] == true {
+        full_evidence["possibleCallerIds"] = json!([]);
+    }
+    if final_risk == "LOW" && full_evidence["reviewRequired"] == true {
+        final_risk = "UNKNOWN".into();
+        risk_reasons.push(
+            "Unresolved coverage/binding/platform/FFI/generated gaps prevent unconditional LOW."
+                .into(),
+        );
+        reasons = risk_reasons.clone();
+        final_confidence =
+            json!({"level":"unknown","reason":"unresolved coverage/binding/platform gaps"});
+    }
+    full_evidence["risk"] = json!(final_risk);
+    let evidence_schema = call_evidence::SCHEMA_VERSION;
+    let confirmed_caller_count = full_evidence["confirmedCallerCount"].clone();
+    let pending_caller_site_count = full_evidence["pendingCallerSiteCount"].clone();
+    let unattributed_site_count = full_evidence["unattributedSiteCount"].clone();
+    let excluded_site_count = full_evidence["excludedSiteCount"].clone();
+    let coverage_status = full_evidence["coverageStatus"].clone();
+    let review_required = full_evidence["reviewRequired"].clone();
+    let decision_status = full_evidence["decisionStatus"].clone();
+    let impact_report_value = impact_report::render(&full_evidence, params);
+    let call_evidence_output = if compact {
+        call_evidence::compact_evidence(&full_evidence)
+    } else {
+        full_evidence.clone()
+    };
+
     Ok(merge_cache_and_result(
         &json!({
             "symbol": symbol,
@@ -10008,7 +10189,18 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
             "relatedDocs": related_docs,
             "docsLikelyNeedUpdate": docs_likely_need_update,
             "target":symbol_candidate_card(target),
-            "callEvidence":evidence,
+            "callEvidence":call_evidence_output,
+            "impactReport": impact_report_value,
+            "evidenceSchemaVersion": evidence_schema,
+            "fanInBasis": "confirmed_edges_only",
+            "confirmedCallerCount": confirmed_caller_count,
+            "pendingCallerSiteCount": pending_caller_site_count,
+            "unattributedSiteCount": unattributed_site_count,
+            "excludedSiteCount": excluded_site_count,
+            "coverageStatus": coverage_status,
+            "reviewRequired": review_required,
+            "decisionStatus": decision_status,
+            "traversalTruncated": traversal_truncated,
             "fanIn":gv.edges_to(target_id,Some("CALLS")).len(),
             "fanOut":gv.edges_from(target_id,Some("CALLS")).len(),
             "freshness": cache_meta.get("freshness").cloned().unwrap_or(json!("unknown")),
@@ -10610,6 +10802,16 @@ struct DiffHunk {
     old_count: u64,
     new_start: u64,
     new_count: u64,
+    /// hunk 内变更行（'+'/'-'，去掉行首标记），有界保存用于 change 分类。
+    changed_lines: Vec<char_and_line::ChangedLine>,
+}
+
+mod char_and_line {
+    #[derive(Debug, Clone)]
+    pub(super) struct ChangedLine {
+        pub marker: char,
+        pub text: String,
+    }
 }
 
 /// A file-level change from git diff.
@@ -10624,10 +10826,12 @@ struct FileChange {
 fn parse_git_diff(diff_output: &str) -> Vec<FileChange> {
     let mut changes: Vec<FileChange> = Vec::new();
     let mut current_file: Option<FileChange> = None;
+    let mut in_hunk = false;
 
     for line in diff_output.lines() {
         // New file diff header: diff --git a/... b/...
         if line.starts_with("diff --git ") {
+            in_hunk = false;
             if let Some(prev) = current_file.take() {
                 changes.push(prev);
             }
@@ -10670,6 +10874,7 @@ fn parse_git_diff(diff_output: &str) -> Vec<FileChange> {
 
         // Parse hunk header: @@ -old_start[,old_count] +new_start[,new_count] @@
         if let Some(rest) = line.strip_prefix("@@") {
+            in_hunk = false;
             // Find the closing @@
             if let Some(end_idx) = rest.find("@@") {
                 let hunk_spec = &rest[..end_idx].trim();
@@ -10687,7 +10892,23 @@ fn parse_git_diff(diff_output: &str) -> Vec<FileChange> {
                             old_count,
                             new_start,
                             new_count,
+                            changed_lines: Vec::new(),
                         });
+                        in_hunk = true;
+                    }
+                }
+            }
+            continue;
+        }
+        if in_hunk {
+            if let Some(marker @ ('+' | '-')) = line.chars().next() {
+                if let Some(ref mut fc) = current_file {
+                    if let Some(hunk) = fc.hunks.last_mut() {
+                        if hunk.changed_lines.len() < 200 {
+                            let text: String = line[1..].chars().take(400).collect();
+                            hunk.changed_lines
+                                .push(char_and_line::ChangedLine { marker, text });
+                        }
                     }
                 }
             }
@@ -10708,6 +10929,204 @@ fn parse_hunk_range(spec: &str) -> (u64, u64) {
     } else {
         let start: u64 = spec.parse().unwrap_or(1);
         (start, 1)
+    }
+}
+
+fn change_priority(kind: &str) -> u8 {
+    match kind {
+        "delete" => 6,
+        "abi" => 5,
+        "condition" => 4,
+        "visibility" => 3,
+        "signature" => 2,
+        "body" => 1,
+        _ => 0,
+    }
+}
+
+fn inline_decl_head(line: &str) -> &str {
+    match line.find('{') {
+        Some(idx) => line[..idx].trim(),
+        None => line.trim(),
+    }
+}
+
+fn visibility_word(line: &str) -> Option<&'static str> {
+    let lower = line.to_ascii_lowercase();
+    let trimmed = lower.trim_start();
+    for word in ["public", "private", "protected", "internal"] {
+        if trimmed == word || trimmed.starts_with(&format!("{word} ")) {
+            return Some(word);
+        }
+    }
+    None
+}
+
+fn classify_changed_line(trimmed: &str) -> Vec<&'static str> {
+    let lower = trimmed.to_ascii_lowercase();
+    let mut parts: Vec<&'static str> = Vec::new();
+    if trimmed.starts_with("@When") || lower.contains("@when") {
+        parts.push("condition");
+    }
+    if trimmed.starts_with("@C")
+        || lower.starts_with("foreign")
+        || lower.starts_with("extern ")
+        || lower.starts_with("unsafe foreign")
+    {
+        parts.push("abi");
+    }
+    let decl_like = lower.contains("func ")
+        || lower.starts_with("func ")
+        || lower.contains("class ")
+        || lower.contains("struct ")
+        || lower.contains("interface ")
+        || lower.contains("enum ")
+        || lower.contains("init(")
+        || lower.starts_with("operator ");
+    if decl_like && !(trimmed.contains('{') && trimmed.contains('}')) {
+        if visibility_word(trimmed).is_some() {
+            parts.push("visibility");
+        }
+        parts.push("signature");
+    }
+    if parts.is_empty() {
+        parts.push("body");
+    }
+    parts
+}
+
+fn classify_hunk_change(hunk: &DiffHunk, change_kind: &str, symbol_name: &str) -> Value {
+    if change_kind == "deleted" {
+        return json!({
+            "kind": "delete",
+            "basis": "git_file_deleted",
+            "parts": ["delete"],
+        });
+    }
+    let removed: Vec<&str> = hunk
+        .changed_lines
+        .iter()
+        .filter(|l| l.marker == '-')
+        .map(|l| l.text.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let added: Vec<&str> = hunk
+        .changed_lines
+        .iter()
+        .filter(|l| l.marker == '+')
+        .map(|l| l.text.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut parts: Vec<&'static str> = Vec::new();
+    let mut paired = false;
+    if !removed.is_empty() && removed.len() == added.len() {
+        paired = true;
+        for (old, new) in removed.iter().zip(added.iter()) {
+            let old_head = inline_decl_head(old);
+            let new_head = inline_decl_head(new);
+            if old_head == new_head {
+                // 同一行仅函数体/语句变化；一行声明内联体改动按 body 处理。
+                parts.push("body");
+                continue;
+            }
+            let old_vis = visibility_word(old_head);
+            let new_vis = visibility_word(new_head);
+            if old_vis != new_vis {
+                parts.push("visibility");
+            }
+            let old_lower = old_head.to_ascii_lowercase();
+            let new_lower = new_head.to_ascii_lowercase();
+            if old_lower.contains("@when") || new_lower.contains("@when") {
+                parts.push("condition");
+            }
+            if old_lower.contains("foreign")
+                || new_lower.contains("foreign")
+                || old_lower.starts_with("@c")
+                || new_lower.starts_with("@c")
+                || old_lower.starts_with("extern ")
+                || new_lower.starts_with("extern ")
+            {
+                parts.push("abi");
+            }
+            let decl_like = [
+                "func ",
+                "class ",
+                "struct ",
+                "interface ",
+                "enum ",
+                "init(",
+                "operator ",
+            ]
+            .iter()
+            .any(|kw| new_lower.contains(kw) || new_lower.starts_with(kw));
+            if decl_like || old_lower != new_lower {
+                if decl_like {
+                    parts.push("signature");
+                } else {
+                    parts.push("body");
+                }
+            }
+        }
+    }
+    if !paired {
+        for line in &hunk.changed_lines {
+            let trimmed = line.text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            parts.extend(classify_changed_line(trimmed));
+        }
+    }
+    let _ = symbol_name;
+    if parts.is_empty() {
+        return json!({
+            "kind": "unknown",
+            "basis": if change_kind == "added" {
+                "file_added_without_line_level_diff"
+            } else {
+                "diff_hunk_without_changed_lines"
+            },
+            "parts": [],
+        });
+    }
+    let primary = parts
+        .iter()
+        .copied()
+        .max_by_key(|k| change_priority(k))
+        .unwrap_or("unknown");
+    let mut dedup = BTreeSet::new();
+    let parts: Vec<&'static str> = parts.into_iter().filter(|p| dedup.insert(*p)).collect();
+    json!({
+        "kind": primary,
+        "basis": "diff_hunk_lines",
+        "parts": parts,
+    })
+}
+
+fn merge_change(existing: &mut Value, incoming: &Value) {
+    let mut parts: Vec<String> = existing["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(incoming["parts"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    if parts.is_empty() {
+        let kind = incoming["kind"].as_str().unwrap_or("unknown");
+        parts.push(kind.to_string());
+    }
+    parts.sort();
+    parts.dedup();
+    let primary = parts
+        .iter()
+        .map(|p| p.as_str())
+        .max_by_key(|k| change_priority(k))
+        .unwrap_or("unknown");
+    existing["kind"] = json!(primary);
+    existing["parts"] = json!(parts);
+    if existing["basis"].is_null() || existing["basis"] == "diff_hunk_lines" {
+        existing["basis"] = json!(incoming["basis"]);
     }
 }
 
@@ -10767,6 +11186,10 @@ fn map_hunks_to_symbols(
         }
     }
 
+    // HashMap 遍历顺序不能决定跨进程页边界。
+    for group in symbols_by_file.values_mut() {
+        group.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    }
     let mut symbol_count = 0;
     for fc in changes {
         // Find symbols in this file
@@ -10805,6 +11228,10 @@ fn map_hunks_to_symbols(
                         let sym_id = sym["id"].as_str().unwrap_or("").to_string();
                         if seen_symbol_ids.contains(&sym_id) {
                             // Already matched — increment hunk count
+                            let sym_name = sym["properties"]["name"]
+                                .as_str()
+                                .or_else(|| sym["label"].as_str())
+                                .unwrap_or("");
                             if let Some(existing) = matched_symbols
                                 .iter_mut()
                                 .find(|s| s["id"].as_str() == Some(&sym_id))
@@ -10817,6 +11244,11 @@ fn map_hunks_to_symbols(
                                     if !kinds.iter().any(|k| k.as_str() == Some(&fc.change_kind)) {
                                         kinds.push(json!(fc.change_kind));
                                     }
+                                }
+                                if existing["change"].is_object() {
+                                    let incoming =
+                                        classify_hunk_change(hunk, &fc.change_kind, sym_name);
+                                    merge_change(&mut existing["change"], &incoming);
                                 }
                             }
                             hunk_matched = true;
@@ -10836,6 +11268,7 @@ fn map_hunks_to_symbols(
 
                         let callers = gv.edges_to(&sym_id, Some("CALLS")).len();
 
+                        let hunk_change = classify_hunk_change(hunk, &fc.change_kind, name);
                         let mut entry = json!({
                             "id": sym_id,
                             "name": name,
@@ -10844,6 +11277,7 @@ fn map_hunks_to_symbols(
                             "line": sym_start,
                             "lineEnd": sym_end,
                             "changeKinds": [fc.change_kind],
+                            "change": hunk_change,
                             "hunkCount": 1,
                             "callerCount": callers,
                         });
@@ -11041,6 +11475,9 @@ fn handle_changed_symbols(cache: &mut McpCache, params: &Value) -> Result<Value,
     if review_view::staged(params) && cache.index_diff.is_none() {
         return review_view::tool(cache, params, handle_changed_symbols);
     }
+    changed_review_result(cache, params, false)
+}
+fn changed_review_result(cache: &mut McpCache, params: &Value, all: bool) -> Result<Value, Value> {
     let root = params["root"]
         .as_str()
         .ok_or_else(|| mcp_error("missing_parameter", "Missing required parameter: root"))?;
@@ -11068,8 +11505,9 @@ fn handle_changed_symbols(cache: &mut McpCache, params: &Value) -> Result<Value,
 
     let (gv, _result, cache_meta) =
         cache.lookup_analysis(&validated, language, false, ReadMode::Review)?;
+    cursor::verify(params, "changed_symbols", &gv, &_result, &cache_meta)?;
 
-    let diff_result = detect_changed_symbols(
+    let mut diff_result = detect_changed_symbols(
         cache.index_diff.as_ref().map(|i| i.diff.as_str()),
         &git_root,
         &validated,
@@ -11079,9 +11517,25 @@ fn handle_changed_symbols(cache: &mut McpCache, params: &Value) -> Result<Value,
         compact,
         include_snippet,
         snippet_ctx,
-        limit,
+        if all { usize::MAX } else { limit },
     )?;
 
+    review_evidence::changed(&mut diff_result, &gv, &_result, &cache_meta, compact);
+    diff_result["impactReport"] =
+        impact_report::render_changed_one_page(&gv, &_result, &cache_meta, &diff_result, params);
+    diff_result["cursor"] = json!(cursor::mint(
+        "changed_symbols",
+        params,
+        &gv,
+        &_result,
+        &cache_meta
+    ));
+    if all {
+        // 分页前不把完整符号和未映射块序列化成工具文本再解析。
+        diff_result["freshness"] = cache_meta["freshness"].clone();
+        diff_result["cacheLayer"] = cache_meta["cacheLayer"].clone();
+        return Ok(diff_result);
+    }
     Ok(merge_cache_and_result(&diff_result, &cache_meta))
 }
 
@@ -11184,7 +11638,7 @@ fn handle_production_assist(cache: &mut McpCache, params: &Value) -> Result<Valu
                         let id = sym["id"].as_str().unwrap_or("");
                         let callers = gv.edges_to(id, Some("CALLS")).len();
                         Some(json!({
-                            "name": name,
+                            "id":id,"name": name,
                             "kind": sym["properties"]["symbolKind"],
                             "file": file,
                             "line": start,
@@ -11275,14 +11729,12 @@ fn handle_production_assist(cache: &mut McpCache, params: &Value) -> Result<Valu
             max_caller_count = callers;
         }
 
-        let sym_risk = if callers > 10 {
-            "HIGH"
-        } else if callers > 3 {
-            "MEDIUM"
-        } else {
-            "LOW"
-        };
-
+        let coverage = gv
+            .nodes_by_id
+            .get(sym_id)
+            .map(|n| review_evidence::counts(&gv, n, &_result, &cache_meta, !compact))
+            .unwrap_or(json!({"uncertain":true}));
+        let sym_risk = review_evidence::risk(callers, &coverage);
         // Count low-confidence edges for this symbol
         let low_conf = if !sym_id.is_empty() {
             let lc_out = gv
@@ -11322,7 +11774,7 @@ fn handle_production_assist(cache: &mut McpCache, params: &Value) -> Result<Valu
         changed_symbol_impacts.push(json!({
             "name": sym_name,
             "id": sym_id,
-            "risk": sym_risk,
+            "risk": sym_risk,"callCoverage":coverage,
             "callerCount": callers,
             "lowConfidenceEdges": low_conf,
             "reasons": impact_reasons,
@@ -11342,6 +11794,18 @@ fn handle_production_assist(cache: &mut McpCache, params: &Value) -> Result<Valu
         &risk
     };
 
+    let overall_risk = if overall_risk == "LOW"
+        && (changed_symbol_impacts
+            .iter()
+            .any(|s| s["risk"] == "UNKNOWN")
+            || !unknown_hunks.is_empty()
+            || review_evidence::report(&_result)["complete"] == false)
+    {
+        overall_risk_reasons.push("Incomplete call coverage or unmapped edits".into());
+        "UNKNOWN"
+    } else {
+        overall_risk
+    };
     if !changed_symbols_info.is_empty() {
         overall_risk_reasons.push(format!(
             "{} changed symbol(s) detected",
@@ -14880,6 +15344,8 @@ fn tools_list() -> Value {
                         "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": false },
                         "jobId": { "type": "string", "description": "Required for job_status and job_detail; root is not required for these modes" },
+                        "unboundOnly":{"type":"boolean","description":"Page unassigned syntax sites, not callers"},
+                        "pendingOnly":{"type":"boolean","description":"Page pending caller sites for exact ID"},
                         "page": { "type": "integer", "default": 0, "minimum": 0, "description": "job_detail page index" },
                         "pageSize": { "type": "integer", "default": 50, "minimum": 1, "maximum": 200, "description": "job_detail page size" },
                         "file":{"type":"string","description":"Relative filter for source"},
@@ -14910,6 +15376,7 @@ fn tools_list() -> Value {
                         "diffMode":{"type":"string","enum":["working-tree","staged","unstaged","head"],"description":"staged reads index blobs; unstaged compares index to worktree"},
                         "compact": { "type": "boolean", "default": false },
                         "jobId": { "type": "string", "description": "Required for job_status and job_detail; root is not required for these modes" },
+                        "section":{"type":"string","enum":["changedSymbols","changedFiles","fileOwners","unknownHunks"]},"limit":{"type":"integer"},
                         "page": { "type": "integer", "default": 0, "minimum": 0, "description": "job_detail page index" },
                         "pageSize": { "type": "integer", "default": 50, "minimum": 1, "maximum": 200, "description": "job_detail page size" },
                         "symbol": { "type": "string", "description": "Target symbol (for impact mode)" },
@@ -21820,6 +22287,27 @@ fn resolve_changed_symbol_query(gv: &GraphView, raw: &str) -> Vec<Value> {
     }
 
     let mut matches = gv.find_symbols(raw, None, 20);
+    // changedSymbols 的裸符号名必须是精确名称匹配；避免 OldClient 误命中 testOldClient
+    // 之类的子串候选而漏报 unknown/stale 测试。保留显式 ID 与文件路径回退。
+    let exact: Vec<Value> = matches
+        .iter()
+        .filter(|node| {
+            let name = node_display_name(node);
+            let props_name = node["properties"]["name"].as_str().unwrap_or("");
+            let label = node["label"].as_str().unwrap_or("");
+            let normalized = raw.replace("::", ".");
+            name.eq_ignore_ascii_case(raw)
+                || name.eq_ignore_ascii_case(&normalized)
+                || props_name.eq_ignore_ascii_case(raw)
+                || label.eq_ignore_ascii_case(raw)
+        })
+        .cloned()
+        .collect();
+    if !exact.is_empty() {
+        matches = exact;
+    } else if matches.len() == 1 {
+        matches.clear();
+    }
     if matches.len() > 1 {
         if let Some(selected) = select_unique_non_test_candidate(&matches) {
             return vec![selected.clone()];
@@ -25560,6 +26048,23 @@ fn wrap_facade_output(
     compact: bool,
     minimal: bool,
 ) -> Value {
+    let mut inner = inner;
+    if compact
+        && matches!(
+            mode,
+            "search"
+                | "impact"
+                | "callers"
+                | "callees"
+                | "quick"
+                | "changed_symbols"
+                | "native_review"
+                | "full_review"
+                | "production_assist"
+        )
+    {
+        review_evidence::bound(&mut inner);
+    }
     // minimal profile：只保留 result + 必要路由字段，砍掉所有脚手架。
     // 用于 AI 高频查询降低上下文消耗。与 compact 正交。
     if minimal {
@@ -27613,7 +28118,7 @@ fn handle_project(cache: &mut McpCache, params: &Value) -> Result<Value, Value> 
                 .or_else(|| inner.get("freshness").and_then(|v| v.as_str()))
                 .or_else(|| project_summary.get("freshness").and_then(|v| v.as_str()))
                 .unwrap_or("fresh_snapshot");
-            let evidence: Vec<Value> = ai_digest
+            let mut evidence: Vec<Value> = ai_digest
                 .get("topRisks")
                 .and_then(|v| v.as_array())
                 .map(|arr| {
@@ -27629,6 +28134,8 @@ fn handle_project(cache: &mut McpCache, params: &Value) -> Result<Value, Value> 
                     .collect()
                 })
                 .unwrap_or_default();
+            let mut unique = std::collections::HashSet::new();
+            evidence.retain(|v| unique.insert(v.to_string()));
             let symbol_count = project_summary
                 .get("symbolCount")
                 .and_then(|v| v.as_u64())
@@ -27698,6 +28205,10 @@ fn handle_project(cache: &mut McpCache, params: &Value) -> Result<Value, Value> 
                 },
                 "symbolCount": symbol_count,
             });
+            if diag_kind == "workspace" {
+                decision_card["recommendedProjectRoots"] =
+                    json!(take_json_items(&diag["recommendedProjectRoots"], 5));
+            }
             if mode == "standard" {
                 if let Some(obj) = decision_card.as_object_mut() {
                     obj.insert(
@@ -28894,6 +29405,9 @@ fn handle_symbol_with_routing(
         }
     }
 
+    if mode == "callers" && (params["pendingOnly"] == true || params["unboundOnly"] == true) {
+        return review_evidence::pending(cache, &validated_root, language, analysis_params);
+    }
     if ai_query::brief(params) {
         return ai_query::lookup(cache, &validated_root, language, analysis_params);
     }
@@ -28916,8 +29430,19 @@ fn handle_symbol_with_routing(
     let (inner, underlying): (Value, Vec<&str>) = match mode {
         "search" => {
             let boundary = ProjectSourceBoundary::from_params(analysis_params);
-            let r = handle_symbol_search_with_boundary(cache, analysis_params, &boundary)?;
-            let result = unwrap_tool_result(&r);
+            let mut args = analysis_params.clone();
+            if daily::brief(params) && args.get("pageSize").is_none() {
+                args["pageSize"] = json!(args["limit"].as_u64().unwrap_or(5).min(5));
+            }
+            let r = handle_symbol_search_with_boundary(cache, &args, &boundary)?;
+            let mut result = unwrap_tool_result(&r);
+            ai_query::next_page(&args, &mut result);
+            if compact
+                && (params.get("page").is_some() || params.get("pageSize").is_some())
+                && params.get("responseProfile").is_none()
+            {
+                return Ok(ai_query::compact_page(root, language, result));
+            }
             if daily::brief(params) && result["matches"].is_array() {
                 return Ok(daily::search(&result));
             }
@@ -29198,7 +29723,7 @@ fn handle_symbol_with_routing(
     }
 
     let mut summary =
-        json!({"riskLevel":if language=="cangjie" {"unknown"} else {"low"},"mode":mode});
+        json!({"riskLevel":inner["risk"].as_str().unwrap_or("unknown").to_lowercase(),"mode":mode});
     if compact && mode == "search" {
         if let Some(obj) = summary.as_object_mut() {
             if let Some(count) = inner.get("matchCount") {
@@ -29353,11 +29878,21 @@ fn handle_change_review(cache: &mut McpCache, params: &Value) -> Result<Value, V
 
     let (mut inner, underlying): (Value, Vec<&str>) = match mode {
         "changed_symbols" => {
-            let r = handle_changed_symbols(cache, analysis_params)?;
-            let mut data = unwrap_tool_result(&r);
+            let paged = review_pages::requested(params);
+            // 默认预览也必须先汇总尾部风险，不能让旧的 100 个符号上限吞掉高风险声明。
+            let complete = paged || daily::brief(params);
+            let r = changed_review_result(cache, analysis_params, complete)?;
+            let mut data = if complete { r } else { unwrap_tool_result(&r) };
             review_view::attach_owners(&mut data, &validated_root);
+            if paged {
+                return review_pages::page(data, analysis_params);
+            }
             if daily::brief(params) {
-                return Ok(tool_result(&review_view::brief(data)));
+                return Ok(review_pages::preview(data, analysis_params));
+            }
+            if compact && ai_query::enabled() && review_view::large_preview(&data) {
+                // 显式 limit 等参数保留原 result 包装；明细仍以相同范围展开。
+                data = review_view::brief(data);
             }
             (data, vec!["codelattice_changed_symbols"])
         }
@@ -29660,7 +30195,19 @@ fn handle_change_review(cache: &mut McpCache, params: &Value) -> Result<Value, V
         if daily::brief(params) {
             return Ok(daily::answer(&inner));
         }
+        if compact
+            && ai_query::enabled()
+            && params.get("responseProfile").is_none()
+            && inner["callEvidence"]["failedFileCount"]
+                .as_u64()
+                .unwrap_or_default()
+                > 0
+        {
+            return Ok(review_evidence::compact_impact(root, language, inner));
+        }
         json!({"mode":mode,"riskLevel":inner["risk"].as_str().unwrap_or("UNKNOWN").to_lowercase()})
+    } else if mode == "changed_symbols" || mode == "production_assist" {
+        json!({"riskLevel":inner.get("overallRisk").or_else(||inner["summary"].get("riskLevel")).and_then(Value::as_str).unwrap_or("unknown").to_lowercase(),"mode":mode})
     } else if mode == "dead_code" {
         json!({
             "riskLevel": "medium",
@@ -31963,6 +32510,9 @@ fn handle_workflow(cache: &mut McpCache, params: &Value) -> Result<Value, Value>
                 );
             }
         }
+        if ask_compact && intent == "callers" {
+            return Ok(review_pages::ask(ask_result));
+        }
         let ask_text =
             serde_json::to_string_pretty(&ask_result).unwrap_or_else(|_| ask_result.to_string());
         return Ok(json!({
@@ -32335,7 +32885,7 @@ fn handle_workflow(cache: &mut McpCache, params: &Value) -> Result<Value, Value>
             ));
         }
         "explain_symbol" => {
-            risk_level = "low";
+            risk_level = "unknown";
             situation = if symbol.is_empty() {
                 "Symbol explanation needs a symbol name. I will route you to symbol search first."
             } else {
@@ -32363,6 +32913,10 @@ fn handle_workflow(cache: &mut McpCache, params: &Value) -> Result<Value, Value>
                 ] {
                     let mut args = workflow_base_args(root, language, mode_name);
                     args["name"] = json!(symbol);
+                    if mode_name == "context" {
+                        args["includeSnippet"] = json!(true);
+                        args.as_object_mut().unwrap().remove("compact");
+                    }
                     next_actions.push(workflow_action("codelattice_symbol", args, why, true));
                 }
             }
@@ -34320,7 +34874,27 @@ fn route_ask_intent(
     // so "审批流程" / "approval flow" routes as a business query, not a call-chain request
     let approval_flow_overlap = approval_keywords.iter().any(|k| q.contains(k))
         && (q.contains("流程") || q.contains("flow") || q.contains("process"));
-    if approval_flow_overlap {
+    if let Some(name) = ai_query::caller_target(question) {
+        intent = "callers".into();
+        target_query = Some(name.to_string());
+        let args = json!({"mode":"callers","name":name,"root":root,"language":language});
+        next_actions.push(json!({"tool":"codelattice_symbol","mode":"callers","arguments":args,"why":"Inspect incoming static references, candidates and gaps"}));
+        answer_summary =
+            format!("Check direct callers of {name}. Candidate sites require verification.");
+        ai_guidance =
+            "Use the exact declaration ID when ambiguous. Zero edges does not establish absence."
+                .into();
+        if execute && !root.is_empty() {
+            ai_query::execute_callers(
+                cache,
+                &args,
+                &mut auto_job,
+                &mut missing_evidence,
+                &mut evidence,
+            );
+        }
+        orchestration["stepsAttempted"] = json!(["intent-classification:callers"]);
+    } else if approval_flow_overlap {
         intent = "general".to_string();
         let extracted = extract_symbol_from_question(question);
         target_query = if extracted.is_empty() {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::extractors::platform::PlatformCondition;
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 
@@ -9,18 +10,19 @@ pub(super) struct Evidence<'a> {
     declarations: HashMap<(String, usize, usize), VecDeque<(String, String)>>,
     types: HashMap<(String, usize), VecDeque<String>>,
     local: HashMap<String, Vec<String>>,
-    methods: HashMap<String, Vec<String>>,
+
     facts: &'a mut Facts,
 }
 
-// 仅保留声明与外层类型、foreign 块上的原始条件，不计算运行平台。
+// 保留声明、外层类型/extend 与 foreign 块上的原始条件；白名单可求值时同时写入
+// platformStatus/platforms，复杂表达式保持 unknown 并保留原文，不猜测平台集合。
 fn conditions(mut node: tree_sitter::Node, source: &str, fact: &mut Map<String, Value>) {
     let mut tags = Vec::new();
     let mut own = true;
     loop {
         if own
             || TYPE_DECLARATION_KINDS.contains(&node.kind())
-            || node.kind() == "foreignDeclaration"
+            || matches!(node.kind(), "extendDefinition" | "foreignDeclaration")
         {
             let mut prev = node.prev_named_sibling();
             while let Some(tag) = prev {
@@ -46,8 +48,31 @@ fn conditions(mut node: tree_sitter::Node, source: &str, fact: &mut Map<String, 
     }
     if !tags.is_empty() {
         tags.reverse();
-        fact.insert("condition".into(), json!(tags.join(" ")));
+        let raw = tags.join(" ");
+        let evaluated = PlatformCondition::evaluate(Some(&raw));
+        fact.insert("condition".into(), json!(raw));
+        fact.insert("platformStatus".into(), json!(evaluated.status()));
+        if let Some(platforms) = evaluated.platforms() {
+            fact.insert("platforms".into(), json!(platforms));
+        }
     }
+}
+
+// 声明修饰符只作为保守判定输入（open/abstract/override/static 等），不推断语义。
+fn declared_modifiers(node: tree_sitter::Node, source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for i in 0..node.named_child_count() {
+        let Some(child) = node.named_child(i as u32) else {
+            continue;
+        };
+        if child.kind() != "modifiers" {
+            continue;
+        }
+        if let Ok(text) = child.utf8_text(source.as_bytes()) {
+            out.extend(text.split_whitespace().map(str::to_string));
+        }
+    }
+    out
 }
 
 impl<'a> Evidence<'a> {
@@ -58,7 +83,7 @@ impl<'a> Evidence<'a> {
             declarations: HashMap::new(),
             types: HashMap::new(),
             local: HashMap::new(),
-            methods: HashMap::new(),
+
             facts,
         };
         for (s, id, suffix) in crate::graph::symbol_ids(file, root, symbols) {
@@ -68,12 +93,6 @@ impl<'a> Evidence<'a> {
             ) {
                 out.local
                     .entry(s.name.clone())
-                    .or_default()
-                    .push(id.clone());
-            }
-            if s.kind == CangjieSymbolKind::Function && s.owner_name.is_some() {
-                out.methods
-                    .entry(s.name.rsplit('.').next().unwrap().into())
                     .or_default()
                     .push(id.clone());
             }
@@ -116,12 +135,18 @@ impl<'a> Evidence<'a> {
             .get_mut(&(name.to_owned(), line))
             .and_then(VecDeque::pop_front)
         {
-            conditions(node, source, self.facts.entry(id.clone()).or_default());
+            let fact = self.facts.entry(id.clone()).or_default();
+            conditions(node, source, fact);
+            let modifiers = declared_modifiers(node, source);
+            if !modifiers.is_empty() {
+                fact.insert("declaredModifiers".into(), json!(modifiers));
+            }
+            let fields = receiver::fields(node, source);
+            if fields.as_object().is_some_and(|m| !m.is_empty()) {
+                fact.insert("declaredFields".into(), fields);
+            }
             if !bases.is_empty() {
-                self.facts
-                    .entry(id)
-                    .or_default()
-                    .insert("declaredBases".into(), json!(bases));
+                fact.insert("declaredBases".into(), json!(bases));
             }
         }
     }
@@ -174,6 +199,10 @@ impl<'a> Evidence<'a> {
             fact.insert("abiMarker".into(), json!("foreign"));
         }
         conditions(node, source, fact);
+        let modifiers = declared_modifiers(node, source);
+        if !modifiers.is_empty() {
+            fact.insert("declaredModifiers".into(), json!(modifiers));
+        }
         if !(0..node.named_child_count()).any(|i| {
             node.named_child(i as u32)
                 .is_some_and(|c| c.kind() == "block")
@@ -197,21 +226,18 @@ impl<'a> Evidence<'a> {
         if ctx.id.is_empty() {
             return;
         }
+        // 取这一层的被调表达式，外层链式调用不能重复登记成内层调用。
         let expression = node
-            .utf8_text(source.as_bytes())
+            .named_child(0)
+            .and_then(|n| n.utf8_text(source.as_bytes()).ok())
             .unwrap_or_default()
-            .split('(')
-            .next()
-            .unwrap_or("")
             .trim();
+        let recv = receiver::access(node, source);
         let (reason, candidates) = match name {
             _ if shadowed => ("local_binding_unknown", None),
             Some(n) if self.local.contains_key(n) => ("ambiguous_definition", self.local.get(n)),
             Some(_) => ("no_unique_binding", None),
-            None if expression.contains('.') => (
-                "receiver_unknown",
-                self.methods.get(expression.rsplit('.').next().unwrap()),
-            ),
+            None if expression.contains('.') => ("receiver_unknown", None),
             None => ("unsupported_callee", None),
         };
         // 同文件同名只能作为复核线索，尤其不能据此推断 receiver 或发 CALLS。
@@ -219,13 +245,32 @@ impl<'a> Evidence<'a> {
         let mut item = json!({"line":node.start_position().row+1,"column":node.start_position().column+1,
             "expression":expression.chars().take(160).collect::<String>(),"reason":reason,
             "candidateIds":&ids[..ids.len().min(12)],"candidateCount":ids.len()});
-        if matches!(reason, "no_unique_binding" | "ambiguous_definition")
-            && expression.chars().count() <= 160
-            && name == Some(expression)
+        if let Some(r) = &recv {
+            // 链式外层调用以实际成员起点定位，避免重复显示内层调用所在列。
+            if r["kind"] == "unknown" {
+                if let Some(member) = node
+                    .named_child(0)
+                    .and_then(|n| n.named_child(1))
+                    .and_then(|f| f.named_child(0))
+                {
+                    item["line"] = json!(member.start_position().row + 1);
+                    item["column"] = json!(member.start_position().column + 1);
+                    item["expression"] = r["member"].clone();
+                }
+            }
+            if r["kind"] == "this" {
+                item["thisMember"] = r["member"].clone();
+            }
+            item["receiver"] = r.clone();
+        }
+        if (recv.is_some() || expression.chars().count() <= 160)
             && node.named_child_count() == 2
-            && node
-                .named_child(0)
-                .is_some_and(|n| n.kind() == "atomicVariable")
+            && ((matches!(reason, "no_unique_binding" | "ambiguous_definition")
+                && name == Some(expression)
+                && node
+                    .named_child(0)
+                    .is_some_and(|n| n.kind() == "atomicVariable"))
+                || (reason == "receiver_unknown" && recv.is_some()))
         {
             if let Some(args) = node.named_child(1).filter(|n| n.kind() == "callSuffix") {
                 // 只数直接子节点，嵌套表达式内的逗号与命名参数冒号不能混入。
@@ -234,6 +279,7 @@ impl<'a> Evidence<'a> {
                 for arg in args.children(&mut cursor) {
                     if arg.kind() == ":" || arg.kind() == "inout" {
                         item["argumentFormUnknown"] = json!(true);
+                        item["argumentMatching"] = json!("unknown_named_or_default");
                     }
                     if arg.is_named() && !arg.is_extra() {
                         count += 1;

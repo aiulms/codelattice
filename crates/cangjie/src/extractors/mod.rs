@@ -3,6 +3,7 @@
 //! Available only when the `tree-sitter-cangjie` feature is enabled.
 
 pub mod imports;
+pub mod platform;
 pub mod references;
 pub mod symbol;
 
@@ -12,6 +13,7 @@ pub use imports::{
     parse_import_targets, parse_named_import_candidates, resolve_import_target, CangjieImport,
     ImportCandidate, ImportVisibility, PackageAlias, ResolutionKind, ResolvedImport,
 };
+pub use platform::PlatformCondition;
 #[cfg(feature = "tree-sitter-cangjie")]
 pub use references::extract_cangjie_references;
 pub use references::{CangjieReference, ReferenceKind};
@@ -64,6 +66,9 @@ pub fn try_init_cangjie_parser() -> Option<tree_sitter::Parser> {
     }
 }
 
+#[cfg(feature = "tree-sitter-cangjie")]
+mod continuation;
+
 /// Parse Cangjie source code and return the concrete syntax tree.
 ///
 /// Returns `CangjieParseError::HasErrorNodes` if the tree contains ERROR
@@ -72,9 +77,10 @@ pub fn try_init_cangjie_parser() -> Option<tree_sitter::Parser> {
 #[cfg(feature = "tree-sitter-cangjie")]
 pub fn parse_cangjie_source(source: &str) -> Result<tree_sitter::Tree, CangjieParseError> {
     let mut parser = try_init_cangjie_parser().ok_or(CangjieParseError::NotAvailable)?;
-    parser
+    let tree = parser
         .parse(source, None)
-        .ok_or_else(|| CangjieParseError::ParseFailed("tree-sitter returned None".into()))
+        .ok_or_else(|| CangjieParseError::ParseFailed("tree-sitter returned None".into()))?;
+    Ok(continuation::retry(&mut parser, source, &tree).unwrap_or(tree))
 }
 
 /// Check whether a parsed tree contains ERROR or MISSING nodes.
@@ -90,28 +96,34 @@ pub fn tree_has_error_nodes(tree: &tree_sitter::Tree) -> bool {
 /// `{ @@@` 等非空白文本或缺失 token。
 #[cfg(feature = "tree-sitter-cangjie")]
 pub fn tree_has_material_error_nodes(tree: &tree_sitter::Tree, source: &str) -> bool {
-    has_material_error_node(tree.root_node(), source.as_bytes())
+    material_error_position(tree, source).is_some()
 }
 
+// 与失败判定共用遍历，定位首个实质错误，不附带源码片段。
 #[cfg(feature = "tree-sitter-cangjie")]
-fn has_material_error_node(node: tree_sitter::Node, source: &[u8]) -> bool {
-    if node.is_missing() {
-        return true;
-    }
-    if node.kind() == "ERROR" {
-        let text = node.utf8_text(source).unwrap_or("");
-        if text.chars().any(|character| !character.is_whitespace()) {
-            return true;
+pub(crate) fn material_error_position(
+    tree: &tree_sitter::Tree,
+    source: &str,
+) -> Option<tree_sitter::Point> {
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        if node.is_missing()
+            || (node.is_error()
+                && node
+                    .utf8_text(source.as_bytes())
+                    .unwrap_or("")
+                    .chars()
+                    .any(|c| !c.is_whitespace()))
+        {
+            return Some(node.start_position());
         }
-    }
-    for i in 0..node.child_count() {
-        if let Some(child) = node.child(i.try_into().unwrap()) {
-            if has_material_error_node(child, source) {
-                return true;
+        for i in (0..node.child_count()).rev() {
+            if let Some(child) = node.child(i as u32).filter(|c| c.has_error()) {
+                stack.push(child)
             }
         }
     }
-    false
+    None
 }
 
 #[cfg(feature = "tree-sitter-cangjie")]

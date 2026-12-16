@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-cj-files-1");
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-cj-files-6");
 const MAX_SOURCE: usize = 256 * 1024;
 const MAX_ENTRY: u64 = 4 * 1024 * 1024;
 
@@ -72,7 +72,7 @@ impl FileStore for Store {
             content_hash: digest(source),
             language: "cangjie".into(),
             adapter_version: format!("{VERSION}:{}", self.manifest.as_ref()?),
-            parser_version: "tree-sitter-cangjie-1".into(),
+            parser_version: "tree-sitter-cangjie-3".into(),
             stage: "file-facts".into(),
             engine_version: "1.3".into(),
         };

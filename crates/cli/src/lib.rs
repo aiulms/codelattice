@@ -1949,8 +1949,27 @@ fn short_project_labels(projects: &[Value], limit: usize) -> String {
     }
 }
 
-/// 文件路径到项目归属映射
-/// 基于 scan_workspace_inventory 的前缀匹配
+fn file_language_hint(path: &str) -> &'static str {
+    // 文件后缀只是线索，头文件及包含片段没有唯一语法。项目语言仍由清单决定。
+    match Path::new(path)
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "inc" | "h" => "ambiguous",
+        "ets" => "arkts",
+        "cc" | "cxx" => "cpp",
+        "mm" => "objc++",
+        "js" | "jsx" => "javascript",
+        ext => gitnexus_workspace_model::SOURCE_EXTENSIONS
+            .iter()
+            .find(|(suffix, _)| suffix.strip_prefix('.') == Some(ext))
+            .map_or("unknown", |(_, lang)| *lang),
+    }
+}
+/// 文件路径到项目归属映射，基于 scan_workspace_inventory 的前缀匹配。
 fn map_files_to_owners(changed_files: &[Value], root: &Path) -> Vec<Value> {
     // 尝试扫描 workspace inventory
     let inventory = match scan_workspace_inventory(root, false) {
@@ -2047,7 +2066,8 @@ fn map_files_to_owners(changed_files: &[Value], root: &Path) -> Vec<Value> {
                     "file":file_path,"relativePath":rel_path,
                     "projectId":if project.is_manifest_backed {node_id.as_str()} else {"unknown"},
                     "ownerNodeId":node_id,"projectLabel":project.name,
-                    "language":project.language,"ownerKind":kind,
+                    "language":project.language,"ownerLanguage":project.language,
+                    "fileLanguage":file_language_hint(rel_path),"ownerKind":kind,
                     "confidence":if prefix=="." || !project.is_manifest_backed {0.5} else {1.0},
                     "reason":reason
                 }));
@@ -2566,6 +2586,20 @@ fn pick_enhanced_risk(changed: &Value, assist: &Value, workspace_impact: &Value)
     let base_rank = severity_rank(&base_risk);
     let ws_rank = severity_rank(&ws_risk);
 
+    // 工作区的默认 low 不是缺失调用证据的替代。
+    if ws_rank <= 1
+        && base_rank <= 1
+        && (changed["analysisComplete"] == false
+            || changed["possiblyTruncated"] == true
+            || changed["changedSymbols"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|s| s["risk"] == "UNKNOWN"))
+            || changed["unknownHunks"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty()))
+    {
+        return "unknown".into();
+    }
     if ws_rank > base_rank {
         ws_risk
     } else {
@@ -2681,6 +2715,7 @@ fn build_detect_changes_report(
         "language": language,
         "scope": scope,
         "diffMode": diff_mode,
+        "analysisComplete":changed["analysisComplete"],
         "sourceView":changed["sourceView"],
         "possiblyTruncated":changed["possiblyTruncated"],
         "summary": {
@@ -2709,7 +2744,7 @@ fn build_detect_changes_report(
             "overallRisk": if docs_only_for_output {
                 json!("LOW")
             } else {
-                assist.get("overallRisk").cloned().unwrap_or_else(|| json!(null))
+                json!(overall_risk.to_ascii_uppercase())
             },
             "overallRiskReasons": enhanced_risk_reasons,
             "highestRiskSymbols": if docs_only_for_output {
