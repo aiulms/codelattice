@@ -58,7 +58,37 @@ pub(super) fn snapshot_token(gv: &GraphView, raw: &Value, meta: &Value) -> Strin
     )
 }
 
+pub(super) fn diff_fingerprint(diff: &str) -> String {
+    format!("{:x}", Sha256::digest(diff.as_bytes()))
+}
+
+pub(super) fn review_meta(
+    cache: &McpCache,
+    params: &Value,
+    root: &Path,
+    gv: &GraphView,
+    meta: &Value,
+    data: &Value,
+) -> Value {
+    // 直接使用本次映射 hunk 的差异，避免二次读取 Git 时暂存区已发生变化。
+    let mut snapshot = meta.clone();
+    snapshot["diffFingerprint"] = data["diffFingerprint"].clone();
+    if change_compare::wants_compare(params) {
+        snapshot["comparisonSnapshot"] = change_compare::comparison_snapshot(
+            cache,
+            params,
+            root,
+            gv,
+            data,
+            meta["sourceFingerprint"].as_str().unwrap_or(""),
+        );
+    }
+    snapshot
+}
+
 fn cursor_payload(kind: &str, params: &Value, gv: &GraphView, raw: &Value, meta: &Value) -> String {
+    let normalized = (kind == "changed_symbols").then(|| review_pages::args(params));
+    let params = normalized.as_ref().unwrap_or(params);
     let mut filtered = serde_json::Map::new();
     if let Some(obj) = params.as_object() {
         for (k, v) in obj {
@@ -84,6 +114,7 @@ fn cursor_payload(kind: &str, params: &Value, gv: &GraphView, raw: &Value, meta:
                     // 客户端查询参数；nextCall 最小调用与回传后的 effective_params
                     // 不应因此被判为 stale。
                     | "sourceBoundaryExcludedPrefixes"
+                    | "sourceBoundaryDerived"
                     | "projectScopeSelection"
                     | "projectIdentity"
             ) || v.is_null()
@@ -93,8 +124,23 @@ fn cursor_payload(kind: &str, params: &Value, gv: &GraphView, raw: &Value, meta:
             filtered.insert(k.clone(), v.clone());
         }
     }
-    if kind == "changed_symbols" && !filtered.contains_key("section") {
-        filtered.insert("section".into(), json!("changedSymbols"));
+    if kind == "changed_symbols" {
+        filtered.insert("diffFingerprint".into(), meta["diffFingerprint"].clone());
+        filtered.insert(
+            "comparisonSnapshot".into(),
+            meta["comparisonSnapshot"].clone(),
+        );
+        // 变更列表按图的有效范围绑定。unbound 快路径使用独立的 boundaryScope，
+        // 其原始图未裁剪，不能以图上的范围替代查询边界。
+        let boundary = gv
+            .source_boundary
+            .as_ref()
+            .map(|b| b.excluded_prefixes.as_slice())
+            .unwrap_or_default();
+        filtered.insert("sourceBoundaryExcludedPrefixes".into(), json!(boundary));
+        filtered
+            .entry("section")
+            .or_insert_with(|| json!("changedSymbols"));
     }
     let mut text = String::new();
     text.push_str(CURSOR_SCHEMA);

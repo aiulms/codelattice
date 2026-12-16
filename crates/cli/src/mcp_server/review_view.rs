@@ -96,6 +96,8 @@ fn materialize(repo: &Path, dest: &Path, listing: &str) -> io::Result<()> {
 pub(super) struct IndexContext {
     pub diff: String,
     pub slot: String,
+    /// 原始仓库内项目根：git 基线解析/仓库身份使用它，分析证据使用物化临时目录。
+    pub origin_root: PathBuf,
 }
 
 struct Snapshot {
@@ -218,6 +220,7 @@ fn run(
     cache.index_diff = Some(IndexContext {
         diff: view.diff,
         slot: format!("index:{}", original.display()),
+        origin_root: original.clone(),
     });
     let result = f(cache, &args, &view.root);
     cache.index_diff = None;

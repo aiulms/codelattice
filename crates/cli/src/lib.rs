@@ -476,10 +476,14 @@ fn analyze_scope_contract_with_boundary(
     };
     let classified =
         gitnexus_workspace_model::classify_root_scope(Path::new(&canonical), &inventory);
-    let boundary = gitnexus_workspace_model::derive_project_source_boundary(
+    let mut boundary = gitnexus_workspace_model::derive_project_source_boundary(
         Path::new(&canonical),
         &inventory,
         &classified,
+    );
+    cangjie_bridge::retain_cangjie_unindexed_exclusions(
+        Path::new(&canonical),
+        &mut boundary.excluded_prefixes,
     );
     // analyze 命令不会因嵌套 manifest 改分析目录；若分类建议的 effective root
     // 与实际分析根不同，必须标成 language-wide，不能伪装成 project-scoped。
@@ -786,20 +790,34 @@ fn filter_analyze_profile(
             let mut value = result.clone();
             let root = result["root"].as_str().unwrap_or("");
             let (scope_contract, boundary) = analyze_scope_contract_with_boundary(root);
+            let generic_contract = json!({
+                "scope": scope_contract["scope"],
+                "analysisScope": scope_contract["analysisScope"],
+                "queryScope": scope_contract["queryScope"],
+                "projectIdentity": scope_contract["projectIdentity"],
+                "sourceBoundary": scope_contract["sourceBoundary"],
+                "scopeSelectionForProjectQueries": scope_contract["scopeSelection"],
+                "excludedSourcePrefixes": boundary.excluded_prefixes,
+                "note": "Full graph covers all discovered sources under the requested root, including nested independent projects. Project-scoped queries (analyze --profile symbols/modules, codelattice symbols, MCP symbol modes) apply the derived project source boundary."
+            });
             if let Some(object) = value.as_object_mut() {
-                object.insert(
-                    "scopeContract".to_string(),
-                    json!({
-                        "scope": scope_contract["scope"],
-                        "analysisScope": scope_contract["analysisScope"],
-                        "queryScope": scope_contract["queryScope"],
-                        "projectIdentity": scope_contract["projectIdentity"],
-                        "sourceBoundary": scope_contract["sourceBoundary"],
-                        "scopeSelectionForProjectQueries": scope_contract["scopeSelection"],
-                        "excludedSourcePrefixes": boundary.excluded_prefixes,
-                        "note": "Full graph covers all discovered sources under the requested root, including nested independent projects. Project-scoped queries (analyze --profile symbols/modules, codelattice symbols, MCP symbol modes) apply the derived project source boundary."
-                    }),
-                );
+                // Cangjie 分析已在本次结果里携带基于实际项目模型的 scopeContract
+                // （含 unindexedConsumerScopes/indexedPackages）；保留并补充通用边界字段。
+                match object
+                    .get_mut("scopeContract")
+                    .and_then(Value::as_object_mut)
+                {
+                    Some(existing) => {
+                        if let Some(generic) = generic_contract.as_object() {
+                            for (key, entry) in generic {
+                                existing.entry(key.clone()).or_insert_with(|| entry.clone());
+                            }
+                        }
+                    }
+                    None => {
+                        object.insert("scopeContract".to_string(), generic_contract);
+                    }
+                }
             }
             value
         }
@@ -1130,17 +1148,13 @@ fn filter_analyze_profile(
 
 /// 序列化分析结果并根据 --profile 过滤输出
 #[allow(clippy::too_many_arguments)]
-fn print_analyze_result(
-    result: &LanguageAnalysisResult,
+fn print_analyze_value(
+    full_value: serde_json::Value,
     profile: &str,
     options: AnalyzeProfileOptions,
     format: &str,
     redact_root: bool,
 ) {
-    let full_value = serde_json::to_value(result).unwrap_or_else(|e| {
-        eprintln!("错误：JSON 序列化失败: {e}");
-        std::process::exit(1);
-    });
     // webui-snapshot 是独立的输出契约（graph/moduleGraph/insights 齐全），
     // profile 过滤档位对它没有意义；非 full 直接报错，不做静默忽略。
     if format == "webui-snapshot" {
@@ -1170,6 +1184,20 @@ fn print_analyze_result(
         std::process::exit(1);
     });
     println!("{json}");
+}
+
+fn print_analyze_result(
+    result: &LanguageAnalysisResult,
+    profile: &str,
+    options: AnalyzeProfileOptions,
+    format: &str,
+    redact_root: bool,
+) {
+    let full_value = serde_json::to_value(result).unwrap_or_else(|e| {
+        eprintln!("错误：JSON 序列化失败: {e}");
+        std::process::exit(1);
+    });
+    print_analyze_value(full_value, profile, options, format, redact_root);
 }
 
 /// 符号查询执行失败：能力支持状态未判定，不能被包装成 unsupported 或空结果。
@@ -3218,7 +3246,7 @@ fn build_rust_summary(
 // ============================================================
 
 #[cfg(feature = "tree-sitter-cangjie")]
-fn run_cangjie_analysis_with_trace(
+fn run_cangjie_analysis_inner(
     root: &Path,
 ) -> Result<
     (
@@ -3226,17 +3254,18 @@ fn run_cangjie_analysis_with_trace(
         Vec<serde_json::Value>,
         Vec<serde_json::Value>,
         serde_json::Value,
+        Option<serde_json::Value>,
     ),
     String,
 > {
-    use gitnexus_cangjie::graph::{inspect_cached, FileStore, ReuseStats, Stage};
+    use gitnexus_cangjie::graph::{inspect_cached_with_project, FileStore, ReuseStats, Stage};
     let total_start = std::time::Instant::now();
     let mut start = total_start;
     let mut times = [0; 6];
     let (mut discovered, mut parsed) = (0, 0);
     let mut store = cangjie_facts::open(root);
     let mut reuse = ReuseStats::default();
-    let graph_output = inspect_cached(
+    let (graph_output, project) = inspect_cached_with_project(
         root,
         |stage, count| {
             times[stage as usize] = elapsed_ms(start);
@@ -3317,8 +3346,26 @@ fn run_cangjie_analysis_with_trace(
     {
         generated_from.insert("diagnosticsExecuted".to_string(), json!(false));
     }
+    // 范围元数据直接来自本次分析实际使用的项目模型，不重新扫描磁盘。
+    let scope_metadata = Some(cangjie_bridge::cangjie_project_scope_metadata(&project));
 
-    Ok((json_val, nodes, edges, trace))
+    Ok((json_val, nodes, edges, trace, scope_metadata))
+}
+
+#[cfg(feature = "tree-sitter-cangjie")]
+fn run_cangjie_analysis_with_trace(
+    root: &Path,
+) -> Result<
+    (
+        serde_json::Value,
+        Vec<serde_json::Value>,
+        Vec<serde_json::Value>,
+        serde_json::Value,
+    ),
+    String,
+> {
+    run_cangjie_analysis_inner(root)
+        .map(|(graph, nodes, edges, trace, _)| (graph, nodes, edges, trace))
 }
 
 #[cfg(feature = "tree-sitter-cangjie")]
@@ -3332,7 +3379,23 @@ fn run_cangjie_analysis(
     ),
     String,
 > {
-    run_cangjie_analysis_with_trace(root).map(|(graph, nodes, edges, _)| (graph, nodes, edges))
+    run_cangjie_analysis_inner(root).map(|(graph, nodes, edges, _, _)| (graph, nodes, edges))
+}
+
+#[cfg(feature = "tree-sitter-cangjie")]
+fn run_cangjie_analysis_with_scope(
+    root: &Path,
+) -> Result<
+    (
+        serde_json::Value,
+        Vec<serde_json::Value>,
+        Vec<serde_json::Value>,
+        Option<serde_json::Value>,
+    ),
+    String,
+> {
+    run_cangjie_analysis_inner(root)
+        .map(|(graph, nodes, edges, _, scope)| (graph, nodes, edges, scope))
 }
 
 #[cfg(not(feature = "tree-sitter-cangjie"))]
@@ -3358,6 +3421,21 @@ fn run_cangjie_analysis(
         serde_json::Value,
         Vec<serde_json::Value>,
         Vec<serde_json::Value>,
+    ),
+    String,
+> {
+    Err("Cangjie support is disabled in this dev binary. CodeLattice-Tool installed binary includes Cangjie. For source builds: cargo build --features tree-sitter-cangjie or ALL_LANGUAGE_FEATURES.".to_string())
+}
+
+#[cfg(not(feature = "tree-sitter-cangjie"))]
+fn run_cangjie_analysis_with_scope(
+    _root: &Path,
+) -> Result<
+    (
+        serde_json::Value,
+        Vec<serde_json::Value>,
+        Vec<serde_json::Value>,
+        Option<serde_json::Value>,
     ),
     String,
 > {
@@ -5777,13 +5855,14 @@ pub fn run() {
                             }
                         }
                         "cangjie" => {
-                            let (json_val, nodes, edges) = match run_cangjie_analysis(root_path) {
-                                Ok(v) => v,
-                                Err(e) => {
-                                    eprintln!("{e}");
-                                    std::process::exit(1);
-                                }
-                            };
+                            let (mut json_val, nodes, edges, scope_metadata) =
+                                match run_cangjie_analysis_with_scope(root_path) {
+                                    Ok(v) => v,
+                                    Err(e) => {
+                                        eprintln!("{e}");
+                                        std::process::exit(1);
+                                    }
+                                };
 
                             // 计算 quality gates（bridge 和 json 格式都需要用于 --strict）
                             let quality_gates = compute_cangjie_quality_gates(&nodes, &edges);
@@ -5795,12 +5874,28 @@ pub fn run() {
 
                             if is_bridge {
                                 let analyzed_at = now_iso8601();
-                                let bridge = bridge_format::convert_cangjie_graph(
-                                    &json_val,
-                                    &lang,
-                                    &root_path.to_string_lossy(),
-                                    &analyzed_at,
-                                )
+                                let root_text = root_path.to_string_lossy();
+                                let bridge = match scope_metadata.clone() {
+                                    Some(metadata) => {
+                                        cangjie_bridge::convert_cangjie_graph_with_metadata(
+                                            &json_val,
+                                            &lang,
+                                            &root_text,
+                                            &analyzed_at,
+                                            metadata,
+                                        )
+                                    }
+                                    None => bridge_format::convert_cangjie_graph(
+                                        &json_val,
+                                        &lang,
+                                        &root_text,
+                                        &analyzed_at,
+                                    )
+                                    .and_then(|bridge| {
+                                        serde_json::to_value(&bridge)
+                                            .map_err(|e| format!("Bridge JSON 序列化失败: {e}"))
+                                    }),
+                                }
                                 .unwrap_or_else(|e| {
                                     eprintln!("错误：Bridge 格式转换失败: {e}");
                                     std::process::exit(1);
@@ -5813,6 +5908,12 @@ pub fn run() {
                                 println!("{json}");
                             } else {
                                 let summary = build_cangjie_summary(&nodes, &edges);
+                                if let Some(metadata) = scope_metadata.clone() {
+                                    cangjie_bridge::inject_scope_metadata(
+                                        &mut json_val,
+                                        Some(metadata),
+                                    );
+                                }
 
                                 let result = LanguageAnalysisResult {
                                     language: lang,
@@ -5825,13 +5926,32 @@ pub fn run() {
                                     analysis_trace: None,
                                 };
 
-                                print_analyze_result(
-                                    &result,
-                                    &profile,
-                                    profile_options,
-                                    &format,
-                                    redact_root,
-                                );
+                                if let Some(metadata) = scope_metadata {
+                                    let mut full_value =
+                                        serde_json::to_value(&result).unwrap_or_else(|e| {
+                                            eprintln!("错误：JSON 序列化失败: {e}");
+                                            std::process::exit(1);
+                                        });
+                                    cangjie_bridge::inject_scope_metadata(
+                                        &mut full_value,
+                                        Some(metadata),
+                                    );
+                                    print_analyze_value(
+                                        full_value,
+                                        &profile,
+                                        profile_options,
+                                        &format,
+                                        redact_root,
+                                    );
+                                } else {
+                                    print_analyze_result(
+                                        &result,
+                                        &profile,
+                                        profile_options,
+                                        &format,
+                                        redact_root,
+                                    );
+                                }
                             }
 
                             // --strict 检查：质量门失败时 exit non-zero

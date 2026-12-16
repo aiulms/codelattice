@@ -703,3 +703,216 @@ fn single_site_candidate_limits_are_configurable_and_reported() {
     assert_eq!(site["candidateIndexIncomplete"], true);
     assert_eq!(site["candidates"].as_array().unwrap().len(), 3);
 }
+
+#[test]
+fn unbound_pagination_is_complete_repeatable_and_rejects_stale_cursor() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("unbound");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("cjpm.toml"),
+        "[package]\nname='unbound'\nversion='0.1.0'\nsrc-dir='src'\n",
+    )
+    .unwrap();
+    let mut src = String::from(
+        "package unbound\n\npublic class Target {\n    public func push(v: Int64): Unit {}\n}\n\npublic func makeTarget(): Target { return Target() }\n\n",
+    );
+    for i in 0..25 {
+        src.push_str(&format!(
+            "public func caller{i}(): Unit {{ makeTarget().push({i}) }}\n"
+        ));
+    }
+    let file = root.join("src/main.cj");
+    std::fs::write(&file, &src).unwrap();
+
+    let mut client = Client::new(home.path(), &[]);
+    let matches = find_symbol(&mut client, &root, "Target.push");
+    let target = matches
+        .iter()
+        .find(|m| m["name"] == "Target.push")
+        .expect("Target.push target");
+    let id = target["id"].as_str().unwrap().to_string();
+
+    let page0_request = json!({
+        "root": root, "language": "cangjie", "mode": "callers",
+        "name": id, "unboundOnly": true, "page": 0, "pageSize": 7
+    });
+    let (res0, _, err0) = client.call("symbol", page0_request.clone());
+    assert!(!err0, "page0 failed: {res0}");
+    let first_page = res0.get("result").cloned().unwrap_or(res0);
+
+    let mut request = page0_request.clone();
+    let mut total = None;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut page_count = 0usize;
+    let mut first_next_call = None;
+    loop {
+        let (res, _, err) = client.call("symbol", request.clone());
+        assert!(!err, "page failed: {res}");
+        let page = res.get("result").cloned().unwrap_or(res);
+        if page_count == 0 {
+            assert_eq!(page, first_page, "repeat page must be byte-identical");
+            total = page["total"].as_u64();
+            first_next_call = page.get("nextCall").cloned();
+        } else {
+            assert_eq!(page["total"].as_u64(), total, "{page}");
+        }
+        for site in page["sites"].as_array().unwrap_or_else(|| panic!("{page}")) {
+            let key = (
+                site["file"].as_str().unwrap_or("").to_string(),
+                site["line"].as_u64().unwrap_or(0),
+            );
+            assert!(seen.insert(key), "duplicate site in pagination: {site}");
+        }
+        page_count += 1;
+        if !page["truncated"].as_bool().unwrap_or(false) {
+            assert!(page.get("nextCall").is_none());
+            break;
+        }
+        request = page["nextCall"].clone();
+    }
+    assert_eq!(total, Some(25), "all unattributed sites must be counted");
+    assert_eq!(seen.len(), 25, "pagination must be complete and disjoint");
+    assert_eq!(page_count, 4, "25 sites with pageSize=7 must take 4 pages");
+
+    // 重复请求第 0 页与首次结果一致。
+    let (res_again, _, err_again) = client.call("symbol", page0_request);
+    assert!(!err_again, "{res_again}");
+    let again = res_again.get("result").cloned().unwrap_or(res_again);
+    assert_eq!(again, first_page, "repeat-page consistency");
+
+    // 源文件变化后旧 nextCall 必须被拒绝为 stale_cursor。
+    let stale_request = first_next_call.expect("page0 must have nextCall");
+    std::fs::write(
+        &file,
+        format!("{src}public func callerExtra(): Unit {{ makeTarget().push(99) }}\n"),
+    )
+    .unwrap();
+    let (stale, _, is_err) = client.call("symbol", stale_request);
+    assert!(is_err, "stale cursor must be rejected: {stale}");
+    assert_eq!(stale["error"], "stale_cursor", "{stale}");
+    assert_eq!(stale["staleCursor"], true, "{stale}");
+    assert_eq!(stale["restartCall"]["page"], 0, "{stale}");
+}
+
+#[test]
+fn unbound_boundary_cache_invalidates_on_nested_manifest_add_and_remove() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("derived");
+    std::fs::create_dir_all(root.join("src/sub")).unwrap();
+    std::fs::write(
+        root.join("cjpm.toml"),
+        "[package]\nname='audit'\nversion='0.1.0'\nsrc-dir='src'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/main.cj"),
+        "package audit\n\npublic class Target {\n    public func push(v: Int64): Unit {}\n}\n\npublic func makeTarget(): Target { return Target() }\npublic func caller0(): Unit { makeTarget().push(0) }\npublic func caller1(): Unit { makeTarget().push(1) }\npublic func caller2(): Unit { makeTarget().push(2) }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/sub/caller.cj"),
+        "package audit\n\npublic func nestedCaller(): Unit { makeTarget().push(3) }\n",
+    )
+    .unwrap();
+    let nested_manifest = root.join("src/sub/cjpm.toml");
+    let mut client = Client::new(home.path(), &[]);
+    let matches = find_symbol(&mut client, &root, "Target.push");
+    let id = matches
+        .iter()
+        .find(|m| m["name"] == "Target.push")
+        .expect("Target.push target")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let page = |client: &mut Client, size: usize| {
+        let (res, _, err) = client.call(
+            "symbol",
+            json!({
+                "root": root, "language": "cangjie", "mode": "callers",
+                "name": id, "unboundOnly": true, "page": 0, "pageSize": size
+            }),
+        );
+        assert!(!err, "unbound page failed: {res}");
+        res.get("result").cloned().unwrap_or(res)
+    };
+    let first = page(&mut client, 2);
+    assert_eq!(first["total"], 4, "{first}");
+    let next_call = first["nextCall"].clone();
+    assert!(next_call.is_object(), "{first}");
+    assert_eq!(page(&mut client, 8), page(&mut client, 8));
+
+    // 新增嵌套 manifest：边界立即排除 src/sub，旧游标 stale。
+    std::fs::write(
+        &nested_manifest,
+        "[package]\nname='separate'\nversion='0.1.0'\nsrc-dir='.'\n",
+    )
+    .unwrap();
+    let live = page(&mut client, 8);
+    assert_eq!(live["total"], 3, "{live}");
+    let (stale, _, is_err) = client.call("symbol", next_call);
+    assert!(is_err, "boundary change must reject old cursor: {stale}");
+    assert_eq!(stale["error"], "stale_cursor", "{stale}");
+    assert_eq!(stale["staleCursor"], true, "{stale}");
+    assert_eq!(stale["restartCall"]["page"], 0, "{stale}");
+
+    // 删除嵌套 manifest：缓存边界失效并恢复边界外调用点。
+    std::fs::remove_file(&nested_manifest).unwrap();
+    let restored = page(&mut client, 8);
+    assert_eq!(restored["total"], 4, "{restored}");
+}
+
+#[test]
+fn unbound_duplicate_qualified_name_cold_and_hot_match_inside_boundary() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("duplicates");
+    std::fs::create_dir_all(root.join("src/sub")).unwrap();
+    std::fs::write(
+        root.join("cjpm.toml"),
+        "[package]\nname='audit'\nversion='0.1.0'\nsrc-dir='src'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/main.cj"),
+        "package audit\n\npublic class Target {\n    public func push(v: Int64): Unit {}\n}\n\npublic func makeTarget(): Target { return Target() }\npublic func caller0(): Unit { makeTarget().push(0) }\npublic func caller1(): Unit { makeTarget().push(1) }\npublic func caller2(): Unit { makeTarget().push(2) }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/sub/caller.cj"),
+        "package audit\n\npublic func nestedCaller(): Unit { makeTarget().push(3) }\n\npublic class Target {\n    public func push(v: Int64): Unit {}\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/sub/cjpm.toml"),
+        "[package]\nname='separate'\nversion='0.1.0'\nsrc-dir='.'\n",
+    )
+    .unwrap();
+    let mut client = Client::new(home.path(), &[]);
+    let request = json!({
+        "root": root, "language": "cangjie", "mode": "callers",
+        "name": "Target.push", "unboundOnly": true, "page": 0, "pageSize": 8
+    });
+    let (cold, _, err0) = client.call("symbol", request.clone());
+    assert!(!err0, "cold qualified lookup failed: {cold}");
+    let cold = cold.get("result").cloned().unwrap_or(cold);
+    assert_eq!(cold["total"], 3, "{cold}");
+    let (warm, _, err1) = client.call("symbol", request);
+    assert!(!err1, "warm qualified lookup failed: {warm}");
+    let warm = warm.get("result").cloned().unwrap_or(warm);
+    assert_eq!(
+        cold, warm,
+        "cold and hot boundary-filtered lookup must match"
+    );
+    // 精确 ID 仍受同一边界约束并返回相同结果。
+    let id = cold["id"].as_str().unwrap();
+    let (scoped, _, err2) = client.call(
+        "symbol",
+        json!({
+            "root": root, "language": "cangjie", "mode": "callers",
+            "name": id, "unboundOnly": true, "page": 0, "pageSize": 8
+        }),
+    );
+    assert!(!err2, "exact id lookup failed: {scoped}");
+    let scoped = scoped.get("result").cloned().unwrap_or(scoped);
+    assert_eq!(scoped, cold);
+}

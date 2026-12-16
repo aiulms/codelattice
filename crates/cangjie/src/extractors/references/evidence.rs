@@ -10,6 +10,7 @@ pub(super) struct Evidence<'a> {
     declarations: HashMap<(String, usize, usize), VecDeque<(String, String)>>,
     types: HashMap<(String, usize), VecDeque<String>>,
     local: HashMap<String, Vec<String>>,
+    functions: HashMap<usize, String>,
 
     facts: &'a mut Facts,
 }
@@ -59,8 +60,25 @@ fn conditions(mut node: tree_sitter::Node, source: &str, fact: &mut Map<String, 
 }
 
 // 声明修饰符只作为保守判定输入（open/abstract/override/static 等），不推断语义。
-fn declared_modifiers(node: tree_sitter::Node, source: &str) -> Vec<String> {
+// 从 AST modifiers 子 token 提取关键词并跳过注释；无法识别时标记 unknown 让下游保守拒绝。
+fn declared_modifiers(node: tree_sitter::Node, source: &str) -> (Vec<String>, bool) {
+    const ALLOWED: &[&str] = &[
+        "public",
+        "protected",
+        "private",
+        "internal",
+        "abstract",
+        "static",
+        "sealed",
+        "redef",
+        "open",
+        "override",
+        "mut",
+        "unsafe",
+        "const",
+    ];
     let mut out = Vec::new();
+    let mut unknown = false;
     for i in 0..node.named_child_count() {
         let Some(child) = node.named_child(i as u32) else {
             continue;
@@ -68,9 +86,91 @@ fn declared_modifiers(node: tree_sitter::Node, source: &str) -> Vec<String> {
         if child.kind() != "modifiers" {
             continue;
         }
-        if let Ok(text) = child.utf8_text(source.as_bytes()) {
-            out.extend(text.split_whitespace().map(str::to_string));
+        for j in 0..child.child_count() {
+            let Some(token) = child.child(j as u32) else {
+                continue;
+            };
+            if token.is_extra() || token.kind().to_lowercase().contains("comment") {
+                continue;
+            }
+            if token.is_named() {
+                unknown = true;
+                continue;
+            }
+            let kind = token.kind();
+            if ALLOWED.contains(&kind) {
+                out.push(kind.to_string());
+            } else {
+                unknown = true;
+            }
         }
+    }
+    let _ = source;
+    (out, unknown)
+}
+
+fn insert_modifiers(fact: &mut Map<String, Value>, node: tree_sitter::Node, source: &str) {
+    let (modifiers, unknown) = declared_modifiers(node, source);
+    if unknown {
+        // 修饰符无法可靠解析时不得默认按非 open 处理。
+        fact.insert("declaredModifiersUnknown".into(), json!(true));
+    }
+    if !modifiers.is_empty() {
+        fact.insert("declaredModifiers".into(), json!(modifiers));
+    }
+}
+
+/// 递归收集 `typeParameters` 子树中的形参名（`extend<W> B<W>` 的形参挂在 extendType 子树）。
+fn collect_subtree_type_parameters(node: tree_sitter::Node, source: &str, out: &mut Vec<String>) {
+    if node.kind() == "typeParameters" {
+        for j in 0..node.named_child_count() {
+            let Some(param) = node.named_child(j as u32) else {
+                continue;
+            };
+            if param.kind() == "identifier" {
+                if let Ok(text) = param.utf8_text(source.as_bytes()) {
+                    if !out.iter().any(|existing| existing == text) {
+                        out.push(text.to_string());
+                    }
+                }
+            }
+        }
+        return;
+    }
+    for i in 0..node.named_child_count() {
+        if let Some(child) = node.named_child(i as u32) {
+            collect_subtree_type_parameters(child, source, out);
+        }
+    }
+}
+
+/// 收集声明节点自身及其外层函数/类型的泛型形参名；用于阻断按同名 concrete 类型误确认。
+fn type_parameter_names(node: tree_sitter::Node, source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = Some(node);
+    while let Some(n) = current {
+        if matches!(
+            n.kind(),
+            "functionDefinition"
+                | "classDefinition"
+                | "structDefinition"
+                | "interfaceDefinition"
+                | "enumDefinition"
+                | "extendDefinition"
+                | "extendType"
+        ) {
+            for i in 0..n.named_child_count() {
+                let Some(child) = n.named_child(i as u32) else {
+                    continue;
+                };
+                if child.kind() == "typeParameters" {
+                    collect_subtree_type_parameters(child, source, &mut out);
+                } else if n.kind() == "extendType" || child.kind() == "extendType" {
+                    collect_subtree_type_parameters(child, source, &mut out);
+                }
+            }
+        }
+        current = n.parent();
     }
     out
 }
@@ -83,6 +183,7 @@ impl<'a> Evidence<'a> {
             declarations: HashMap::new(),
             types: HashMap::new(),
             local: HashMap::new(),
+            functions: HashMap::new(),
 
             facts,
         };
@@ -137,9 +238,14 @@ impl<'a> Evidence<'a> {
         {
             let fact = self.facts.entry(id.clone()).or_default();
             conditions(node, source, fact);
-            let modifiers = declared_modifiers(node, source);
-            if !modifiers.is_empty() {
-                fact.insert("declaredModifiers".into(), json!(modifiers));
+            insert_modifiers(fact, node, source);
+            let type_params = type_parameter_names(node, source);
+            if !type_params.is_empty() {
+                fact.insert("typeParameters".into(), json!(type_params));
+            }
+            let members = receiver::member_names(node, source);
+            if !members.is_empty() {
+                fact.insert("declaredMemberNames".into(), json!(members));
             }
             let fields = receiver::fields(node, source);
             if fields.as_object().is_some_and(|m| !m.is_empty()) {
@@ -171,6 +277,10 @@ impl<'a> Evidence<'a> {
         else {
             return;
         };
+        // 直接用声明节点的位置关联图 ID，避免方法内的局部函数带上类型前缀后丢失。
+        if node.kind() == "functionDefinition" {
+            self.functions.insert(node.start_byte(), id.clone());
+        }
         let mut cursor = node.walk();
         let mut signature = String::new();
         let mut named = false;
@@ -199,9 +309,10 @@ impl<'a> Evidence<'a> {
             fact.insert("abiMarker".into(), json!("foreign"));
         }
         conditions(node, source, fact);
-        let modifiers = declared_modifiers(node, source);
-        if !modifiers.is_empty() {
-            fact.insert("declaredModifiers".into(), json!(modifiers));
+        insert_modifiers(fact, node, source);
+        let type_params = type_parameter_names(node, source);
+        if !type_params.is_empty() {
+            fact.insert("typeParameters".into(), json!(type_params));
         }
         if !(0..node.named_child_count()).any(|i| {
             node.named_child(i as u32)
@@ -221,7 +332,7 @@ impl<'a> Evidence<'a> {
         node: tree_sitter::Node,
         source: &str,
         name: Option<&str>,
-        shadowed: bool,
+        binding: receiver::CalleeBinding,
     ) {
         if ctx.id.is_empty() {
             return;
@@ -233,15 +344,26 @@ impl<'a> Evidence<'a> {
             .unwrap_or_default()
             .trim();
         let recv = receiver::access(node, source);
-        let (reason, candidates) = match name {
-            _ if shadowed => ("local_binding_unknown", None),
-            Some(n) if self.local.contains_key(n) => ("ambiguous_definition", self.local.get(n)),
-            Some(_) => ("no_unique_binding", None),
-            None if expression.contains('.') => ("receiver_unknown", None),
-            None => ("unsupported_callee", None),
+        use receiver::CalleeBinding;
+        // 局部函数只关联词法命中的声明；成员交给整图按所属类型筛选，变量不借用同名函数。
+        let (reason, candidates) = match binding {
+            CalleeBinding::LocalFunction(offset) => (
+                "local_function_candidate",
+                self.functions.get(&offset).map(std::slice::from_ref),
+            ),
+            CalleeBinding::Member => ("member_binding", None),
+            CalleeBinding::Value => ("local_binding_unknown", None),
+            CalleeBinding::Free => match name {
+                Some(n) if self.local.contains_key(n) => {
+                    ("ambiguous_definition", self.local.get(n).map(Vec::as_slice))
+                }
+                Some(_) => ("no_unique_binding", None),
+                None if expression.contains('.') => ("receiver_unknown", None),
+                None => ("unsupported_callee", None),
+            },
         };
         // 同文件同名只能作为复核线索，尤其不能据此推断 receiver 或发 CALLS。
-        let ids = candidates.map(Vec::as_slice).unwrap_or_default();
+        let ids = candidates.unwrap_or_default();
         let mut item = json!({"line":node.start_position().row+1,"column":node.start_position().column+1,
             "expression":expression.chars().take(160).collect::<String>(),"reason":reason,
             "candidateIds":&ids[..ids.len().min(12)],"candidateCount":ids.len()});
@@ -263,30 +385,26 @@ impl<'a> Evidence<'a> {
             }
             item["receiver"] = r.clone();
         }
-        if (recv.is_some() || expression.chars().count() <= 160)
-            && node.named_child_count() == 2
-            && ((matches!(reason, "no_unique_binding" | "ambiguous_definition")
-                && name == Some(expression)
-                && node
-                    .named_child(0)
-                    .is_some_and(|n| n.kind() == "atomicVariable"))
-                || (reason == "receiver_unknown" && recv.is_some()))
-        {
-            if let Some(args) = node.named_child(1).filter(|n| n.kind() == "callSuffix") {
-                // 只数直接子节点，嵌套表达式内的逗号与命名参数冒号不能混入。
-                let mut cursor = args.walk();
-                let mut count = 0;
-                for arg in args.children(&mut cursor) {
-                    if arg.kind() == ":" || arg.kind() == "inout" {
-                        item["argumentFormUnknown"] = json!(true);
-                        item["argumentMatching"] = json!("unknown_named_or_default");
-                    }
-                    if arg.is_named() && !arg.is_extra() {
-                        count += 1;
-                    }
+        if let Some((_, args)) = call_parts(node).filter(|(callee, _)| {
+            recv.is_some()
+                || (callee.kind() == "atomicVariable"
+                    && name == Some(expression)
+                    && expression.chars().count() <= 160
+                    && binding != CalleeBinding::Value)
+        }) {
+            // 只数直接子节点，嵌套表达式内的逗号与命名参数冒号不能混入。
+            let mut cursor = args.walk();
+            let mut count = 0;
+            for arg in args.children(&mut cursor) {
+                if arg.kind() == ":" || arg.kind() == "inout" {
+                    item["argumentFormUnknown"] = json!(true);
+                    item["argumentMatching"] = json!("unknown_named_or_default");
                 }
-                item["argumentCount"] = json!(count);
+                if arg.is_named() && !arg.is_extra() {
+                    count += 1;
+                }
             }
+            item["argumentCount"] = json!(count);
         }
         self.facts
             .entry(ctx.id.clone())

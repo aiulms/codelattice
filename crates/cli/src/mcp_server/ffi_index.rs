@@ -102,12 +102,35 @@ fn native_available() -> bool {
     feature = "tree-sitter-objc",
     feature = "tree-sitter-arkts"
 ))]
+fn macro_names(source: &str) -> Vec<String> {
+    crate::native_bindings::collect_macro_names(source)
+}
+#[cfg(not(all(
+    feature = "tree-sitter-cangjie",
+    feature = "tree-sitter-c",
+    feature = "tree-sitter-cpp",
+    feature = "tree-sitter-objc",
+    feature = "tree-sitter-arkts"
+)))]
+fn macro_names(_: &str) -> Vec<String> {
+    Vec::new()
+}
+#[cfg(all(
+    feature = "tree-sitter-cangjie",
+    feature = "tree-sitter-c",
+    feature = "tree-sitter-cpp",
+    feature = "tree-sitter-objc",
+    feature = "tree-sitter-arkts"
+))]
 fn parse_native_index(
     file: &str,
     source: &str,
     names: &HashSet<String>,
+    reference_names: &HashSet<String>,
+    shared_macros: &HashMap<String, usize>,
 ) -> Result<
     (
+        HashMap<String, Vec<Value>>,
         HashMap<String, Vec<Value>>,
         HashMap<String, String>,
         Vec<Value>,
@@ -115,9 +138,16 @@ fn parse_native_index(
     ),
     String,
 > {
-    let outcome = crate::native_bindings::native_index(file, source, names)?;
+    let outcome = crate::native_bindings::native_index_with_macros(
+        file,
+        source,
+        names,
+        reference_names,
+        shared_macros,
+    )?;
     Ok((
         outcome.facts,
+        outcome.references,
         outcome.name_errors,
         outcome.parse_errors,
         outcome.parse_error_count,
@@ -134,8 +164,11 @@ fn parse_native_index(
     _file: &str,
     _source: &str,
     _names: &HashSet<String>,
+    _reference_names: &HashSet<String>,
+    _shared_macros: &HashMap<String, usize>,
 ) -> Result<
     (
+        HashMap<String, Vec<Value>>,
         HashMap<String, Vec<Value>>,
         HashMap<String, String>,
         Vec<Value>,
@@ -249,10 +282,7 @@ fn walk_native_dir(root: &Path, rel: &str, entries: &mut usize) -> Vec<String> {
     out
 }
 
-fn parse_cjpm_ffi_paths(root: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(root.join("cjpm.toml")) else {
-        return Vec::new();
-    };
+fn parse_cjpm_ffi_paths(text: &str) -> Vec<String> {
     let mut in_ffi = false;
     let mut paths = Vec::new();
     for raw in text.lines() {
@@ -303,10 +333,290 @@ fn parse_cjpm_ffi_paths(root: &Path) -> Vec<String> {
     paths
 }
 
+/// 变更对比使用的 native 快照身份：有界扫描范围内 native 文件清单 + 内容 +
+/// bindings.json/cjpm.toml 的指纹。native-only 编辑也会改变该值，用于基线版本管理。
+pub(super) fn native_snapshot_stamp(root: &Path) -> String {
+    if root.as_os_str().is_empty() {
+        return String::new();
+    }
+    scan_plan(root).stamp
+}
+
+struct ScanPlan {
+    files: Vec<String>,
+    stamp: String,
+    scan_incomplete: bool,
+    manifest_valid: bool,
+    manifest_entries: BTreeMap<String, Vec<Value>>,
+    gaps: Vec<Value>,
+    scan_info: Value,
+}
+
+// 建索引、缓存复核和基线必须使用同一份候选清单和预算规则。
+fn scan_plan(root: &Path) -> ScanPlan {
+    let manifest_path = root.join("bindings.json");
+    let manifest_exists = manifest_path.is_file();
+    let mut gaps = Vec::new();
+    let max_native_files = env_usize("CODELATTICE_FFI_MAX_NATIVE_FILES", DEFAULT_MAX_NATIVE_FILES);
+    let max_nodes = env_usize("CODELATTICE_FFI_MAX_NODES", DEFAULT_MAX_FFI_NODES);
+    let max_total_bytes = env_u64("CODELATTICE_FFI_MAX_TOTAL_BYTES", DEFAULT_MAX_TOTAL_BYTES);
+    let max_manifest_bytes = env_u64(
+        "CODELATTICE_FFI_MAX_MANIFEST_BYTES",
+        DEFAULT_MAX_MANIFEST_BYTES,
+    );
+    // 清单也受独立字节上限约束，解析和快照使用同一次读取的内容。
+    let read_config = |path: &str| {
+        let mut remaining = max_manifest_bytes;
+        root.join(path)
+            .is_file()
+            .then(|| read_native(root, path, &mut remaining))
+    };
+    let bindings = read_config("bindings.json");
+    let cjpm = read_config("cjpm.toml");
+    if !manifest_exists && matches!(cjpm, Some(Err(_))) {
+        gaps.push(json!({"kind":"ffiManifestUnreadable","file":"cjpm.toml","blocking":true}));
+    }
+    let mut manifest_valid = false;
+    let mut manifest_entries: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut manifest_files: Vec<String> = Vec::new();
+    if manifest_exists {
+        match std::fs::metadata(&manifest_path) {
+            Ok(m) if m.len() > max_manifest_bytes => gaps.push(json!({
+                "kind": "ffiManifestTooLarge",
+                "file": "bindings.json",
+                "blocking": true,
+            })),
+            _ => match bindings
+                .as_ref()
+                .and_then(|v| v.as_ref().ok())
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            {
+                Some(raw) if raw["project"] == "." => {
+                    // 文件和所有权同时校验，任何错误条目都不能被静默跳过。
+                    let files = raw["files"].as_array().and_then(|files| {
+                        files
+                            .iter()
+                            .map(|f| clean_rel(f.as_str()?))
+                            .collect::<Option<Vec<_>>>()
+                    });
+                    let entries = raw["bindings"].as_array().and_then(|bindings| {
+                        bindings
+                            .iter()
+                            .map(|b| {
+                                let name = b["name"].as_str().filter(|n| !n.trim().is_empty())?;
+                                Some((name, b))
+                            })
+                            .collect::<Option<Vec<_>>>()
+                    });
+                    match (files, entries) {
+                        (Some(files), Some(entries)) => {
+                            manifest_valid = true;
+                            for file in files {
+                                if !manifest_files.contains(&file) {
+                                    manifest_files.push(file);
+                                }
+                            }
+                            for (name, binding) in entries {
+                                manifest_entries.entry(name.to_string()).or_default().push(binding.clone());
+                            }
+                        }
+                        (None, _) if !raw["files"].is_array() => gaps.push(json!({"kind":"ffiManifestMissingFiles","blocking":true})),
+                        (None, _) => gaps.push(json!({"kind":"ffiManifestInvalidPath","file":"bindings.json","blocking":true})),
+                        _ => gaps.push(json!({"kind":"ffiManifestInvalid","file":"bindings.json","blocking":true})),
+                    }
+                }
+                Some(_) => gaps.push(json!({
+                    "kind": "ffiManifestProjectMismatch",
+                    "reason": "bindings.json project must be . for this root",
+                    "blocking": true,
+                })),
+                None => gaps.push(json!({
+                    "kind": "ffiManifestInvalid",
+                    "file": "bindings.json",
+                    "blocking": true,
+                })),
+            },
+        }
+    }
+
+    // ── role-based native file discovery + configurable budget ──
+    let mut candidates = Vec::new();
+    let mut scan_files: Vec<String> = Vec::new();
+    let mut roles_json: Vec<Value> = Vec::new();
+    let mut excluded_json: Vec<Value> = Vec::new();
+    let mut excluded_count = 0usize;
+    let mut selected_bytes = 0u64;
+    let mut budget_truncated = false;
+    if manifest_valid && !manifest_files.is_empty() {
+        let mut scanned = 0usize;
+        let mut role_bytes = 0u64;
+        for file in &manifest_files {
+            candidates.push(file.clone());
+            let size = file_size(root, file);
+            if scan_files.len() >= max_native_files
+                || selected_bytes.saturating_add(size) > max_total_bytes
+            {
+                budget_truncated = true;
+                continue;
+            }
+            scan_files.push(file.clone());
+            scanned += 1;
+            role_bytes += size;
+            selected_bytes += size;
+        }
+        roles_json.push(json!({
+            "role": "manifest",
+            "paths": ["bindings.json"],
+            "files": manifest_files.len(),
+            "scanned": scanned,
+            "bytes": role_bytes,
+            "status": if scanned < manifest_files.len() { "truncated" } else { "scanned" },
+        }));
+    } else if manifest_exists {
+        // 损坏/缺文件清单时不退回自动猜测，避免误确认。
+        roles_json.push(json!({
+            "role": "manifest",
+            "paths": ["bindings.json"],
+            "files": 0,
+            "scanned": 0,
+            "bytes": 0,
+            "status": "manifest_only",
+            "reason": "manifest exists; automatic native discovery disabled",
+        }));
+    } else {
+        let (roles, excluded, excluded_files, discovery_limited) = discover_auto_roles(
+            root,
+            cjpm.as_ref().and_then(|v| v.as_deref().ok()).unwrap_or(""),
+        );
+        if discovery_limited {
+            gaps.push(json!({"kind":"ffiNativeDiscoveryLimited","blocking":true,"limit":MAX_DISCOVERY_ENTRIES}));
+        }
+        excluded_json = excluded;
+        excluded_count = excluded_files;
+        for role in roles {
+            let discovered = role.files.len();
+            let mut scanned = 0usize;
+            let mut role_bytes = 0u64;
+            for file in role.files {
+                candidates.push(file.clone());
+                let size = file_size(root, &file);
+                if scan_files.len() >= max_native_files
+                    || selected_bytes.saturating_add(size) > max_total_bytes
+                {
+                    budget_truncated = true;
+                    continue;
+                }
+                scan_files.push(file);
+                scanned += 1;
+                role_bytes += size;
+                selected_bytes += size;
+            }
+            let status = if discovered == 0 {
+                role.empty_status
+            } else if scanned < discovered {
+                "truncated"
+            } else {
+                "scanned"
+            };
+            let mut entry = json!({
+                "role": role.role,
+                "paths": role.paths,
+                "files": discovered,
+                "scanned": scanned,
+                "bytes": role_bytes,
+                "status": status,
+            });
+            if discovered == 0 {
+                if let Some(reason) = role.empty_reason {
+                    entry["reason"] = json!(reason);
+                }
+            }
+            roles_json.push(entry);
+        }
+    }
+    if budget_truncated {
+        let discovered_files = roles_json
+            .iter()
+            .map(|r| r["files"].as_u64().unwrap_or(0) as usize)
+            .sum::<usize>();
+        gaps.push(json!({
+            "kind": "ffiNativeFileBudgetExhausted",
+            "limitFiles": max_native_files,
+            "limitBytes": max_total_bytes,
+            "discoveredFiles": discovered_files,
+            "scannedFiles": scan_files.len(),
+            "blocking": true,
+        }));
+        gaps.push(json!({
+                "kind": "ffiPrimaryNativeScanIncomplete",
+                "reason": "primary native files exceeded configured FFI file/byte budget; results are partial",
+                "limitFiles": max_native_files,
+                "limitBytes": max_total_bytes,
+                "discoveredFiles": discovered_files,
+                "scannedFiles": scan_files.len(),
+                "blocking": true,
+            }));
+    }
+    scan_files.sort();
+    scan_files.dedup();
+    let native_files_total = roles_json
+        .iter()
+        .map(|r| r["files"].as_u64().unwrap_or(0) as usize)
+        .sum::<usize>();
+    let scan_info = json!({
+        "roles": roles_json,
+        "excludedScopes": excluded_json,
+        "nativeFilesTotalEligible": native_files_total,
+        "nativeFilesScanned": scan_files.len(),
+        "nativeBytesScanned": selected_bytes,
+        "excludedNativeFiles": excluded_count,
+        "budget": {
+            "maxNativeFiles": max_native_files,
+            "maxTotalBytes": max_total_bytes,
+            "maxFfiNodes": max_nodes,
+            "maxManifestBytes": max_manifest_bytes,
+            "configurableEnv": [
+                "CODELATTICE_FFI_MAX_NATIVE_FILES",
+                "CODELATTICE_FFI_MAX_TOTAL_BYTES",
+                "CODELATTICE_FFI_MAX_NODES",
+                "CODELATTICE_FFI_MAX_MANIFEST_BYTES"
+            ]
+        }
+    });
+
+    let scan_incomplete = budget_truncated || gaps.iter().any(|g| g["blocking"] == true);
+    let mut hash = Sha256::new();
+    hash.update([scan_incomplete as u8]);
+    for path in candidates {
+        hash.update(path.as_bytes());
+        hash.update([0]);
+    }
+    for config in [bindings, cjpm] {
+        match config {
+            Some(Ok(text)) => {
+                hash.update([1]);
+                hash.update(text.as_bytes());
+            }
+            Some(Err(_)) => hash.update([2]),
+            None => hash.update([0]),
+        }
+        hash.update([0]);
+    }
+    hash.update(stamp_for(root, &scan_files));
+    ScanPlan {
+        files: scan_files,
+        stamp: format!("{:x}", hash.finalize()),
+        scan_incomplete,
+        manifest_entries,
+        manifest_valid,
+        scan_info,
+        gaps,
+    }
+}
+
 fn stamp_for(root: &Path, files: &[String]) -> String {
     let mut hash = Sha256::new();
-    let mut remaining =
-        env_u64("CODELATTICE_FFI_MAX_TOTAL_BYTES", DEFAULT_MAX_TOTAL_BYTES).max(16 * 1024 * 1024);
+    let mut remaining = env_u64("CODELATTICE_FFI_MAX_TOTAL_BYTES", DEFAULT_MAX_TOTAL_BYTES);
     for f in files {
         hash.update(f.as_bytes());
         hash.update([0]);
@@ -335,7 +645,14 @@ fn read_native(root: &Path, file: &str, remaining: &mut u64) -> Result<String, S
     if meta.len() > *remaining {
         return Err("native read budget exhausted".into());
     }
-    let bytes = std::fs::read(&real).map_err(|e| e.to_string())?;
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(&real)
+        .and_then(|f| f.take(remaining.saturating_add(1)).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > *remaining {
+        return Err("native read budget exhausted".into());
+    }
     *remaining = remaining.saturating_sub(bytes.len() as u64);
     String::from_utf8(bytes).map_err(|_| "native file is not UTF-8".into())
 }
@@ -348,6 +665,62 @@ fn location(fact: &Value) -> Value {
         "signature": fact["signature"],
         "externC": fact["externC"],
     })
+}
+
+/// 解析 canonical 签名的参数个数：ret 可能是 `ptr(T)`/`cptr(T)`，参数列表是
+/// 最后一个顶层平衡括号组（而不是第一个括号组）。
+fn signature_arity(sig: &str) -> Option<usize> {
+    let bytes = sig.as_bytes();
+    let mut depth = 0usize;
+    let mut group_start: Option<usize> = None;
+    let mut last_group: Option<(usize, usize)> = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'(' => {
+                if depth == 0 {
+                    group_start = Some(i);
+                }
+                depth += 1;
+            }
+            b')' => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(start) = group_start.take() {
+                        last_group = Some((start, i));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    let (start, end) = last_group?;
+    if end + 1 != bytes.len() {
+        return None;
+    }
+    let inner = sig[start + 1..end].trim();
+    if inner.is_empty() {
+        return Some(0);
+    }
+    let mut commas = 0usize;
+    let mut depth = 0usize;
+    for b in inner.bytes() {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => commas += 1,
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    Some(commas + 1)
 }
 fn one<'a>(v: &[&'a Value]) -> Option<&'a Value> {
     if let [x] = v {
@@ -404,18 +777,18 @@ struct RoleFiles {
     empty_reason: Option<&'static str>,
 }
 
-fn discover_auto_roles(root: &Path) -> (Vec<RoleFiles>, Vec<Value>, usize) {
+fn discover_auto_roles(root: &Path, cjpm: &str) -> (Vec<RoleFiles>, Vec<Value>, usize, bool) {
     let mut excluded_count = 0usize;
     let mut entries = MAX_DISCOVERY_ENTRIES;
     let mut roles: Vec<RoleFiles> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    let mut add_files = |files: Vec<String>, seen: &mut HashSet<String>| {
+    let add_files = |files: Vec<String>, seen: &mut HashSet<String>| {
         files
             .into_iter()
             .filter(|f| seen.insert(f.clone()))
             .collect::<Vec<_>>()
     };
-    let declared_paths = parse_cjpm_ffi_paths(root);
+    let declared_paths = parse_cjpm_ffi_paths(cjpm);
     if !declared_paths.is_empty() {
         let mut declared_files = Vec::new();
         for rel in &declared_paths {
@@ -493,7 +866,7 @@ fn discover_auto_roles(root: &Path) -> (Vec<RoleFiles>, Vec<Value>, usize) {
             "excluded": true,
         }));
     }
-    (roles, excluded, excluded_count)
+    (roles, excluded, excluded_count, entries == 0)
 }
 
 fn file_size(root: &Path, file: &str) -> u64 {
@@ -504,6 +877,7 @@ fn file_size(root: &Path, file: &str) -> u64 {
 
 struct ParsedNative {
     facts_by_name: HashMap<String, Vec<Value>>,
+    references_by_name: HashMap<String, Vec<Value>>,
     file_errors: Vec<Value>,
     read_errors: Vec<Value>,
     name_errors: HashMap<String, Vec<String>>,
@@ -541,9 +915,11 @@ pub(super) struct Index {
     pub limited: bool,
     stamp: String,
     files: Vec<String>,
-    stamp_files: Vec<String>,
+    scan_incomplete: bool,
     prepared: HashMap<String, Prepared>,
     target_names: HashSet<String>,
+    /// 仅 @C 导出且签名可解析的函数名；用于 token 预过滤后的原生调用点证据。
+    reference_names: HashSet<String>,
     manifest_exists: bool,
     manifest_valid: bool,
     manifest_entries: BTreeMap<String, Vec<Value>>,
@@ -563,9 +939,10 @@ impl Index {
             limited: false,
             stamp: String::new(),
             files: Vec::new(),
-            stamp_files: Vec::new(),
+            scan_incomplete: false,
             prepared: HashMap::new(),
             target_names: HashSet::new(),
+            reference_names: HashSet::new(),
             manifest_exists: false,
             manifest_valid: false,
             manifest_entries: BTreeMap::new(),
@@ -583,25 +960,49 @@ impl Index {
     }
 
     fn is_current(&self) -> bool {
-        if self.stamp_files.is_empty() || self.root.as_os_str().is_empty() {
-            return true;
-        }
-        stamp_for(&self.root, &self.stamp_files) == self.stamp
+        self.root.as_os_str().is_empty() || native_snapshot_stamp(&self.root) == self.stamp
     }
 
     fn ensure_parsed(&self) -> &ParsedNative {
         self.parsed.get_or_init(|| {
             let mut facts_by_name: HashMap<String, Vec<Value>> = HashMap::new();
+            let mut references_by_name: HashMap<String, Vec<Value>> = HashMap::new();
             let mut file_errors: Vec<Value> = Vec::new();
             let mut read_errors: Vec<Value> = Vec::new();
             let mut name_errors: HashMap<String, Vec<String>> = HashMap::new();
+            // 先在扫描范围内做有界宏名预扫描：宏可定义在被包含的头文件中，
+            // 必须共享标识符证据才能识别 DROP/PTR 等宏对声明/调用/参数的影响。
+            let mut shared_macros = HashMap::new();
+            {
+                let mut macro_remaining =
+                    env_u64("CODELATTICE_FFI_MAX_TOTAL_BYTES", DEFAULT_MAX_TOTAL_BYTES);
+                for file in &self.files {
+                    if let Ok(source) = read_native(&self.root, file, &mut macro_remaining) {
+                        for name in macro_names(&source) {
+                            *shared_macros.entry(name).or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
             let mut remaining = env_u64("CODELATTICE_FFI_MAX_TOTAL_BYTES", DEFAULT_MAX_TOTAL_BYTES);
             for file in &self.files {
                 match read_native(&self.root, file, &mut remaining) {
-                    Ok(source) => match parse_native_index(file, &source, &self.target_names) {
-                        Ok((found, errors, parse_errors, parse_error_count)) => {
+                    Ok(source) => match parse_native_index(
+                        file,
+                        &source,
+                        &self.target_names,
+                        &self.reference_names,
+                        &shared_macros,
+                    ) {
+                        Ok((found, references, errors, parse_errors, parse_error_count)) => {
                             for (name, mut values) in found {
                                 facts_by_name.entry(name).or_default().append(&mut values);
+                            }
+                            for (name, mut values) in references {
+                                references_by_name
+                                    .entry(name)
+                                    .or_default()
+                                    .append(&mut values);
                             }
                             for (name, reason) in errors {
                                 name_errors
@@ -633,8 +1034,32 @@ impl Index {
                     Err(reason) => read_errors.push(json!({"file": file, "reason": reason})),
                 }
             }
+            // 仅直接包含且声明本身具有 C 链接的头文件能补足跨文件证据。
+            for (name, refs) in &mut references_by_name {
+                for site in refs {
+                    if site["reason"] != "cpp_linkage_unproven" {
+                        continue;
+                    }
+                    let headers = site
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("includedHeaders")
+                        .unwrap_or_default();
+                    if facts_by_name.get(name).is_some_and(|facts| {
+                        facts.iter().any(|d| {
+                            d["role"] == "declaration"
+                                && d["externC"] == true
+                                && headers.as_array().is_some_and(|h| h.contains(&d["file"]))
+                        })
+                    }) {
+                        site["role"] = json!("call");
+                        site.as_object_mut().unwrap().remove("reason");
+                    }
+                }
+            }
             ParsedNative {
                 facts_by_name,
+                references_by_name,
                 file_errors,
                 read_errors,
                 name_errors,
@@ -648,6 +1073,7 @@ impl Index {
         parsed: &ParsedNative,
         current: bool,
         available: bool,
+        boundary: Option<&ProjectSourceBoundary>,
     ) -> Value {
         let explicit_list = self.manifest_entries.get(&prep.name);
         let explicit = explicit_list.and_then(|l| one(&l.iter().collect::<Vec<_>>()));
@@ -684,18 +1110,48 @@ impl Index {
             .get(&prep.external)
             .copied()
             .unwrap_or(0)
-            > 1
+            > usize::from(explicit.is_some())
         {
+            // 自动发现没有清单所有权，任何同名清单条目都与它冲突。
             reason.get_or_insert_with(|| "ambiguous external name in bindings.json".into());
         }
         if let Some(b) = explicit {
+            // 可选字段只有缺省时允许自动发现，显式 null 或错误类型不能回退。
+            if ["externalName", "header", "definition", "signature"]
+                .iter()
+                .any(|key| b.get(*key).is_some_and(|v| !v.is_string()))
+            {
+                reason.get_or_insert_with(|| "invalid manifest binding field type".into());
+            }
             if b["marker"].as_str() != Some(prep.marker.as_str()) {
                 reason.get_or_insert_with(|| "manifest marker mismatch".into());
+            }
+            // 显式 manifest signature 必须与仓颉签名一致；native 侧签名在下方
+            // 与同一 expected_sig 逐项核对，冲突时保持 unverified。
+            if let Some(raw) = b.get("signature") {
+                let matches_cangjie =
+                    raw.as_str().is_some() && raw.as_str() == prep.signature.as_deref();
+                if !matches_cangjie {
+                    reason.get_or_insert_with(|| {
+                        "manifest signature does not match Cangjie signature".into()
+                    });
+                }
             }
         }
         let props = &prep.node["properties"];
         if prep.marker == "foreign" && props["declarationOnly"] != true {
             reason.get_or_insert_with(|| "foreign declaration unexpectedly has a body".into());
+        }
+        if prep.marker == "@C" {
+            if let Some(definition) = explicit.and_then(|b| b.get("definition")) {
+                if !definition.as_str().is_some_and(|path| {
+                    Some(path) == props["sourcePath"].as_str() && self.root.join(path).is_file()
+                }) {
+                    reason.get_or_insert_with(|| {
+                        "manifest definition does not match Cangjie source".into()
+                    });
+                }
+            }
         }
         if prep.marker == "@C" && props["declarationOnly"] == true {
             reason.get_or_insert_with(|| "@C export must have a body".into());
@@ -715,17 +1171,66 @@ impl Index {
                 });
             }
         }
-        let facts = parsed
+        // 原生索引跨请求共享，只裁剪当前请求的证据，不改写共享快照。
+        let visible = |fact: &&Value| {
+            !boundary.is_some_and(|b| b.excludes_path(fact["file"].as_str().unwrap_or("")))
+        };
+        let facts: Vec<Value> = parsed
             .facts_by_name
             .get(&prep.external)
+            .into_iter()
+            .flatten()
+            .filter(visible)
             .cloned()
-            .unwrap_or_default();
+            .collect();
         let decls: Vec<&Value> = facts
             .iter()
             .filter(|f| f["role"] == "declaration")
             .collect();
         let defs: Vec<&Value> = facts.iter().filter(|f| f["role"] == "definition").collect();
+        let reference_facts: Vec<Value> = parsed
+            .references_by_name
+            .get(&prep.external)
+            .into_iter()
+            .flatten()
+            .filter(visible)
+            .cloned()
+            .collect();
+        let call_refs: Vec<&Value> = reference_facts
+            .iter()
+            .filter(|r| r["role"] == "call")
+            .collect();
+        let extern_refs: Vec<&Value> = reference_facts
+            .iter()
+            .filter(|r| r["role"] == "externDeclaration")
+            .collect();
+        // @C 导出：源码文件里的 extern 声明（含 C++ extern "C" 源码声明）用作
+        // caller 侧证据，不抢占唯一 header 声明；header 内声明仍按 header 处理。
+        let header_decls: Vec<&Value> = if prep.marker == "@C" {
+            decls
+                .iter()
+                .copied()
+                .filter(|d| {
+                    is_header(d["file"].as_str().unwrap_or(""))
+                        || (d["externSpecified"] != true && d["externCSourceDeclaration"] != true)
+                })
+                .collect()
+        } else {
+            decls.clone()
+        };
+        // @C 导出没有 header 声明时，退回到唯一的源码侧 extern 声明作为静态证据；
+        // 宏包装/签名不匹配仍由下方检查拒绝确认。
+        let export_decls: Vec<&Value> = if prep.marker == "@C" && header_decls.is_empty() {
+            extern_refs.clone()
+        } else {
+            header_decls.clone()
+        };
         let expected_sig = prep.signature.as_deref();
+        // 宏定义/宏调用/宏重定向一旦牵连目标，双向绑定都不展开宏，保守降级。
+        if reason.is_none() && reference_facts.iter().any(|r| r["macroWrapped"] == true) {
+            reason =
+                Some("native reference is macro-wrapped; macro expansion is not performed".into());
+        }
         if reason.is_none() {
             if prep.marker == "foreign" {
                 let decl = one(&decls);
@@ -777,15 +1282,15 @@ impl Index {
                 }
             } else {
                 // @C：Cangjie 实现 + native header 声明；native 侧不得有定义。
-                if decls.is_empty() {
+                if export_decls.is_empty() {
                     reason = Some("missing unique native header declaration".into());
-                } else if decls.len() > 1 {
+                } else if export_decls.len() > 1 {
                     reason = Some("ambiguous native header declarations".into());
                 }
                 if !defs.is_empty() {
                     reason = Some("native definition also present for @C export".into());
                 }
-                if let (Some(b), Some(decl)) = (explicit, one(&decls)) {
+                if let (Some(b), Some(decl)) = (explicit, one(&export_decls)) {
                     if let Some(header) = b["header"].as_str() {
                         if decl["file"].as_str() != Some(header) {
                             reason =
@@ -794,11 +1299,79 @@ impl Index {
                     }
                 }
                 if expected_sig.is_some()
-                    && decls
+                    && export_decls
                         .iter()
                         .any(|f| f["signature"].as_str() != expected_sig)
                 {
                     reason = Some("native signature does not match Cangjie signature".into());
+                }
+                // caller 侧 extern 声明必须与仓颉签名一致。
+                if expected_sig.is_some()
+                    && extern_refs
+                        .iter()
+                        .any(|f| f["signature"].as_str() != expected_sig)
+                {
+                    reason = Some("native signature does not match Cangjie signature".into());
+                }
+                // 间接调用 / 局部遮蔽 / 参数个数不匹配：无法证明直接绑定，保持 unverified。
+                if reason.is_none() && reference_facts.iter().any(|r| r["role"] == "indirect") {
+                    reason = Some(
+                        "native call site is shadowed or indirect; direct binding is unproven"
+                            .into(),
+                    );
+                }
+                if reason.is_none() {
+                    if let Some(expected_arity) = expected_sig.and_then(signature_arity) {
+                        let arity_mismatch = call_refs.iter().any(|r| {
+                            r["argumentCount"]
+                                .as_u64()
+                                .is_some_and(|count| count as usize != expected_arity)
+                        });
+                        if arity_mismatch {
+                            reason = Some(
+                                "native call site arity does not match Cangjie signature".into(),
+                            );
+                        }
+                    }
+                }
+                // 无法求值的祖先条件、或双方平台集合已知且不相交时拒绝确认。
+                let platform_refs: Vec<&Value> = reference_facts
+                    .iter()
+                    .filter(|r| {
+                        matches!(
+                            r["role"].as_str(),
+                            Some("call" | "macro" | "indirect" | "externDeclaration")
+                        )
+                    })
+                    .collect();
+                if reason.is_none()
+                    && platform_refs
+                        .iter()
+                        .any(|r| r["platformStatus"] == "unknown")
+                {
+                    reason = Some("native reference platform condition cannot be verified".into());
+                }
+                if reason.is_none() {
+                    if let Some(cj_platforms) = prep.platforms.as_ref() {
+                        let platform_mismatch = platform_refs.iter().any(|r| {
+                            if r["platformStatus"] != "known" {
+                                return false;
+                            }
+                            let Some(platforms) = r["platforms"].as_array() else {
+                                return false;
+                            };
+                            !platforms
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .any(|p| cj_platforms.iter().any(|c| c == p))
+                        });
+                        if platform_mismatch {
+                            reason = Some(
+                                "native caller platform condition does not match Cangjie declaration platform"
+                                    .into(),
+                            );
+                        }
+                    }
                 }
             }
             if let Some(b) = explicit {
@@ -816,6 +1389,13 @@ impl Index {
                 }
             }
         }
+        if self.scan_incomplete || !parsed.read_errors.is_empty() {
+            reason.get_or_insert_with(|| "native scan incomplete".into());
+        }
+        // 节点被截断时未扫描的声明仍可能占用同一外部名。
+        if self.limited {
+            reason.get_or_insert_with(|| "FFI index incomplete; uniqueness unproven".into());
+        }
         let confirmed = reason.is_none() && available;
         if confirmed {
             basis.push(match prep.marker.as_str() {
@@ -830,7 +1410,12 @@ impl Index {
                 "platform_condition_checked",
             ]);
         }
-        let header = one(&decls).map(location);
+        let header_decls_output: &[&Value] = if prep.marker == "@C" {
+            &export_decls
+        } else {
+            &decls
+        };
+        let header = one(header_decls_output).map(location);
         let definition = if prep.marker == "foreign" {
             one(&defs).map(location)
         } else {
@@ -863,6 +1448,45 @@ impl Index {
             "bindingSource": source,
             "runtimeVerified": false,
         });
+        if prep.marker == "@C" {
+            let native_callers: Vec<Value> = reference_facts
+                .iter()
+                .filter(|r| matches!(r["role"].as_str(), Some("call" | "macro" | "indirect")))
+                .map(|r| {
+                    json!({
+                        "file": r["file"],
+                        "line": r["line"],
+                        "column": r["column"],
+                        "role": r["role"],
+                        "reason": r["reason"],
+                        "argumentCount": r["argumentCount"],
+                        "condition": r["condition"],
+                        "platformStatus": r["platformStatus"],
+                        "platforms": r["platforms"],
+                        "macroWrapped": r["macroWrapped"],
+                    })
+                })
+                .collect();
+            let native_extern_declarations: Vec<Value> = reference_facts
+                .iter()
+                .filter(|r| r["role"] == "externDeclaration")
+                .map(|r| {
+                    json!({
+                        "file": r["file"],
+                        "line": r["line"],
+                        "role": r["role"],
+                        "signature": r["signature"],
+                        "externC": r["externC"],
+                        "condition": r["condition"],
+                        "platformStatus": r["platformStatus"],
+                        "platforms": r["platforms"],
+                        "macroWrapped": r["macroWrapped"],
+                    })
+                })
+                .collect();
+            item["nativeCallers"] = json!(native_callers);
+            item["nativeExternDeclarations"] = json!(native_extern_declarations);
+        }
         if !current {
             item["status"] = json!("stale");
             item["reason"] = json!("ffiSnapshotStale");
@@ -887,14 +1511,7 @@ impl Index {
             return Self::empty();
         }
         let available = native_available();
-        let max_native_files =
-            env_usize("CODELATTICE_FFI_MAX_NATIVE_FILES", DEFAULT_MAX_NATIVE_FILES);
         let max_nodes = env_usize("CODELATTICE_FFI_MAX_NODES", DEFAULT_MAX_FFI_NODES);
-        let max_total_bytes = env_u64("CODELATTICE_FFI_MAX_TOTAL_BYTES", DEFAULT_MAX_TOTAL_BYTES);
-        let max_manifest_bytes = env_u64(
-            "CODELATTICE_FFI_MAX_MANIFEST_BYTES",
-            DEFAULT_MAX_MANIFEST_BYTES,
-        );
         let mut gaps: Vec<Value> = Vec::new();
         let mut limited = false;
         let configured = manifest_exists;
@@ -917,210 +1534,24 @@ impl Index {
             ffi_nodes.truncate(max_nodes);
         }
 
-        let mut manifest_valid = false;
-        let mut manifest_entries: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-        let mut manifest_files: Vec<String> = Vec::new();
-        if manifest_exists {
-            match std::fs::metadata(&manifest_path) {
-                Ok(m) if m.len() > max_manifest_bytes => gaps.push(json!({
-                    "kind": "ffiManifestTooLarge",
-                    "file": "bindings.json",
-                    "blocking": true,
-                })),
-                _ => match std::fs::read(&manifest_path)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                {
-                    Some(raw) if raw["project"].as_str() == Some(".") => {
-                        manifest_valid = true;
-                        if let Some(files) = raw["files"].as_array() {
-                            for f in files.iter().filter_map(Value::as_str) {
-                                if let Some(clean) = clean_rel(f) {
-                                    if !manifest_files.contains(&clean) {
-                                        manifest_files.push(clean);
-                                    }
-                                } else {
-                                    gaps.push(json!({
-                                        "kind": "ffiManifestInvalidPath",
-                                        "file": f,
-                                        "blocking": true,
-                                    }));
-                                }
-                            }
-                        } else {
-                            gaps.push(json!({
-                                "kind": "ffiManifestMissingFiles",
-                                "blocking": true,
-                            }));
-                        }
-                        if let Some(bindings) = raw["bindings"].as_array() {
-                            for binding in bindings {
-                                if let Some(name) = binding["name"].as_str() {
-                                    manifest_entries
-                                        .entry(name.to_string())
-                                        .or_default()
-                                        .push(binding.clone());
-                                }
-                            }
-                        }
-                    }
-                    Some(_) => gaps.push(json!({
-                        "kind": "ffiManifestProjectMismatch",
-                        "reason": "bindings.json project must be . for this root",
-                        "blocking": true,
-                    })),
-                    None => gaps.push(json!({
-                        "kind": "ffiManifestInvalid",
-                        "file": "bindings.json",
-                        "blocking": true,
-                    })),
-                },
-            }
-        }
-
-        // ── role-based native file discovery + configurable budget ──
-        let mut scan_files: Vec<String> = Vec::new();
-        let mut roles_json: Vec<Value> = Vec::new();
-        let mut excluded_json: Vec<Value> = Vec::new();
-        let mut excluded_count = 0usize;
-        let mut selected_bytes = 0u64;
-        let mut budget_truncated = false;
-        if manifest_valid && !manifest_files.is_empty() {
-            let mut scanned = 0usize;
-            let mut role_bytes = 0u64;
-            for file in &manifest_files {
-                let size = file_size(root, file);
-                if scan_files.len() >= max_native_files
-                    || selected_bytes.saturating_add(size) > max_total_bytes
-                {
-                    budget_truncated = true;
-                    continue;
-                }
-                scan_files.push(file.clone());
-                scanned += 1;
-                role_bytes += size;
-                selected_bytes += size;
-            }
-            roles_json.push(json!({
-                "role": "manifest",
-                "paths": ["bindings.json"],
-                "files": manifest_files.len(),
-                "scanned": scanned,
-                "bytes": role_bytes,
-                "status": if scanned < manifest_files.len() { "truncated" } else { "scanned" },
-            }));
-        } else if manifest_exists && (manifest_valid || !manifest_valid) {
-            // 损坏/缺文件清单时不退回自动猜测，避免误确认。
-            roles_json.push(json!({
-                "role": "manifest",
-                "paths": ["bindings.json"],
-                "files": 0,
-                "scanned": 0,
-                "bytes": 0,
-                "status": "manifest_only",
-                "reason": "manifest exists; automatic native discovery disabled",
-            }));
-        } else {
-            let (roles, excluded, excluded_files) = discover_auto_roles(root);
-            excluded_json = excluded;
-            excluded_count = excluded_files;
-            for role in roles {
-                let discovered = role.files.len();
-                let mut scanned = 0usize;
-                let mut role_bytes = 0u64;
-                for file in role.files {
-                    let size = file_size(root, &file);
-                    if scan_files.len() >= max_native_files
-                        || selected_bytes.saturating_add(size) > max_total_bytes
-                    {
-                        budget_truncated = true;
-                        continue;
-                    }
-                    scan_files.push(file);
-                    scanned += 1;
-                    role_bytes += size;
-                    selected_bytes += size;
-                }
-                let status = if discovered == 0 {
-                    role.empty_status
-                } else if scanned < discovered {
-                    "truncated"
-                } else {
-                    "scanned"
-                };
-                let mut entry = json!({
-                    "role": role.role,
-                    "paths": role.paths,
-                    "files": discovered,
-                    "scanned": scanned,
-                    "bytes": role_bytes,
-                    "status": status,
-                });
-                if discovered == 0 {
-                    if let Some(reason) = role.empty_reason {
-                        entry["reason"] = json!(reason);
-                    }
-                }
-                roles_json.push(entry);
-            }
-        }
-        if budget_truncated {
-            limited = true;
-            let discovered_files = roles_json
-                .iter()
-                .map(|r| r["files"].as_u64().unwrap_or(0) as usize)
-                .sum::<usize>();
-            gaps.push(json!({
-                "kind": "ffiNativeFileBudgetExhausted",
-                "limitFiles": max_native_files,
-                "limitBytes": max_total_bytes,
-                "discoveredFiles": discovered_files,
-                "scannedFiles": scan_files.len(),
-                "blocking": true,
-            }));
-            gaps.push(json!({
-                "kind": "ffiPrimaryNativeScanIncomplete",
-                "reason": "primary native files exceeded configured FFI file/byte budget; results are partial",
-                "limitFiles": max_native_files,
-                "limitBytes": max_total_bytes,
-                "discoveredFiles": discovered_files,
-                "scannedFiles": scan_files.len(),
-                "blocking": true,
-            }));
-        }
-        scan_files.sort();
-        scan_files.dedup();
-        let native_files_total = roles_json
-            .iter()
-            .map(|r| r["files"].as_u64().unwrap_or(0) as usize)
-            .sum::<usize>();
-        let scan_info = json!({
-            "roles": roles_json,
-            "excludedScopes": excluded_json,
-            "nativeFilesTotalEligible": native_files_total,
-            "nativeFilesScanned": scan_files.len(),
-            "nativeBytesScanned": selected_bytes,
-            "excludedNativeFiles": excluded_count,
-            "ffiNodesTotal": total_ffi_nodes,
-            "ffiNodesPrepared": ffi_nodes.len(),
-            "budget": {
-                "maxNativeFiles": max_native_files,
-                "maxTotalBytes": max_total_bytes,
-                "maxFfiNodes": max_nodes,
-                "maxManifestBytes": max_manifest_bytes,
-                "configurableEnv": [
-                    "CODELATTICE_FFI_MAX_NATIVE_FILES",
-                    "CODELATTICE_FFI_MAX_TOTAL_BYTES",
-                    "CODELATTICE_FFI_MAX_NODES",
-                    "CODELATTICE_FFI_MAX_MANIFEST_BYTES"
-                ]
-            }
-        });
-
+        let ScanPlan {
+            stamp,
+            files: scan_files,
+            manifest_valid,
+            manifest_entries,
+            mut scan_info,
+            scan_incomplete,
+            gaps: scan_gaps,
+        } = scan_plan(root);
+        gaps.extend(scan_gaps);
+        limited |= scan_incomplete;
+        scan_info["ffiNodesTotal"] = json!(total_ffi_nodes);
+        scan_info["ffiNodesPrepared"] = json!(ffi_nodes.len());
         // ── prepare all FFI nodes (bounded by configurable max_nodes); native facts lazily ──
         let mut prepared: HashMap<String, Prepared> = HashMap::new();
         let mut ext_counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut target_names: HashSet<String> = HashSet::new();
+        let mut reference_names: HashSet<String> = HashSet::new();
         for node in &ffi_nodes {
             let props = &node["properties"];
             let Some(marker) = abi_marker(node) else {
@@ -1163,6 +1594,9 @@ impl Index {
             };
             let signature = expected_cangjie_signature(props);
             target_names.insert(external.clone());
+            if marker == "@C" && props["symbolKind"] == "function" && signature.is_some() {
+                reference_names.insert(external.clone());
+            }
             if let Some(id) = node["id"].as_str() {
                 prepared.insert(
                     id.to_string(),
@@ -1183,28 +1617,11 @@ impl Index {
         let mut manifest_external_counts: BTreeMap<String, usize> = BTreeMap::new();
         for list in manifest_entries.values() {
             for b in list {
-                if let Some(ext) = b["externalName"].as_str() {
+                if let Some(ext) = b["externalName"].as_str().or_else(|| b["name"].as_str()) {
                     *manifest_external_counts.entry(ext.to_string()).or_insert(0) += 1;
                 }
             }
-            if list.len() > 1 {
-                if let Some(name) = list[0]["name"].as_str() {
-                    *manifest_external_counts
-                        .entry(name.to_string())
-                        .or_insert(0) += 2;
-                }
-            }
         }
-        let mut stamp_files = scan_files.clone();
-        if manifest_exists {
-            stamp_files.push("bindings.json".to_string());
-            stamp_files.push("cjpm.toml".to_string());
-        } else if root.join("cjpm.toml").is_file() {
-            stamp_files.push("cjpm.toml".to_string());
-        }
-        stamp_files.sort();
-        stamp_files.dedup();
-        let stamp = stamp_for(root, &stamp_files);
         Self {
             root: root.to_path_buf(),
             available,
@@ -1213,9 +1630,10 @@ impl Index {
             limited,
             stamp,
             files: scan_files,
-            stamp_files,
+            scan_incomplete,
             prepared,
             target_names,
+            reference_names,
             manifest_exists,
             manifest_valid,
             manifest_entries,
@@ -1231,14 +1649,25 @@ impl Index {
         let id = node["id"].as_str().unwrap_or("");
         let direct_prep = self.prepared.get(id);
         let mut dep_preps: Vec<&Prepared> = Vec::new();
+        let mut missing_foreign = false;
         for edge in gv.edges_from(id, Some("CALLS")) {
             if let Some(target) = edge["target"].as_str() {
                 if let Some(prep) = self.prepared.get(target).filter(|p| p.marker == "foreign") {
                     dep_preps.push(prep);
+                } else if self.limited
+                    && gv
+                        .nodes_by_id
+                        .get(target)
+                        .is_some_and(|n| abi_marker(n) == Some("foreign"))
+                {
+                    // 只给确实调用了未收录 foreign 的节点降级，避免无关查询触发全量原生扫描。
+                    missing_foreign = true;
                 }
             }
         }
-        let relevant = direct_prep.is_some()
+        // 索引截断也会漏掉被调 foreign，必须把 blocking gap 传递给比较层。
+        let relevant = missing_foreign
+            || direct_prep.is_some()
             || !dep_preps.is_empty()
             || abi_marker(node).is_some()
             || self.configured;
@@ -1285,12 +1714,26 @@ impl Index {
             }));
         }
         let direct_json: Vec<Value> = direct_prep
-            .map(|prep| self.binding_json(prep, parsed, current, self.available))
+            .map(|prep| {
+                self.binding_json(
+                    prep,
+                    parsed,
+                    current,
+                    self.available,
+                    gv.source_boundary.as_ref(),
+                )
+            })
             .into_iter()
             .collect();
         let mut dependencies: Vec<Value> = Vec::new();
         for prep in dep_preps {
-            let binding = self.binding_json(prep, parsed, current, self.available);
+            let binding = self.binding_json(
+                prep,
+                parsed,
+                current,
+                self.available,
+                gv.source_boundary.as_ref(),
+            );
             dependencies.push(json!({
                 "fromSymbolId": id,
                 "foreignDeclarationId": prep.node["id"].as_str().unwrap_or(""),
@@ -1318,6 +1761,8 @@ impl Index {
             } else {
                 "unverified"
             }
+        } else if missing_foreign {
+            "dependency_unverified"
         } else if !dependencies.is_empty() {
             let confirmed = dependencies
                 .iter()
@@ -1362,6 +1807,79 @@ impl Index {
 ))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signature_arity_uses_last_top_level_parameter_list() {
+        assert_eq!(signature_arity("ptr(u8)()"), Some(0));
+        assert_eq!(signature_arity("ptr(u8)(i32)"), Some(1));
+        assert_eq!(signature_arity("ptr(u8)(i32,i32)"), Some(2));
+        assert_eq!(signature_arity("cptr(void)()"), Some(0));
+        assert_eq!(signature_arity("i32(ptr(u64),ptr(u32))"), Some(2));
+        assert_eq!(signature_arity("i32()"), Some(0));
+        assert_eq!(signature_arity("i32(i32"), None);
+    }
+
+    #[test]
+    fn pointer_return_arity_accepts_zero_two_and_rejects_mismatch() {
+        let probe = |sig: &str, header: &str, body: &str| -> Value {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            std::fs::create_dir_all(root.join("native")).unwrap();
+            std::fs::write(root.join("native/api.h"), header).unwrap();
+            std::fs::write(root.join("native/host.c"), body).unwrap();
+            let node = cj_node(
+                "cj-push",
+                "cj_push",
+                "@C",
+                "src/main.cj",
+                9,
+                json!({ "signature": sig }),
+            );
+            let gv = build_gv(root, vec![node], vec![]);
+            gv.ffi
+                .evidence_for(&gv, gv.nodes_by_id.get("cj-push").unwrap())["bindings"][0]
+                .clone()
+        };
+        let valid_zero = probe(
+            "(): CPointer<UInt8>",
+            "uint8_t *cj_push(void);\n",
+            "#include \"api.h\"\nuint8_t *host(void) { return cj_push(); }\n",
+        );
+        assert_eq!(valid_zero["status"], "confirmed", "{valid_zero:#}");
+        let invalid_one = probe(
+            "(): CPointer<UInt8>",
+            "uint8_t *cj_push(void);\n",
+            "#include \"api.h\"\nuint8_t *host(void) { return cj_push(1); }\n",
+        );
+        assert_eq!(invalid_one["status"], "unverified", "{invalid_one:#}");
+        let valid_two = probe(
+            "(x: Int32, y: Int32): CPointer<UInt8>",
+            "uint8_t *cj_push(int32_t x, int32_t y);\n",
+            "#include \"api.h\"\nuint8_t *host(void) { return cj_push(1, 2); }\n",
+        );
+        assert_eq!(valid_two["status"], "confirmed", "{valid_two:#}");
+        let valid_one = probe(
+            "(x: Int32): CPointer<UInt8>",
+            "uint8_t *cj_push(int32_t x);\n",
+            "#include \"api.h\"\nuint8_t *host(void) { return cj_push(1); }\n",
+        );
+        assert_eq!(valid_one["status"], "confirmed", "{valid_one:#}");
+        let invalid_one_missing = probe(
+            "(x: Int32): CPointer<UInt8>",
+            "uint8_t *cj_push(int32_t x);\n",
+            "#include \"api.h\"\nuint8_t *host(void) { return cj_push(); }\n",
+        );
+        assert_eq!(
+            invalid_one_missing["status"], "unverified",
+            "{invalid_one_missing:#}"
+        );
+        let invalid_two = probe(
+            "(x: Int32, y: Int32): CPointer<UInt8>",
+            "uint8_t *cj_push(int32_t x, int32_t y);\n",
+            "#include \"api.h\"\nuint8_t *host(void) { return cj_push(1); }\n",
+        );
+        assert_eq!(invalid_two["status"], "unverified", "{invalid_two:#}");
+    }
 
     fn cj_node(id: &str, name: &str, marker: &str, file: &str, line: u64, extra: Value) -> Value {
         let mut props = json!({
@@ -1938,5 +2456,505 @@ mod tests {
             .unwrap()
             .iter()
             .any(|g| g["kind"] == "ffiPrimaryNativeScanIncomplete" && g["blocking"] == true));
+    }
+
+    #[test]
+    fn c_export_native_callers_conditions_and_refusals() {
+        // 正向：header 声明 + 源码 extern 声明 + 真实直接调用；extern 不抢占唯一 header。
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("native")).unwrap();
+        std::fs::write(
+            root.join("native/gui.h"),
+            "int32_t cj_push(int32_t value);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("native/use.c"),
+            "extern int32_t cj_push(int32_t value);\nint32_t host(void) { return cj_push(7); }\n",
+        )
+        .unwrap();
+        let push = cj_node("cj-push", "cj_push", "@C", "src/main.cj", 9, json!({}));
+        let gv = build_gv(root, vec![push], vec![]);
+        let ffi = gv
+            .ffi
+            .evidence_for(&gv, gv.nodes_by_id.get("cj-push").unwrap());
+        assert!(ffi["status"] == "confirmed", "ffi={ffi:#}");
+        let binding = &ffi["bindings"][0];
+        assert_eq!(binding["status"], "confirmed");
+        assert_eq!(binding["header"]["file"], "native/gui.h");
+        assert_eq!(binding["nativeCallers"][0]["file"], "native/use.c");
+        assert_eq!(binding["nativeCallers"][0]["line"], 2);
+        assert_eq!(binding["nativeCallers"][0]["role"], "call");
+        assert_eq!(binding["nativeCallers"][0]["macroWrapped"], false);
+        assert_eq!(
+            binding["nativeExternDeclarations"][0]["file"],
+            "native/use.c"
+        );
+        assert_eq!(
+            binding["nativeExternDeclarations"][0]["signature"],
+            "i32(i32)"
+        );
+
+        // 宏包装：拒绝确认，不展开宏。
+        let dir_macro = tempfile::tempdir().unwrap();
+        let root_macro = dir_macro.path();
+        std::fs::create_dir_all(root_macro.join("native")).unwrap();
+        std::fs::write(
+            root_macro.join("native/gui.h"),
+            "int32_t cj_push(int32_t value);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root_macro.join("native/macro.c"),
+            "#define CALL_PUSH(x) cj_push(x)\nint32_t host(int32_t v) { return CALL_PUSH(v); }\n",
+        )
+        .unwrap();
+        let push_macro = cj_node("cj-push", "cj_push", "@C", "src/main.cj", 9, json!({}));
+        let gv_macro = build_gv(root_macro, vec![push_macro], vec![]);
+        let ffi_macro = gv_macro
+            .ffi
+            .evidence_for(&gv_macro, gv_macro.nodes_by_id.get("cj-push").unwrap());
+        assert_eq!(ffi_macro["status"], "unverified", "ffi={ffi_macro:#}");
+        assert!(ffi_macro["bindings"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("macro-wrapped"));
+        assert!(ffi_macro["bindings"][0]["nativeCallers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["macroWrapped"] == true));
+
+        // 平台条件：Cangjie Linux + native #ifdef _WIN32 不相交 -> 拒绝；Windows -> 确认并附条件。
+        let dir_plat = tempfile::tempdir().unwrap();
+        let root_plat = dir_plat.path();
+        std::fs::create_dir_all(root_plat.join("native")).unwrap();
+        std::fs::write(
+            root_plat.join("native/gui.h"),
+            "int32_t cj_push(int32_t value);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root_plat.join("native/use_win.c"),
+            "#ifdef _WIN32\nint32_t host(void) { return cj_push(1); }\n#endif\n",
+        )
+        .unwrap();
+        let linux_node = cj_node(
+            "cj-push",
+            "cj_push",
+            "@C",
+            "src/main.cj",
+            9,
+            json!({
+                "condition": "@When[os == \"Linux\"]",
+                "platformStatus": "known",
+                "platforms": ["Linux"],
+            }),
+        );
+        let gv_linux = build_gv(root_plat, vec![linux_node], vec![]);
+        let ffi_linux = gv_linux
+            .ffi
+            .evidence_for(&gv_linux, gv_linux.nodes_by_id.get("cj-push").unwrap());
+        assert_eq!(ffi_linux["status"], "unverified", "ffi={ffi_linux:#}");
+        assert!(ffi_linux["bindings"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("platform"));
+
+        let win_node = cj_node(
+            "cj-push",
+            "cj_push",
+            "@C",
+            "src/main.cj",
+            9,
+            json!({
+                "condition": "@When[os == \"Windows\"]",
+                "platformStatus": "known",
+                "platforms": ["Windows"],
+            }),
+        );
+        let gv_win = build_gv(root_plat, vec![win_node], vec![]);
+        let ffi_win = gv_win
+            .ffi
+            .evidence_for(&gv_win, gv_win.nodes_by_id.get("cj-push").unwrap());
+        assert!(ffi_win["status"] == "confirmed", "ffi={ffi_win:#}");
+        assert_eq!(
+            ffi_win["bindings"][0]["nativeCallers"][0]["platformStatus"],
+            "known"
+        );
+        assert_eq!(
+            ffi_win["bindings"][0]["nativeCallers"][0]["platforms"],
+            json!(["Windows"])
+        );
+        assert_eq!(
+            ffi_win["bindings"][0]["nativeCallers"][0]["condition"],
+            "#ifdef _WIN32"
+        );
+
+        // caller 侧 extern 声明签名不匹配 -> 拒绝确认。
+        let dir_sig = tempfile::tempdir().unwrap();
+        let root_sig = dir_sig.path();
+        std::fs::create_dir_all(root_sig.join("native")).unwrap();
+        std::fs::write(
+            root_sig.join("native/gui.h"),
+            "int32_t cj_push(int32_t value);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root_sig.join("native/use_bad.c"),
+            "extern int32_t cj_push(int64_t value);\n",
+        )
+        .unwrap();
+        let push_sig = cj_node("cj-push", "cj_push", "@C", "src/main.cj", 9, json!({}));
+        let gv_sig = build_gv(root_sig, vec![push_sig], vec![]);
+        let ffi_sig = gv_sig
+            .ffi
+            .evidence_for(&gv_sig, gv_sig.nodes_by_id.get("cj-push").unwrap());
+        assert_eq!(ffi_sig["status"], "unverified", "ffi={ffi_sig:#}");
+        assert!(ffi_sig["bindings"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("signature"));
+
+        // 仅源码侧 extern 声明 + 真实调用（无 header）：唯一签名匹配时同样确认并附调用证据。
+        let dir_extern_only = tempfile::tempdir().unwrap();
+        let root_extern_only = dir_extern_only.path();
+        std::fs::create_dir_all(root_extern_only.join("native")).unwrap();
+        std::fs::write(
+            root_extern_only.join("native/use_only.c"),
+            "extern int32_t cj_push(int32_t value);\nint32_t host(void) { return cj_push(5); }\n",
+        )
+        .unwrap();
+        let push_extern = cj_node("cj-push", "cj_push", "@C", "src/main.cj", 9, json!({}));
+        let gv_extern = build_gv(root_extern_only, vec![push_extern], vec![]);
+        let ffi_extern = gv_extern
+            .ffi
+            .evidence_for(&gv_extern, gv_extern.nodes_by_id.get("cj-push").unwrap());
+        assert!(ffi_extern["status"] == "confirmed", "ffi={ffi_extern:#}");
+        assert_eq!(
+            ffi_extern["bindings"][0]["header"]["file"],
+            "native/use_only.c"
+        );
+        assert_eq!(ffi_extern["bindings"][0]["nativeCallers"][0]["line"], 2);
+        assert_eq!(
+            ffi_extern["bindings"][0]["nativeExternDeclarations"][0]["line"],
+            1
+        );
+
+        // 定宽标量 + 单层标量指针的真实 CJGUI 形状：UInt64/Float64/CPointer<UInt64>。
+        let dir_ptr = tempfile::tempdir().unwrap();
+        let root_ptr = dir_ptr.path();
+        std::fs::create_dir_all(root_ptr.join("native")).unwrap();
+        std::fs::write(
+            root_ptr.join("native/gui.h"),
+            "int32_t cjgui_poll(uint64_t session, double *outValue, uint32_t *outWidth);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root_ptr.join("native/use_ptr.c"),
+            "extern int32_t cjgui_poll(uint64_t session, double *outValue, uint32_t *outWidth);\nint32_t host(uint64_t session, double *outValue, uint32_t *outWidth) {\n    return cjgui_poll(session, outValue, outWidth);\n}\n",
+        )
+        .unwrap();
+        let poll = cj_node(
+            "cj-poll",
+            "cjgui_poll",
+            "@C",
+            "src/main.cj",
+            12,
+            json!({
+                "signature": "(session: UInt64, outValue: CPointer<Float64>, outWidth: CPointer<UInt32>): Int32",
+            }),
+        );
+        let gv_ptr = build_gv(root_ptr, vec![poll], vec![]);
+        let ffi_ptr = gv_ptr
+            .ffi
+            .evidence_for(&gv_ptr, gv_ptr.nodes_by_id.get("cj-poll").unwrap());
+        assert!(ffi_ptr["status"] == "confirmed", "ffi={ffi_ptr:#}");
+        assert_eq!(
+            ffi_ptr["bindings"][0]["signature"],
+            "i32(u64,ptr(f64),ptr(u32))"
+        );
+    }
+    #[test]
+    fn b2_ffi_rework_const_macro_call_precision_and_platform() {
+        let probe = |marker: &str,
+                     sig: Option<&str>,
+                     header: Option<&str>,
+                     body: Option<&str>,
+                     ext: &str|
+         -> Value {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            std::fs::create_dir_all(root.join("native")).unwrap();
+            if let Some(header) = header {
+                std::fs::write(root.join("native/api.h"), header).unwrap();
+            }
+            if let Some(body) = body {
+                std::fs::write(root.join(format!("native/host.{ext}")), body).unwrap();
+            }
+            let extra = sig
+                .map(|s| json!({"signature": s}))
+                .unwrap_or_else(|| json!({}));
+            let node = cj_node("cj-push", "cj_push", marker, "src/main.cj", 9, extra);
+            let gv = build_gv(root, vec![node], vec![]);
+            let ffi = gv
+                .ffi
+                .evidence_for(&gv, gv.nodes_by_id.get("cj-push").unwrap());
+            ffi["bindings"][0].clone()
+        };
+        let inc = "#include <stdint.h>\n#include \"api.h\"\n";
+        let call = "int32_t host(void) { return cj_push(7); }\n";
+        let export_sig = |p: &str| format!("(v: {p}): Int32");
+        // 普通正向基线。
+        let ok = probe(
+            "@C",
+            Some(&export_sig("Int32")),
+            Some("int32_t cj_push(int32_t value);\n"),
+            Some(&format!("{inc}{call}")),
+            "c",
+        );
+        assert_eq!(ok["status"], "confirmed", "{ok:#}");
+
+        // const 指针参数/返回/声明冲突一律 unverified。
+        let const_param = probe(
+            "@C",
+            Some(&export_sig("CPointer<UInt8>")),
+            Some("int32_t cj_push(const uint8_t *p);\n"),
+            None,
+            "c",
+        );
+        assert_eq!(const_param["status"], "unverified", "{const_param:#}");
+        let const_post = probe(
+            "@C",
+            Some(&export_sig("CPointer<UInt8>")),
+            Some("int32_t cj_push(uint8_t const *p);\n"),
+            None,
+            "c",
+        );
+        assert_eq!(const_post["status"], "unverified", "{const_post:#}");
+        let const_ret = probe(
+            "foreign",
+            Some("( ): CPointer<UInt8>"),
+            Some("const uint8_t *cj_push(void);\n"),
+            Some("const uint8_t *cj_push(void) { return 0; }\n"),
+            "c",
+        );
+        assert_eq!(const_ret["status"], "unverified", "{const_ret:#}");
+        let decl_conflict = probe(
+            "foreign",
+            Some("(p: CPointer<UInt8>): Unit"),
+            Some("void cj_push(const uint8_t *p);\n"),
+            Some("void cj_push(uint8_t *p) {}\n"),
+            "c",
+        );
+        assert_eq!(decl_conflict["status"], "unverified", "{decl_conflict:#}");
+        assert!(decl_conflict["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("signature"));
+
+        // 宏：DROP 包裹调用、PTR 隐藏双指针、宏重命名目标均 unverified；宏字符串不误伤。
+        let drop_macro = probe(
+            "@C",
+            Some(&export_sig("Int32")),
+            Some("int32_t cj_push(int32_t value);\n"),
+            Some(&format!(
+                "{inc}#define DROP(x) 0\nint32_t host(void) {{ return DROP(cj_push(7)); }}\n"
+            )),
+            "c",
+        );
+        assert_eq!(drop_macro["status"], "unverified", "{drop_macro:#}");
+        assert!(drop_macro["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("macro-wrapped"));
+        let hidden_star = probe(
+            "@C",
+            Some(&export_sig("CPointer<UInt8>")),
+            Some("#define PTR *\nint32_t cj_push(uint8_t *PTR);\n"),
+            None,
+            "c",
+        );
+        assert_eq!(hidden_star["status"], "unverified", "{hidden_star:#}");
+        let renamed = probe(
+            "foreign",
+            Some("(v: Int32): Int32"),
+            Some("int32_t cj_push(int32_t value);\n"),
+            Some("#define cj_push another_symbol\nint32_t cj_push(int32_t v) { return v; }\n"),
+            "c",
+        );
+        assert_eq!(renamed["status"], "unverified", "{renamed:#}");
+        let macro_string = probe(
+            "@C",
+            Some(&export_sig("Int32")),
+            Some("int32_t cj_push(int32_t value);\n"),
+            Some(&format!("{inc}#define NAME \"cj_push\"\n{call}")),
+            "c",
+        );
+        assert_eq!(macro_string["status"], "confirmed", "{macro_string:#}");
+
+        // 调用点精度：arity/遮蔽/局部错误 extern。
+        let arity = probe(
+            "@C",
+            Some(&export_sig("Int32")),
+            Some("int32_t cj_push(int32_t value);\n"),
+            Some(&format!(
+                "{inc}int32_t host(void) {{ return cj_push(7, 8); }}\n"
+            )),
+            "c",
+        );
+        assert_eq!(arity["status"], "unverified", "{arity:#}");
+        assert!(arity["reason"].as_str().unwrap_or("").contains("arity"));
+        let shadow = probe(
+            "@C",
+            Some(&export_sig("Int32")),
+            Some("int32_t cj_push(int32_t value);\n"),
+            Some(&format!(
+                "{inc}int32_t host(int32_t (*cj_push)(int32_t)) {{ return cj_push(1); }}\n"
+            )),
+            "c",
+        );
+        assert_eq!(shadow["status"], "unverified", "{shadow:#}");
+        assert!(shadow["nativeCallers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["role"] != "call"));
+        let local_extern = probe(
+            "@C",
+            Some(&export_sig("Int32")),
+            Some("int32_t cj_push(int32_t value);\n"),
+            Some("int32_t host(void) { extern int32_t cj_push(int64_t x); return cj_push(1); }\n"),
+            "c",
+        );
+        assert_eq!(local_extern["status"], "unverified", "{local_extern:#}");
+
+        // 条件编译：嵌套未知宏、__cplusplus && _WIN32、#else 均保守降级；匹配平台正向。
+        let nested_unknown = {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            std::fs::create_dir_all(root.join("native")).unwrap();
+            std::fs::write(
+                root.join("native/api.h"),
+                "int32_t cj_push(int32_t value);\n",
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("native/host.c"),
+                "#include <stdint.h>\n#include \"api.h\"\n#ifdef _WIN32\n#if defined(FEATURE)\nint32_t host(void) { return cj_push(1); }\n#endif\n#endif\n",
+            )
+            .unwrap();
+            let node = cj_node(
+                "cj-push",
+                "cj_push",
+                "@C",
+                "src/main.cj",
+                9,
+                json!({
+                    "signature": "(value: Int32): Int32",
+                    "condition": "@When[os == \"Linux\"]",
+                    "platformStatus": "known",
+                    "platforms": ["Linux"],
+                }),
+            );
+            let gv = build_gv(root, vec![node], vec![]);
+            gv.ffi
+                .evidence_for(&gv, gv.nodes_by_id.get("cj-push").unwrap())["bindings"][0]
+                .clone()
+        };
+        assert_eq!(nested_unknown["status"], "unverified", "{nested_unknown:#}");
+        assert!(nested_unknown["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("platform"));
+
+        // C++：extern "C" 源码声明 + 调用可确认；namespace 内无 C linkage 声明不可确认。
+        let cpp_ok = probe(
+            "@C",
+            Some(&export_sig("Int32")),
+            Some("int32_t cj_push(int32_t value);\n"),
+            Some(&format!("extern \"C\" int32_t cj_push(int32_t x);\n{call}")),
+            "cpp",
+        );
+        assert_eq!(cpp_ok["status"], "confirmed", "{cpp_ok:#}");
+        let cpp_local = probe(
+            "@C",
+            Some(&export_sig("Int32")),
+            Some("int32_t cj_push(int32_t value);\n"),
+            Some("namespace demo { int32_t host(void) { return cj_push(1); } }\n"),
+            "cpp",
+        );
+        assert_eq!(cpp_local["status"], "unverified", "{cpp_local:#}");
+        let cpp_win = {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            std::fs::create_dir_all(root.join("native")).unwrap();
+            std::fs::write(
+                root.join("native/api.h"),
+                "int32_t cj_push(int32_t value);\n",
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("native/host.cpp"),
+                "#include \"api.h\"\nextern \"C\" int32_t cj_push(int32_t value);\n#if defined(__cplusplus) && defined(_WIN32)\nint32_t host(void) { return cj_push(1); }\n#endif\n",
+            )
+            .unwrap();
+            let node = cj_node(
+                "cj-push",
+                "cj_push",
+                "@C",
+                "src/main.cj",
+                9,
+                json!({
+                    "signature": "(value: Int32): Int32",
+                    "condition": "@When[os == \"Linux\"]",
+                    "platformStatus": "known",
+                    "platforms": ["Linux"],
+                }),
+            );
+            let gv = build_gv(root, vec![node], vec![]);
+            gv.ffi
+                .evidence_for(&gv, gv.nodes_by_id.get("cj-push").unwrap())["bindings"][0]
+                .clone()
+        };
+        assert_eq!(cpp_win["status"], "unverified", "{cpp_win:#}");
+        assert!(cpp_win["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("platform"));
+
+        // 显式 manifest signature 与 Cangjie/native 冲突：impact 也必须 unverified。
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("native")).unwrap();
+        std::fs::write(root.join("native/api.h"), "int32_t cj_push(uint8_t *v);\n").unwrap();
+        std::fs::write(
+            root.join("native/host.c"),
+            "int32_t host(uint8_t *v) { return cj_push(v); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("bindings.json"),
+            r#"{"project":".","files":["native/api.h","native/host.c"],"bindings":[{"marker":"@C","name":"cj_push","signature":"i32(ptr(i64))","header":"native/api.h","definition":"src/main.cj"}]}"#,
+        )
+        .unwrap();
+        let node = cj_node(
+            "cj-push",
+            "cj_push",
+            "@C",
+            "src/main.cj",
+            9,
+            json!({"signature": "(v: CPointer<UInt8>): Int32"}),
+        );
+        let gv = build_gv(root, vec![node], vec![]);
+        let ffi = gv
+            .ffi
+            .evidence_for(&gv, gv.nodes_by_id.get("cj-push").unwrap());
+        assert_eq!(ffi["status"], "unverified", "ffi={ffi:#}");
+        assert!(ffi["bindings"][0]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("manifest signature"));
     }
 }

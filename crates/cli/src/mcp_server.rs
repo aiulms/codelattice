@@ -35,6 +35,7 @@
 
 mod ai_query;
 mod call_evidence;
+mod change_compare;
 mod cj_chains;
 mod cj_evidence;
 mod cold_start;
@@ -1775,7 +1776,10 @@ const CODELATTICE_CACHE_VERSION: &str = "0.17.0-beta.1";
 // 单独版本化 adapter 语义，避免使其它语言的持久缓存全部失效。
 const OBJC_SEMANTICS_VERSION: u32 = 1;
 // 仓颉 parser 与 Calls/Uses 契约更新：源码未变也不能复用旧图，其他语言不失效。
-const CANGJIE_SEMANTICS_VERSION: u32 = 9;
+#[cfg(feature = "tree-sitter-cangjie")]
+const CANGJIE_SEMANTICS_VERSION: u32 = gitnexus_cangjie::graph::CANGJIE_GRAPH_SEMANTICS_VERSION;
+#[cfg(not(feature = "tree-sitter-cangjie"))]
+const CANGJIE_SEMANTICS_VERSION: u32 = 10;
 
 /// 构建可写入 McpCache 的完整图谱缓存条目。
 ///
@@ -2612,6 +2616,10 @@ fn compute_manifest_hashes(root: &Path) -> HashMap<String, u64> {
             }
         }
     }
+    #[cfg(feature = "tree-sitter-cangjie")]
+    if root.join("cjpm.toml").is_file() {
+        crate::source_schedule::cache_inputs(root, &mut hashes);
+    }
     hashes
 }
 
@@ -3439,6 +3447,14 @@ struct McpCache {
     index_diff: Option<review_view::IndexContext>,
     /// In-memory layer (existing v0.3 behavior, enhanced).
     entries: HashMap<CacheKey, CacheEntry>,
+    /// 未归属分页排序结果缓存（按 sourceFingerprint/nodeId/platform；随快照失效）。
+    unbound_matches: unbound::MatchCache,
+    /// 派生项目源码边界缓存（canonical root → (sourceFingerprint, excludedPrefixes)）。
+    derived_boundaries: HashMap<String, (String, Vec<String>)>,
+    /// impact 前后对比基线（有界 LRU/FIFO；按指纹与 canonicalKey 双索引）。
+    impact_baselines: change_compare::BaselineStore,
+    /// 临时分析（如 baselineRef 快照）禁用持久化缓存读写，避免残留已删除临时目录的条目。
+    persistent_disabled: bool,
     total_hits: u64,
     total_misses: u64,
     total_evictions: u64,
@@ -3454,6 +3470,10 @@ impl McpCache {
         McpCache {
             index_diff: None,
             entries: HashMap::new(),
+            unbound_matches: unbound::MatchCache::default(),
+            derived_boundaries: HashMap::new(),
+            impact_baselines: change_compare::BaselineStore::default(),
+            persistent_disabled: false,
             total_hits: 0,
             total_misses: 0,
             total_evictions: 0,
@@ -3461,6 +3481,13 @@ impl McpCache {
             persistent_misses: 0,
             conversation_context: ConversationContext::new(),
         }
+    }
+
+    /// 临时/基线分析专用：完全不读写持久化磁盘缓存，也不修改任何进程环境变量。
+    fn ephemeral() -> Self {
+        let mut cache = Self::new();
+        cache.persistent_disabled = true;
+        cache
     }
 
     /// Submit a background refresh job for stale cache, with singleflight dedup.
@@ -4208,13 +4235,17 @@ impl McpCache {
         let _cold_claim = cold_start::claim(&cache_key_str, language, mode);
         // Layer 2: Check persistent disk cache
         let mut persistent_stale_context = PersistentStaleContext::default();
-        let persistent_result = try_load_persistent(
-            &cache_key_str,
-            language,
-            strict,
-            &canonical,
-            &mut persistent_stale_context,
-        );
+        let persistent_result = if self.persistent_disabled {
+            PersistentLookupResult::Miss
+        } else {
+            try_load_persistent(
+                &cache_key_str,
+                language,
+                strict,
+                &canonical,
+                &mut persistent_stale_context,
+            )
+        };
         match persistent_result {
             PersistentLookupResult::StaleHit(_, _)
                 if require_full
@@ -5022,18 +5053,20 @@ impl McpCache {
         );
 
         // Save to persistent cache (best-effort, non-blocking)
-        save_persistent(
-            &cache_key_str,
-            &canonical.to_string_lossy(),
-            language,
-            result.as_ref(),
-            &file_mtimes,
-            &manifest_hashes,
-            &docs_mtimes,
-            scheduler_fingerprint(&scheduler.value),
-            &scheduler.file_snapshot,
-            duration_ms,
-        );
+        if !self.persistent_disabled {
+            save_persistent(
+                &cache_key_str,
+                &canonical.to_string_lossy(),
+                language,
+                result.as_ref(),
+                &file_mtimes,
+                &manifest_hashes,
+                &docs_mtimes,
+                scheduler_fingerprint(&scheduler.value),
+                &scheduler.file_snapshot,
+                duration_ms,
+            );
+        }
 
         let mut meta = json!({
             "cacheHit": false,
@@ -5236,6 +5269,10 @@ impl McpCache {
         layer: &str,
     ) -> (usize, usize) {
         let memory_cleared = if layer == "memory" || layer == "both" {
+            self.unbound_matches.clear();
+            self.derived_boundaries.clear();
+            self.impact_baselines
+                .clear_filtered(filter_root, filter_lang);
             let before = self.entries.len();
             self.entries.retain(|key, _| {
                 if let Some(r) = filter_root {
@@ -6077,13 +6114,21 @@ fn get_scoped_analysis(
     params: &Value,
 ) -> Result<(Arc<GraphView>, Arc<Value>, Value, ProjectSourceBoundary), Value> {
     let (gv, result, cache_meta) = cache.get_or_analyze(root, language, false)?;
-    let boundary = ProjectSourceBoundary::from_params(params);
-    if boundary.is_empty() {
+    let had_explicit = params.get("sourceBoundaryExcludedPrefixes").is_some();
+    let boundary = unbound::effective_boundary(
+        cache,
+        root,
+        params,
+        cache_meta["sourceFingerprint"].as_str().unwrap_or(""),
+    );
+    if boundary.is_empty() && !had_explicit {
         return Ok((gv, result, cache_meta, boundary));
     }
     let scoped_result = boundary.scope_analysis_result(&result);
+    let mut scoped = gv.scoped_to(&boundary);
+    scoped.source_boundary = Some(boundary.clone());
     Ok((
-        Arc::new(gv.scoped_to(&boundary)),
+        Arc::new(scoped),
         Arc::new(scoped_result),
         cache_meta,
         boundary,
@@ -6942,6 +6987,8 @@ struct GraphView {
     root: String,
     /// Static doc scanner for code ↔ docs association
     doc_scanner: Option<std::sync::Arc<DocScanner>>,
+    /// 当前视图生效的项目源码边界（未派生/测试视图为 None）。
+    source_boundary: Option<ProjectSourceBoundary>,
 }
 
 /// 选中项目的源码边界。边界内文件才可作为查询候选、片段和关系端点。
@@ -6953,10 +7000,17 @@ struct GraphView {
 struct ProjectSourceBoundary {
     excluded_prefixes: Vec<String>,
     project_scope: Option<Value>,
+    /// 排除前缀是否由请求显式提供：仅显式范围随 nextCall 保留；派生范围每次续页
+    /// 重新派生并靠 boundaryScope 哈希检测 manifest/嵌套项目变化。
+    explicit_prefixes: bool,
 }
 
 impl ProjectSourceBoundary {
     fn from_params(params: &Value) -> Self {
+        // 服务端路由/派生写入的前缀不是用户显式范围（带内部标记），必须视为派生，
+        // 以便续页时重新派生并通过 boundaryScope 检测嵌套项目变化。
+        let explicit_prefixes = params.get("sourceBoundaryExcludedPrefixes").is_some()
+            && params.get("sourceBoundaryDerived").and_then(Value::as_bool) != Some(true);
         let excluded_prefixes = params["sourceBoundaryExcludedPrefixes"]
             .as_array()
             .map(|prefixes| {
@@ -6980,6 +7034,7 @@ impl ProjectSourceBoundary {
         Self {
             excluded_prefixes,
             project_scope,
+            explicit_prefixes,
         }
     }
 
@@ -7238,6 +7293,7 @@ impl GraphView {
                 .to_string(),
             root: root_string,
             doc_scanner: None, // set later via set_doc_scanner
+            source_boundary: None,
         }
     }
 
@@ -7256,6 +7312,7 @@ impl GraphView {
             ffi: self.ffi.clone(),
             generated: self.generated.clone(),
             doc_scanner: self.doc_scanner.clone(),
+            source_boundary: self.source_boundary.clone(),
         }
     }
 
@@ -7263,7 +7320,9 @@ impl GraphView {
     /// 边仅在两端都保留时保留，保证结果子图无 dangling endpoint。
     fn scoped_to(&self, boundary: &ProjectSourceBoundary) -> Self {
         if boundary.is_empty() {
-            return self.clone_shallow();
+            let mut view = self.clone_shallow();
+            view.source_boundary = Some(boundary.clone());
+            return view;
         }
         let nodes_by_id: HashMap<String, Arc<Value>> = self
             .nodes_by_id
@@ -7331,6 +7390,7 @@ impl GraphView {
             ffi: self.ffi.clone(),
             generated: self.generated.clone(),
             doc_scanner: self.doc_scanner.clone(),
+            source_boundary: Some(boundary.clone()),
         }
     }
 
@@ -10160,6 +10220,24 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
     let coverage_status = full_evidence["coverageStatus"].clone();
     let review_required = full_evidence["reviewRequired"].clone();
     let decision_status = full_evidence["decisionStatus"].clone();
+    // 比较证据必须在 impactReport 展示裁剪/字节预算之前、从完整 full_evidence 捕获；
+    // 仅内部 change_review/基线分析请求时附加，最终响应由 change_compare 消费后移除。
+    let comparison_evidence = if params
+        .get(change_compare::CAPTURE_FLAG)
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        Some(change_compare::capture_evidence(
+            &gv,
+            target,
+            &full_evidence,
+            &raw,
+            &cache_meta,
+            params,
+        ))
+    } else {
+        None
+    };
     let impact_report_value = impact_report::render(&full_evidence, params);
     let call_evidence_output = if compact {
         call_evidence::compact_evidence(&full_evidence)
@@ -10167,51 +10245,52 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
         full_evidence.clone()
     };
 
-    Ok(merge_cache_and_result(
-        &json!({
-            "symbol": symbol,
-            "targetId": target_id,
-            "targetFile": target_file,
-            "selectionPolicy": selection_policy,
-            "disambiguation": disambiguation,
-            "direction": direction,
-            "risk": final_risk,
-            "reasons": reasons,
-            "impactedNodeCount": total_impacted,
-            "impactedSymbols": impacted_symbols,
-            "impactedNodesByKind": Value::Object(node_kind_map),
-            "impactedEdgesByKind": Value::Object(edge_kind_map),
-            "topImpactedFiles": top_files,
-            "riskReasons": risk_reasons,
-            "impactMetrics": impact_metrics,
-            "confidenceSummary": confidence_summary,
-            "reviewFocus": review_focus,
-            "relatedDocs": related_docs,
-            "docsLikelyNeedUpdate": docs_likely_need_update,
-            "target":symbol_candidate_card(target),
-            "callEvidence":call_evidence_output,
-            "impactReport": impact_report_value,
-            "evidenceSchemaVersion": evidence_schema,
-            "fanInBasis": "confirmed_edges_only",
-            "confirmedCallerCount": confirmed_caller_count,
-            "pendingCallerSiteCount": pending_caller_site_count,
-            "unattributedSiteCount": unattributed_site_count,
-            "excludedSiteCount": excluded_site_count,
-            "coverageStatus": coverage_status,
-            "reviewRequired": review_required,
-            "decisionStatus": decision_status,
-            "traversalTruncated": traversal_truncated,
-            "fanIn":gv.edges_to(target_id,Some("CALLS")).len(),
-            "fanOut":gv.edges_from(target_id,Some("CALLS")).len(),
-            "freshness": cache_meta.get("freshness").cloned().unwrap_or(json!("unknown")),
-            "confidence": final_confidence,
-            "evidence": delta_evidence,
-            "analysisSemantics": json!({"targetCodeExecuted": false}),
-            "previewOnly": true,
-            "noWrites": true
-        }),
-        &cache_meta,
-    ))
+    let mut output = json!({
+        "symbol": symbol,
+        "targetId": target_id,
+        "targetFile": target_file,
+        "selectionPolicy": selection_policy,
+        "disambiguation": disambiguation,
+        "direction": direction,
+        "risk": final_risk,
+        "reasons": reasons,
+        "impactedNodeCount": total_impacted,
+        "impactedSymbols": impacted_symbols,
+        "impactedNodesByKind": Value::Object(node_kind_map),
+        "impactedEdgesByKind": Value::Object(edge_kind_map),
+        "topImpactedFiles": top_files,
+        "riskReasons": risk_reasons,
+        "impactMetrics": impact_metrics,
+        "confidenceSummary": confidence_summary,
+        "reviewFocus": review_focus,
+        "relatedDocs": related_docs,
+        "docsLikelyNeedUpdate": docs_likely_need_update,
+        "target":symbol_candidate_card(target),
+        "callEvidence":call_evidence_output,
+        "impactReport": impact_report_value,
+        "evidenceSchemaVersion": evidence_schema,
+        "fanInBasis": "confirmed_edges_only",
+        "confirmedCallerCount": confirmed_caller_count,
+        "pendingCallerSiteCount": pending_caller_site_count,
+        "unattributedSiteCount": unattributed_site_count,
+        "excludedSiteCount": excluded_site_count,
+        "coverageStatus": coverage_status,
+        "reviewRequired": review_required,
+        "decisionStatus": decision_status,
+        "traversalTruncated": traversal_truncated,
+        "fanIn":gv.edges_to(target_id,Some("CALLS")).len(),
+        "fanOut":gv.edges_from(target_id,Some("CALLS")).len(),
+        "freshness": cache_meta.get("freshness").cloned().unwrap_or(json!("unknown")),
+        "confidence": final_confidence,
+        "evidence": delta_evidence,
+        "analysisSemantics": json!({"targetCodeExecuted": false}),
+        "previewOnly": true,
+        "noWrites": true
+    });
+    if let Some(evidence) = comparison_evidence {
+        output[change_compare::COMPARISON_EVIDENCE_KEY] = evidence;
+    }
+    Ok(merge_cache_and_result(&output, &cache_meta))
 }
 
 fn handle_query_graph(cache: &mut McpCache, params: &Value) -> Result<Value, Value> {
@@ -11401,16 +11480,19 @@ fn detect_changed_symbols(
     snippet_ctx: usize,
     limit: usize,
 ) -> Result<Value, Value> {
-    let changes = if let Some(diff) = frozen {
-        parse_git_diff(diff)
+    let working;
+    let diff = if let Some(diff) = frozen {
+        diff
     } else {
-        parse_git_diff(&review_view::working_diff(
-            git_root,
-            analysis_root,
-            diff_mode,
-            base_ref,
-        )?)
+        working = review_view::working_diff(git_root, analysis_root, diff_mode, base_ref)?;
+        &working
     };
+    let mut changes = parse_git_diff(diff);
+    let had_changes = !changes.is_empty();
+    // 排除文件先于 hunk 映射移除，避免边界外的变更被误计为未知风险。
+    if let Some(boundary) = &gv.source_boundary {
+        changes.retain(|file| !boundary.excludes_path(&file.path));
+    }
 
     let root_str = analysis_root;
     let (matched_symbols, unknown_hunks) = map_hunks_to_symbols(
@@ -11449,6 +11531,8 @@ fn detect_changed_symbols(
         .collect();
 
     Ok(json!({
+        "diffFingerprint": cursor::diff_fingerprint(diff),
+        "allChangesExcluded": had_changes && changes.is_empty(),
         "changedFiles": changed_files,
         "changedSymbols": matched_symbols,
         "unknownHunks": unknown_hunks,
@@ -11505,7 +11589,21 @@ fn changed_review_result(cache: &mut McpCache, params: &Value, all: bool) -> Res
 
     let (gv, _result, cache_meta) =
         cache.lookup_analysis(&validated, language, false, ReadMode::Review)?;
-    cursor::verify(params, "changed_symbols", &gv, &_result, &cache_meta)?;
+    // 保留 Review 的新鲜度策略，先裁剪节点和边，再选取变更符号并统计调用者。
+    let boundary = unbound::effective_boundary(
+        cache,
+        &validated,
+        params,
+        cache_meta["sourceFingerprint"].as_str().unwrap_or(""),
+    );
+    let (gv, _result) = if boundary.is_empty() {
+        (gv, _result)
+    } else {
+        (
+            Arc::new(gv.scoped_to(&boundary)),
+            Arc::new(boundary.scope_analysis_result(&_result)),
+        )
+    };
 
     let mut diff_result = detect_changed_symbols(
         cache.index_diff.as_ref().map(|i| i.diff.as_str()),
@@ -11520,7 +11618,14 @@ fn changed_review_result(cache: &mut McpCache, params: &Value, all: bool) -> Res
         if all { usize::MAX } else { limit },
     )?;
 
+    let cursor_meta =
+        cursor::review_meta(cache, params, &validated, &gv, &cache_meta, &diff_result);
+    cursor::verify(params, "changed_symbols", &gv, &_result, &cursor_meta)?;
     review_evidence::changed(&mut diff_result, &gv, &_result, &cache_meta, compact);
+    // 仅在完整分析且变更全部位于边界外时降低空结果风险，保留真正的未知状态。
+    if diff_result["allChangesExcluded"] == true && diff_result["analysisComplete"] == true {
+        diff_result["summary"]["riskLevel"] = json!("LOW");
+    }
     diff_result["impactReport"] =
         impact_report::render_changed_one_page(&gv, &_result, &cache_meta, &diff_result, params);
     diff_result["cursor"] = json!(cursor::mint(
@@ -11528,7 +11633,7 @@ fn changed_review_result(cache: &mut McpCache, params: &Value, all: bool) -> Res
         params,
         &gv,
         &_result,
-        &cache_meta
+        &cursor_meta
     ));
     if all {
         // 分页前不把完整符号和未映射块序列化成工具文本再解析。
@@ -15371,7 +15476,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Absolute path to project root — must be a single project directory, not a workspace root. Required except for job_status/job_detail." },
-                        "mode": { "type": "string", "enum": ["changed_symbols", "impact", "production_assist", "breaking_change", "consistency", "full_review", "native_review", "safe_cleanup_review", "dead_code", "reachability", "external_api", "framework_entries", "release_check", "docs_tests", "config_examples", "root_cause", "job", "job_status", "job_detail", "job_cancel"], "default": "impact", "description": "Review mode. job_status/job_detail use jobId and do not need root." },
+                        "mode": { "type": "string", "enum": ["changed_symbols", "impact", "compare_impact", "production_assist", "breaking_change", "consistency", "full_review", "native_review", "safe_cleanup_review", "dead_code", "reachability", "external_api", "framework_entries", "release_check", "docs_tests", "config_examples", "root_cause", "job", "job_status", "job_detail", "job_cancel"], "default": "impact", "description": "Review mode. job_status/job_detail use jobId and do not need root." },
                         "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
                         "diffMode":{"type":"string","enum":["working-tree","staged","unstaged","head"],"description":"staged reads index blobs; unstaged compares index to worktree"},
                         "compact": { "type": "boolean", "default": false },
@@ -15381,6 +15486,10 @@ fn tools_list() -> Value {
                         "pageSize": { "type": "integer", "default": 50, "minimum": 1, "maximum": 200, "description": "job_detail page size" },
                         "symbol": { "type": "string", "description": "Target symbol (for impact mode)" },
                         "changedSymbols": { "type": "array", "items": { "type": "string" }, "description": "Changed symbol names" },
+                        "baselineRef": { "type": "string", "description": "Git ref baseline for before/after evidence comparison (e.g. HEAD~1)" },
+                        "baselineFingerprint": { "type": "string", "description": "Cached impact snapshot sourceFingerprint to compare against" },
+                        "compareToBaseline": { "type": "boolean", "default": false, "description": "Compare impact evidence against the most recent cached baseline" },
+                        "changedFiles": { "type": "array", "items": { "type": "string" }, "description": "Explicit changed file paths (relative to root) for scope drift" },
                         "direction": { "type": "string", "enum": ["upstream", "downstream", "both"], "default": "both" }
                     },
                     "required": []
@@ -23971,6 +24080,7 @@ mod tests {
         let boundary = ProjectSourceBoundary {
             excluded_prefixes: vec!["artifacts".to_string()],
             project_scope: None,
+            explicit_prefixes: true,
         };
 
         let graph = GraphView::build(&analyze).scoped_to(&boundary);
@@ -26054,6 +26164,7 @@ fn wrap_facade_output(
             mode,
             "search"
                 | "impact"
+                | "compare_impact"
                 | "callers"
                 | "callees"
                 | "quick"
@@ -27747,6 +27858,7 @@ fn handle_project(cache: &mut McpCache, params: &Value) -> Result<Value, Value> 
     {
         let derived = derive_unrouted_source_boundary(&validated_root);
         effective_params["sourceBoundaryExcludedPrefixes"] = json!(derived.excluded_prefixes);
+        effective_params["sourceBoundaryDerived"] = json!(true);
         effective_params["projectScopeSelection"] = derived.scope_selection;
         effective_params["projectIdentity"] = derived.project_identity;
     }
@@ -29254,8 +29366,12 @@ fn derive_unrouted_source_boundary(root: &Path) -> DerivedSourceBoundary {
         Err(_) => return unknown("root-inventory-failed"),
     };
     let classified = gitnexus_workspace_model::classify_root_scope(root, &inventory);
-    let boundary =
+    let mut boundary =
         gitnexus_workspace_model::derive_project_source_boundary(root, &inventory, &classified);
+    crate::cangjie_bridge::retain_cangjie_unindexed_exclusions(
+        root,
+        &mut boundary.excluded_prefixes,
+    );
     let scope_selection = crate::graph_projection::project_scope_selection_json(&boundary);
     DerivedSourceBoundary {
         excluded_prefixes: boundary.excluded_prefixes.clone(),
@@ -29341,6 +29457,7 @@ fn handle_symbol_with_routing(
                     routed_params["language"] = json!(route.selected_language);
                     routed_params["sourceBoundaryExcludedPrefixes"] =
                         route.router["sourceBoundary"]["excludedSourcePrefixes"].clone();
+                    routed_params["sourceBoundaryDerived"] = json!(true);
                     routed_params["projectScopeSelection"] = route.router["sourceBoundary"].clone();
                     routed_params["projectIdentity"] =
                         route.router["sourceBoundary"]["projectIdentity"].clone();
@@ -29371,6 +29488,16 @@ fn handle_symbol_with_routing(
     let mut effective_params = params.clone();
     effective_params["language"] = json!(language);
     effective_params["compact"] = json!(compact);
+    // unboundOnly 分页热路径：内存缓存新鲜命中时直接在推导项目边界前接管，
+    // 复用未归属匹配排序缓存并只渲染当前页；miss/stale 或非热路径回落到既有
+    // 边界推导 + auto-job + 全量分析路径，保持冷启动与 staleCursor 契约。
+    if mode == "callers" && params["unboundOnly"] == true {
+        if let Some(result) =
+            unbound::fast_symbol_query(cache, &validated_root, language, &effective_params)
+        {
+            return result;
+        }
+    }
     // 项目边界不能依赖“发生了 workspace 路由”：普通单项目入口同样派生
     // 项目身份与源码边界，并随分析参数进入所有查询 mode、建议与异步恢复。
     if effective_params
@@ -29379,6 +29506,7 @@ fn handle_symbol_with_routing(
     {
         let derived = derive_unrouted_source_boundary(&validated_root);
         effective_params["sourceBoundaryExcludedPrefixes"] = json!(derived.excluded_prefixes);
+        effective_params["sourceBoundaryDerived"] = json!(true);
         effective_params["projectScopeSelection"] = derived.scope_selection;
         effective_params["projectIdentity"] = derived.project_identity;
     }
@@ -29405,7 +29533,12 @@ fn handle_symbol_with_routing(
         }
     }
 
-    if mode == "callers" && (params["pendingOnly"] == true || params["unboundOnly"] == true) {
+    // unboundOnly 冷/失效路径由 unbound::pending_query 接管（与 fast path 共用
+    // 边界过滤、目标解析与游标校验顺序）；pendingOnly 保持既有路径。
+    if mode == "callers" && params["unboundOnly"] == true {
+        return unbound::pending_query(cache, &validated_root, language, analysis_params);
+    }
+    if mode == "callers" && params["pendingOnly"] == true {
         return review_evidence::pending(cache, &validated_root, language, analysis_params);
     }
     if ai_query::brief(params) {
@@ -29768,6 +29901,7 @@ fn handle_change_review(cache: &mut McpCache, params: &Value) -> Result<Value, V
         &[
             "changed_symbols",
             "impact",
+            "compare_impact",
             "production_assist",
             "breaking_change",
             "consistency",
@@ -29853,6 +29987,7 @@ fn handle_change_review(cache: &mut McpCache, params: &Value) -> Result<Value, V
         && matches!(
             mode,
             "impact"
+                | "compare_impact"
                 | "breaking_change"
                 | "consistency"
                 | "full_review"
@@ -29880,24 +30015,33 @@ fn handle_change_review(cache: &mut McpCache, params: &Value) -> Result<Value, V
         "changed_symbols" => {
             let paged = review_pages::requested(params);
             // 默认预览也必须先汇总尾部风险，不能让旧的 100 个符号上限吞掉高风险声明。
-            let complete = paged || daily::brief(params);
+            let complete = paged || daily::brief(params) || change_compare::wants_compare(params);
             let r = changed_review_result(cache, analysis_params, complete)?;
             let mut data = if complete { r } else { unwrap_tool_result(&r) };
             review_view::attach_owners(&mut data, &validated_root);
+            change_compare::attach_changed_symbols(
+                cache,
+                &validated_root,
+                language,
+                params,
+                &mut data,
+            );
             if paged {
                 return review_pages::page(data, analysis_params);
             }
             if daily::brief(params) {
                 return Ok(review_pages::preview(data, analysis_params));
             }
+            review_pages::apply_limit(&mut data, params);
             if compact && ai_query::enabled() && review_view::large_preview(&data) {
                 // 显式 limit 等参数保留原 result 包装；明细仍以相同范围展开。
                 data = review_view::brief(data);
             }
             (data, vec!["codelattice_changed_symbols"])
         }
-        "impact" => {
+        "impact" | "compare_impact" => {
             let mut impact_params = analysis_params.clone();
+            impact_params[change_compare::CAPTURE_FLAG] = json!(true);
             if impact_params
                 .get("symbol")
                 .and_then(|v| v.as_str())
@@ -29913,7 +30057,16 @@ fn handle_change_review(cache: &mut McpCache, params: &Value) -> Result<Value, V
                 }
             }
             let r = handle_impact_preview(cache, &impact_params)?;
-            (unwrap_tool_result(&r), vec!["codelattice_impact_preview"])
+            let mut inner = unwrap_tool_result(&r);
+            change_compare::finish_impact(
+                cache,
+                &validated_root,
+                language,
+                params,
+                &mut inner,
+                mode == "compare_impact",
+            );
+            (inner, vec!["codelattice_impact_preview"])
         }
         "production_assist" => {
             let r = handle_production_assist(cache, analysis_params)?;
@@ -30191,7 +30344,7 @@ fn handle_change_review(cache: &mut McpCache, params: &Value) -> Result<Value, V
             );
         }
     }
-    let facade_summary = if mode == "impact" {
+    let facade_summary = if matches!(mode, "impact" | "compare_impact") {
         if daily::brief(params) {
             return Ok(daily::answer(&inner));
         }
@@ -34077,6 +34230,7 @@ fn build_call_chains_result(
             let boundary = ProjectSourceBoundary {
                 excluded_prefixes: excluded_prefixes.to_vec(),
                 project_scope: None,
+                explicit_prefixes: true,
             };
             let nodes: Vec<Value> = graph
                 .get("nodes")

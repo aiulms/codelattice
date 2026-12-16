@@ -9,27 +9,61 @@ const SECTIONS: [&str; 4] = [
 pub(super) fn requested(p: &Value) -> bool {
     p["page"].is_number() || p["pageSize"].is_number() || p["section"].is_string()
 }
-fn args(p: &Value) -> Value {
-    let mut a = json!({"mode":"changed_symbols","compact":p["compact"]!=false});
-    for k in [
-        "root",
-        "language",
-        "diffMode",
-        "baseRef",
-        "includeSnippet",
-        "snippetContext",
-        "limit",
-    ] {
-        if !p[k].is_null() {
-            a[k] = p[k].clone()
+pub(super) fn args(p: &Value) -> Value {
+    // 游标和续页复用同一份查询，去掉传输字段，保留显式边界和比较参数。
+    let mut args = p.clone();
+    if let Some(map) = args.as_object_mut() {
+        for key in [
+            "page",
+            "pageSize",
+            "cursor",
+            "startCall",
+            "nextCall",
+            "sourceBoundaryDerived",
+            "projectScopeSelection",
+            "projectIdentity",
+        ] {
+            map.remove(key);
         }
     }
-    a
+    args["mode"] = json!("changed_symbols");
+    args["compact"] = json!(p["compact"] != false);
+    args
+}
+
+pub(super) fn apply_limit(data: &mut Value, p: &Value) {
+    if change_compare::wants_compare(p) {
+        let limit = p["limit"].as_u64().unwrap_or(100).clamp(1, 5000) as usize;
+        if let Some(rows) = data["changedSymbols"].as_array_mut() {
+            if rows.len() > limit {
+                rows.truncate(limit);
+                data["truncated"] = json!(true);
+            }
+        }
+    }
+}
+
+/// changed_symbols 基线对比覆盖上限披露字段；分页/预览输出也原样透传。
+const COMPARISON_DISCLOSURE_KEYS: [&str; 5] = [
+    "baselineComparisonsTruncated",
+    "baselineComparisonLimit",
+    "baselineComparisonsTotal",
+    "baselineComparisonsCovered",
+    "baselineComparisonCoverage",
+];
+
+fn copy_comparison_disclosure(out: &mut Value, data: &Value) {
+    for key in COMPARISON_DISCLOSURE_KEYS {
+        if !data[key].is_null() {
+            out[key] = data[key].clone();
+        }
+    }
 }
 pub(super) fn preview(data: Value, p: &Value) -> Value {
     let token = data["cursor"].clone();
     let report = data.get("impactReport").cloned().unwrap_or(Value::Null);
-    let mut out = review_view::brief(data);
+    let mut out = review_view::brief(data.clone());
+    copy_comparison_disclosure(&mut out, &data);
     if !report.is_null() {
         out["impactReport"] = report;
     }
@@ -76,6 +110,7 @@ pub(super) fn page(mut data: Value, p: &Value) -> Result<Value, Value> {
     let total = rows.len();
     let next = (start.saturating_add(size) < total).then(|| page + 1);
     let mut out = json!({"section":key,"page":page,"pageSize":size,"total":total,"nextPage":next,"truncated":next.is_some(),"totals":totals,"summary":data["summary"],"analysisComplete":data["analysisComplete"],"sourceView":data["sourceView"],"diffMode":data["diffMode"],"freshness":data["freshness"],"analysisLanguage":p["language"],"staticOnly":true,"possiblyTruncated":data["possiblyTruncated"],"detail":"section=changedFiles | fileOwners | unknownHunks | changedSymbols, page=0; compact=false for details"});
+    copy_comparison_disclosure(&mut out, &data);
     if p["limit"].is_number() {
         out["limitPolicy"] = json!("pageSize overrides limit; totals cover the entire review")
     }

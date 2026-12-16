@@ -31,8 +31,12 @@ pub(super) fn declared_modifiers(facts: &Facts, id: &str) -> Vec<String> {
         .collect()
 }
 
-/// 仅当接收者类型是封闭 class/struct（无基类/接口、非 open/abstract/sealed）
-/// 时才可能证明静态分派；其余全部返回原因供候选保守保留。
+/// 仅当接收者类型是封闭 class/struct 时才可能证明静态分派；其余全部返回原因供候选保守保留。
+///
+/// 仓颉中 `struct` 与非 `open`/`abstract`/`sealed`/`redef` 的 `class` 不能再被继承，
+/// 即使 `declaredBases` 非空（例如 `class W <: InterfaceA & InterfaceB`），
+/// 变量的静态类型仍唯一决定动态类型；`interface` 与可继承类型一律拒绝。
+/// `declaredBases` 带来的继承重载/默认方法冲突由 package_calls 的继承链检查另行保守阻断。
 pub(super) fn type_is_closed(
     facts: &Facts,
     type_id: &str,
@@ -42,15 +46,16 @@ pub(super) fn type_is_closed(
     if !matches!(kind, "class" | "struct") {
         return Err("receiver_type_not_class_or_struct");
     }
-    let Some(fact) = facts.get(type_id) else {
+    if !facts.contains_key(type_id) {
         return Err("receiver_type_facts_missing");
-    };
-    if fact
-        .get("declaredBases")
-        .and_then(Value::as_array)
-        .is_some_and(|bases| !bases.is_empty())
+    }
+    if facts
+        .get(type_id)
+        .and_then(|f| f.get("declaredModifiersUnknown"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
     {
-        return Err("receiver_type_has_base");
+        return Err("receiver_type_modifier_unknown");
     }
     if declared_modifiers(facts, type_id)
         .iter()
@@ -78,6 +83,22 @@ pub(super) fn method_is_static_safe(
             .is_some()
     {
         return Err("method_ffi_marker");
+    }
+    if facts
+        .get(target_id)
+        .and_then(|f| f.get("declaredModifiersUnknown"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Err("method_modifier_unknown");
+    }
+    if facts
+        .get(target_id)
+        .and_then(|f| f.get("typeParameters"))
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty())
+    {
+        return Err("method_generic_not_proven");
     }
     if declared_modifiers(facts, target_id).iter().any(|m| {
         matches!(
@@ -144,6 +165,7 @@ pub(super) fn visibility_disposition(
 }
 
 /// 兼容旧调用点：只有明确可见才返回 true。
+#[allow(dead_code)]
 pub(super) fn visibility_proven(
     target_props: &Value,
     caller_props: &Value,
@@ -410,7 +432,7 @@ pub(super) enum Attempt {
 
 /// 尝试为显式 receiver 或直接 this 方法调用生成已证明的 CALLS 边。
 ///
-/// 条件严格限制为：接收者类型声明唯一且封闭（无基类、非 open/abstract/sealed）、
+/// 条件严格限制为：接收者类型声明唯一且封闭（非 interface/open/abstract/sealed/redef）、
 /// 目标方法唯一且参数个数/形式固定、可见性可证明、条件白名单可求值；任一未知
 /// 都返回 NotConfirmed，由调用方按旧保守候选保留。
 #[allow(clippy::too_many_arguments)]
@@ -427,10 +449,17 @@ pub(super) fn attempt_confirmation(
     receiver_type: &str,
     receiver_binding: &Value,
     incomplete_conflict: bool,
+    inheritance_blocked: Option<&'static str>,
 ) -> Attempt {
     if incomplete_conflict {
         return Attempt::NotConfirmed {
             reason: "incomplete_analysis_or_missing_conflict",
+            partitions: None,
+        };
+    }
+    if let Some(reason) = inheritance_blocked {
+        return Attempt::NotConfirmed {
+            reason,
             partitions: None,
         };
     }
@@ -525,10 +554,11 @@ pub(super) fn attempt_confirmation(
             continue;
         };
         let basis = vec![
-            if receiver_kind == "this" {
-                "direct_this_receiver"
-            } else {
-                "explicit_receiver_type"
+            match receiver_kind {
+                "this" => "direct_this_receiver",
+                "local_constructor_initializer" => "local_constructor_initializer",
+                "explicit_return_type" => "explicit_return_type_annotation",
+                _ => "explicit_receiver_type",
             },
             "unique_type_declaration",
             "unique_method",
@@ -537,10 +567,15 @@ pub(super) fn attempt_confirmation(
             "closed_type_no_dynamic_dispatch",
             "platform_proven",
         ];
+        // 规则分级，不是实测概率：直接 this 与单跳显式返回类型 0.80，
+        // 显式 receiver 类型与直接构造器初始化 0.85。
+        let confidence = match receiver_kind {
+            "this" | "explicit_return_type" => 0.80,
+            _ => 0.85,
+        };
         let mut props = json!({
             "reason": "cangjie-method-call",
-            // 规则分级，不是实测概率；显式 receiver 0.85，直接 this 0.80。
-            "confidence": if receiver_kind == "this" { 0.80 } else { 0.85 },
+            "confidence": confidence,
             "confidenceBasis": "rule_grade_not_probability",
             "dispatch": "static_unique",
             "bindingBasis": basis,
@@ -688,6 +723,92 @@ mod tests {
             &[candidate("a", Some("@When[os != \"Linux\"]"), true)],
         );
         assert!(!plan.ok);
+    }
+
+    fn closed_facts(modifiers: &[&str], bases: &[&str]) -> Facts {
+        let mut fact = Map::new();
+        if !modifiers.is_empty() {
+            fact.insert("declaredModifiers".into(), json!(modifiers));
+        }
+        if !bases.is_empty() {
+            fact.insert("declaredBases".into(), json!(bases));
+        }
+        let mut facts = Facts::new();
+        facts.insert("t".into(), fact);
+        facts
+    }
+
+    #[test]
+    fn closed_class_or_struct_with_interface_bases_is_static_safe() {
+        let props = json!({"symbolKind": "class"});
+        assert_eq!(
+            type_is_closed(&closed_facts(&[], &["<: InterfaceA"]), "t", &props),
+            Ok(())
+        );
+        assert_eq!(
+            type_is_closed(
+                &closed_facts(&[], &["<: InterfaceA & InterfaceB"]),
+                "t",
+                &props
+            ),
+            Ok(())
+        );
+        let struct_props = json!({"symbolKind": "struct"});
+        assert_eq!(
+            type_is_closed(&closed_facts(&[], &["<: Drawable"]), "t", &struct_props),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn open_abstract_sealed_redef_and_interface_stay_non_confirmed() {
+        let class_props = json!({"symbolKind": "class"});
+        for modifier in ["open", "abstract", "sealed", "redef"] {
+            assert_eq!(
+                type_is_closed(
+                    &closed_facts(&[modifier], &["<: InterfaceA"]),
+                    "t",
+                    &class_props
+                ),
+                Err("receiver_type_open_or_abstract"),
+                "modifier {modifier} must stay non-confirmed"
+            );
+            assert_eq!(
+                type_is_closed(&closed_facts(&[modifier], &[]), "t", &class_props),
+                Err("receiver_type_open_or_abstract")
+            );
+        }
+        for kind in ["interface", "enum", "function"] {
+            assert_eq!(
+                type_is_closed(&closed_facts(&[], &[]), "t", &json!({"symbolKind": kind})),
+                Err("receiver_type_not_class_or_struct")
+            );
+        }
+        assert_eq!(
+            type_is_closed(&Facts::new(), "t", &class_props),
+            Err("receiver_type_facts_missing")
+        );
+    }
+
+    #[test]
+    fn unknown_modifier_tokens_conservatively_reject_closed_type() {
+        let mut facts = Facts::new();
+        facts.insert(
+            "t".into(),
+            Map::from_iter([("declaredModifiersUnknown".to_string(), json!(true))]),
+        );
+        assert_eq!(
+            type_is_closed(&facts, "t", &json!({"symbolKind": "class"})),
+            Err("receiver_type_modifier_unknown")
+        );
+        facts.insert(
+            "m".into(),
+            Map::from_iter([("declaredModifiersUnknown".to_string(), json!(true))]),
+        );
+        assert_eq!(
+            method_is_static_safe(&facts, "m", &json!({"visibility": "public"})),
+            Err("method_modifier_unknown")
+        );
     }
 
     #[test]

@@ -109,8 +109,18 @@ fn inputs_by_file(table: &ImportBindingTable) -> HashMap<String, Inputs> {
 }
 
 type Evidence = HashMap<String, serde_json::Map<String, serde_json::Value>>;
+
+/// MCP 持久缓存头的整图契约版本。
+pub const CANGJIE_GRAPH_SEMANTICS_VERSION: u32 = 10;
+
+/// 引用解析规则独立升级。文件事实和 MCP 项目指纹共用此版本，防止复用旧候选。
+pub const CANGJIE_REFERENCE_VERSION: u32 = 11;
+
 #[derive(Serialize, Deserialize)]
 struct LocalReferences {
+    /// 旧缓存（A1）缺少该字段时为 0，必须视为语义不匹配并重新提取。
+    #[serde(default)]
+    semantics_version: u32,
     inputs: Inputs,
     refs: Vec<CangjieReference>,
     facts: Evidence,
@@ -289,11 +299,24 @@ pub fn inspect_cached(
 
 pub fn inspect_cached_limits(
     root: &Path,
+    observe: impl FnMut(Stage, usize),
+    store: Option<&mut dyn FileStore>,
+    stats: &mut ReuseStats,
+    limits: &AnalysisLimits,
+) -> Result<CangjieGraphOutput, crate::CangjieManifestError> {
+    inspect_cached_limits_with_project(root, observe, store, stats, limits)
+        .map(|(output, _)| output)
+}
+
+/// 与 [`inspect_cached_limits`] 相同，但同时返回本次图分析实际使用的项目模型，
+/// 供上层直接使用同一份 scope/origin 元数据，避免再次扫描磁盘导致元数据与图不一致。
+pub fn inspect_cached_limits_with_project(
+    root: &Path,
     mut observe: impl FnMut(Stage, usize),
     mut store: Option<&mut dyn FileStore>,
     stats: &mut ReuseStats,
     limits: &AnalysisLimits,
-) -> Result<CangjieGraphOutput, crate::CangjieManifestError> {
+) -> Result<(CangjieGraphOutput, CangjieProject), crate::CangjieManifestError> {
     let project = crate::project::build_project_model(root)?;
     if let Some(cache) = store.as_mut() {
         cache.begin(&project)
@@ -319,11 +342,7 @@ pub fn inspect_cached_limits(
                 Vec::with_capacity(chunk.len());
             let mut reserved = 0u64;
             for file in chunk {
-                let rel = file
-                    .strip_prefix(&project.root)
-                    .unwrap_or(file)
-                    .to_string_lossy()
-                    .into_owned();
+                let rel = crate::project::relative_path(&project.root, file);
                 discovered_files.push(rel.clone());
                 let admission = std::fs::metadata(file)
                     .map_err(|e| failure(&rel, "read", e.to_string()))
@@ -512,11 +531,7 @@ pub fn inspect_cached_limits(
         }
     } else {
         for file in &project.source_files {
-            let rel = file
-                .strip_prefix(&project.root)
-                .unwrap_or(file)
-                .to_string_lossy()
-                .into_owned();
+            let rel = crate::project::relative_path(&project.root, file);
             discovered_files.push(rel.clone());
             match parse_file(
                 &project,
@@ -582,16 +597,18 @@ pub fn inspect_cached_limits(
         let current = inputs
             .remove(file.to_string_lossy().as_ref())
             .unwrap_or_default();
-        if let Some(old) = unit.local.evidence.take().filter(|e| e.inputs == current) {
+        if let Some(old) = unit
+            .local
+            .evidence
+            .take()
+            .filter(|e| e.semantics_version == CANGJIE_REFERENCE_VERSION && e.inputs == current)
+        {
             stats.reused_references += 1;
             all_references.extend(old.refs);
             facts.extend(old.facts);
             continue;
         }
-        let rel = file
-            .strip_prefix(&project.root)
-            .unwrap_or(&file)
-            .to_string_lossy();
+        let rel = crate::project::relative_path(&project.root, &file);
         // 导入目标改变时仅重新解析相关引用，不从磁盘再读一遍源码。
         let tree = match unit.tree {
             Some(tree) => tree,
@@ -618,6 +635,7 @@ pub fn inspect_cached_limits(
         ) {
             Ok(refs) => {
                 unit.local.evidence = Some(LocalReferences {
+                    semantics_version: CANGJIE_REFERENCE_VERSION,
                     inputs: current,
                     refs,
                     facts: local,
@@ -719,5 +737,101 @@ pub fn inspect_cached_limits(
     });
 
     observe(Stage::Graph, output.nodes.len());
-    Ok(output)
+    Ok((output, project))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// 内存 FileStore：模拟文件事实缓存，便于注入 A1 旧格式证据。
+    #[derive(Default)]
+    struct MemoryStore {
+        saved: HashMap<PathBuf, String>,
+        admitted: HashSet<PathBuf>,
+    }
+
+    impl FileStore for MemoryStore {
+        fn begin(&mut self, _project: &CangjieProject) {}
+        fn load(&mut self, path: &Path, _source: &str) -> Option<FileFacts> {
+            self.admitted.insert(path.to_path_buf());
+            let raw = self.saved.get(path)?;
+            serde_json::from_str(raw).ok()
+        }
+        fn admits(&self, path: &Path) -> bool {
+            self.admitted.contains(path)
+        }
+        fn save(&mut self, path: &Path, unit: &FileFacts) {
+            if let Ok(raw) = serde_json::to_string(unit) {
+                self.saved.insert(path.to_path_buf(), raw);
+            }
+        }
+    }
+
+    fn temp_project(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "cl-pipeline-cache-{}-{name}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("cjpm.toml"),
+            "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nsrc-dir = \"src\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/main.cj"),
+            "package demo\n\
+             public class W { public func hello(): Unit {} }\n\
+             public func makeW(): W { return W() }\n\
+             func f(): Unit {\n    let w = makeW()\n    w.hello()\n}\n",
+        )
+        .unwrap();
+        root
+    }
+
+    #[test]
+    fn stale_a1_evidence_cache_re_extracts_same_as_fresh_analysis() {
+        let root = temp_project("equivalence");
+        let fresh = inspect_observed(&root, |_, _| {}).unwrap();
+        let fresh_json = serde_json::to_value(&fresh).unwrap();
+
+        let mut store = MemoryStore::default();
+        let first = inspect_cached(
+            &root,
+            |_, _| {},
+            Some(&mut store),
+            &mut ReuseStats::default(),
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_value(&first).unwrap(), fresh_json);
+        assert!(!store.saved.is_empty());
+
+        // 模拟 A1 写入的文件事实：缺少 semantics_version 且引用证据陈旧（空引用）。
+        for raw in store.saved.values_mut() {
+            let mut value: serde_json::Value = serde_json::from_str(raw).unwrap();
+            if let Some(evidence) = value.get_mut("evidence").and_then(|v| v.as_object_mut()) {
+                evidence.remove("semantics_version");
+                evidence.insert("refs".into(), serde_json::json!([]));
+                evidence.insert("facts".into(), serde_json::json!({}));
+            }
+            *raw = serde_json::to_string(&value).unwrap();
+        }
+        store.admitted.clear();
+        let mut stats = ReuseStats::default();
+        let replayed = inspect_cached(&root, |_, _| {}, Some(&mut store), &mut stats).unwrap();
+        assert_eq!(stats.reused_files, 1, "cache should be read, not ignored");
+        assert!(
+            stats.rebound_files >= 1,
+            "stale semantics must force reference re-extraction: {stats:?}"
+        );
+        assert_eq!(serde_json::to_value(&replayed).unwrap(), fresh_json);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

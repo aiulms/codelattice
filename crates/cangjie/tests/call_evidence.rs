@@ -13,6 +13,14 @@ fn fixture_dir() -> PathBuf {
         .unwrap()
 }
 
+/// Stage A1 起：仓颉 `struct` 与非 open/abstract/sealed/redef 的 `class` 不能被继承，
+/// 即使显式列出接口基类型（`Shape <: Drawable`、`NotifierImpl <: Notifier`）也是封闭类型。
+/// oracle.json 是冻结输入（不在本阶段写集内），测试侧显式对账这两行从 candidate 转为 confirmed。
+const CLOSED_INTERFACE_BASE_CONFIRMED: &[(&str, &str)] = &[
+    ("useImpl", "NotifierImpl.notify"),
+    ("paintShape", "Shape.draw"),
+];
+
 fn oracle() -> Value {
     let path = fixture_dir().join("oracle.json");
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
@@ -124,6 +132,9 @@ fn oracle_method_confirmations_match_labeled_ground_truth() {
             )
         })
         .collect();
+    for (source, target) in CLOSED_INTERFACE_BASE_CONFIRMED {
+        expected.push((source.to_string(), target.to_string(), None, 0.85));
+    }
     expected.sort_by(|a, b| {
         (&a.0, &a.1, &a.2)
             .cmp(&(&b.0, &b.1, &b.2))
@@ -169,6 +180,17 @@ fn oracle_candidates_preserve_uncertain_method_calls_without_fake_edges() {
                     .or_else(|| nodes.first())
             })
             .unwrap_or_else(|| panic!("missing target {target}"));
+        // Stage A1 后这两行属于封闭类型，已合法转为 confirmed；核对边存在后不再要求候选站点。
+        if CLOSED_INTERFACE_BASE_CONFIRMED
+            .iter()
+            .any(|(s, t)| *s == source && *t == target)
+        {
+            assert!(
+                method_edges.contains(&(caller.id.clone(), target_node.id.clone())),
+                "{source}.{member} should now be confirmed for closed interface base type"
+            );
+            continue;
+        }
         let sites = caller.properties["unresolvedCalls"]
             .as_array()
             .cloned()
@@ -258,12 +280,12 @@ fn oracle_named_default_parameters_constructors_and_struct_semantics() {
         .filter(|e| e.kind == EdgeKind::Calls && e.properties["reason"] == "cangjie-method-call")
         .map(|e| (e.source_id.clone(), e.target_id.clone()))
         .collect();
-    // 命名/默认参数与带接口 struct 必须保持保守候选，不产生 confirmed CALLS。
+    // 命名/默认参数必须保持保守候选，不产生 confirmed CALLS。
+    // （带接口 struct `Shape <: Drawable` 自 Stage A1 起为封闭类型，见下方确认断言。）
     for (source, member, target) in [
         ("useNamed", "label", "Formatter.label"),
         ("useDefault", "padded", "Formatter.padded"),
         ("useDefaultOnly", "optional", "Formatter.optional"),
-        ("paintShape", "draw", "Shape.draw"),
     ] {
         let caller = by_label
             .get(source)
@@ -310,6 +332,33 @@ fn oracle_named_default_parameters_constructors_and_struct_semantics() {
             })
             .unwrap();
         assert_eq!(edge.properties["dispatch"], "static_unique");
+        assert!(edge.properties["bindingBasis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "closed_type_no_dynamic_dispatch"));
+    }
+    // Stage A1：struct 实现接口仍是不可继承的封闭类型，Shape.draw 现可确认。
+    {
+        let caller = by_label
+            .get("paintShape")
+            .and_then(|nodes| nodes.first())
+            .unwrap();
+        let target_node = by_label
+            .get("Shape.draw")
+            .and_then(|nodes| nodes.first())
+            .unwrap();
+        let edge = graph
+            .edges
+            .iter()
+            .find(|e| {
+                e.kind == EdgeKind::Calls
+                    && e.source_id == caller.id
+                    && e.target_id == target_node.id
+            })
+            .expect("closed struct with interface base should confirm Shape.draw");
+        assert_eq!(edge.properties["dispatch"], "static_unique");
+        assert_eq!(edge.properties["confidence"].as_f64(), Some(0.85));
         assert!(edge.properties["bindingBasis"]
             .as_array()
             .unwrap()

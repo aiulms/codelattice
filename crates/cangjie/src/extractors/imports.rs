@@ -40,6 +40,9 @@ pub struct PackageAlias {
 pub struct CangjieImport {
     /// Raw import path text (e.g. "demo.math.{add, sub}").
     pub raw_path: String,
+    /// 直接从 scoped_identifier 和分组前缀提取，避免在绑定阶段重新解释原文。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<ImportCandidate>,
     /// Visibility modifier.
     pub visibility: ImportVisibility,
     /// Whether this is a wildcard import (ends with `.*`).
@@ -51,7 +54,7 @@ pub struct CangjieImport {
 }
 
 /// A named import candidate: `import demo.math.add` → package=demo.math, exported=add, local=add.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ImportCandidate {
     pub package_name: String,
     pub exported_name: String,
@@ -388,34 +391,43 @@ fn package_name_from_target(raw: &str) -> Option<String> {
 /// Port of TS `candidatePackageDirs()` (simplified — no `cangjieConfig` context;
 /// uses `CangjieProject` directly).
 fn candidate_package_dirs(package_name: &str, project: &CangjieProject) -> Vec<String> {
+    // 先按最长的清单包名匹配，短包的同名子目录不能抢占独立模块。
+    let mut declared = Vec::new();
+    let mut longest = 0;
+    for pkg in &project.packages {
+        let Some(rest) = package_name.strip_prefix(&pkg.name) else {
+            continue;
+        };
+        if !(rest.is_empty() || rest.starts_with('.')) || pkg.name.len() < longest {
+            continue;
+        }
+        if pkg.name.len() > longest {
+            declared.clear();
+            longest = pkg.name.len();
+        }
+        let mut base = crate::project::package_src_dir(&project.root, pkg);
+        if let Some(suffix) = rest.strip_prefix('.') {
+            base.extend(suffix.split('.'));
+        }
+        declared.push(base.to_string_lossy().into_owned());
+    }
+    if !declared.is_empty() {
+        return declared;
+    }
     let mut dirs: Vec<String> = Vec::new();
     let segments: Vec<&str> = package_name.split('.').filter(|s| !s.is_empty()).collect();
 
     let mut add = |dir: String| {
-        let normalized = dir
-            .replace('\\', "/")
-            .trim_start_matches('/')
-            .trim_end_matches('/')
-            .to_string();
+        let normalized = dir.replace('\\', "/").trim_end_matches('/').to_string();
         if !normalized.is_empty() && !dirs.contains(&normalized) {
             dirs.push(normalized);
         }
     };
 
     for pkg in &project.packages {
-        let base_dir = if pkg.module_dir.is_empty() {
-            pkg.src_dir.clone()
-        } else {
-            format!("{}/{}", pkg.module_dir, pkg.src_dir)
-        };
-
-        if package_name == pkg.name {
-            add(base_dir.clone());
-        } else if let Some(rest) = package_name.strip_prefix(&format!("{}.", pkg.name)) {
-            let relative = rest.replace('.', "/");
-            add(format!("{}/{}", base_dir, relative));
-        }
-
+        let base_dir = crate::project::package_src_dir(&project.root, pkg)
+            .to_string_lossy()
+            .into_owned();
         // Fallback: append package name as path under each package's src dir
         add(format!("{}/{}", base_dir, package_name.replace('.', "/")));
         if segments.len() > 1 {
@@ -473,21 +485,17 @@ fn candidate_package_dirs(package_name: &str, project: &CangjieProject) -> Vec<S
 /// Check whether any `.cj` files exist under a candidate directory.
 ///
 /// Uses the project's `source_files` list as a file index (avoids re-scanning disk).
-/// `dir` is relative to the project root.
+/// 相对路径与绝对路径使用相同的组件匹配规则。
 fn has_files_in_dir(dir: &str, project: &CangjieProject) -> bool {
-    // Resolve the candidate dir to an absolute path
+    // 候选目录可能来自 `../addon/src` 等相对路径；统一规范化为绝对路径后再比较。
     let abs_dir = project.root.join(dir);
-    let normalized_dir = abs_dir
-        .to_string_lossy()
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_string();
-
-    project.source_files.iter().any(|f| {
-        let f_str = f.to_string_lossy().replace('\\', "/");
-        // Check if file path starts with the candidate directory path
-        f_str.starts_with(&normalized_dir)
-    })
+    let abs_dir = abs_dir.canonicalize().unwrap_or(abs_dir);
+    let module = abs_dir.with_extension("cj");
+    // source_files 在项目建模时已规范化。模块只接受精确文件名，声明包由跨文件索引核对。
+    project
+        .source_files
+        .iter()
+        .any(|file| file.starts_with(&abs_dir) || file == &module)
 }
 
 /// Check whether a resolved candidate directory matches a tree dependency
@@ -511,9 +519,14 @@ fn is_tree_dependency_match(package_name: &str, project: &CangjieProject, dir: &
         })
         .collect();
     if let Some(tree_dir) = resolve_tree_dependency_dir(package_name, &ws_roots) {
-        let tree_dir_str = tree_dir.to_string_lossy().replace('\\', "/");
-        let abs_dir = project.root.join(dir).to_string_lossy().replace('\\', "/");
-        return abs_dir.starts_with(&tree_dir_str) || tree_dir_str.starts_with(&abs_dir);
+        let abs_dir = if Path::new(dir).is_absolute() {
+            PathBuf::from(dir)
+        } else {
+            project.root.join(dir)
+        };
+        let abs_dir = abs_dir.canonicalize().unwrap_or(abs_dir);
+
+        return abs_dir.starts_with(&tree_dir) || tree_dir.starts_with(&abs_dir);
     }
     false
 }
@@ -548,20 +561,20 @@ fn resolve_package_by_name(package_name: &str, project: &CangjieProject) -> Opti
 
             return Some(ResolvedImport {
                 target_package_name: package_name.to_string(),
-                target_dir: Some(project.root.join(&dir)),
+                target_dir: Some({
+                    let path = if Path::new(&dir).is_absolute() {
+                        PathBuf::from(&dir)
+                    } else {
+                        project.root.join(&dir)
+                    };
+                    path.canonicalize().unwrap_or(path)
+                }),
                 resolution: kind,
             });
         }
     }
 
-    // Last resort: strip last segment and try parent package
-    if let Some(last_dot) = package_name.rfind('.') {
-        let parent = &package_name[..last_dot];
-        if !parent.is_empty() {
-            return resolve_package_by_name(parent, project);
-        }
-    }
-
+    // 子包缺失时保留未知证据，禁止递归回退到父包。
     None
 }
 
@@ -614,9 +627,7 @@ fn walk_for_imports(
     out: &mut Vec<CangjieImport>,
 ) {
     if node.kind() == "importList" {
-        if let Some(import) = parse_import_list(node, source, file_path) {
-            out.push(import);
-        }
+        parse_import_list(node, source, file_path, out);
         return; // Don't recurse into importList children
     }
 
@@ -639,68 +650,126 @@ const IMPORT_SOURCE_KINDS: &[&str] = &[
 ];
 
 #[cfg(feature = "tree-sitter-cangjie")]
+fn import_tokens(node: tree_sitter::Node, source: &[u8]) -> String {
+    // 按语法树叶子还原路径，注释和空白不能成为导入名称的一部分。
+    if node.is_extra() || node.kind().to_ascii_lowercase().contains("comment") {
+        return String::new();
+    }
+    if node.child_count() == 0 {
+        let token = node.utf8_text(source).unwrap_or("");
+        return if token == "as" {
+            " as ".into()
+        } else {
+            token.to_owned()
+        };
+    }
+    node.children(&mut node.walk())
+        .map(|child| import_tokens(child, source))
+        .collect()
+}
+
+#[cfg(feature = "tree-sitter-cangjie")]
 fn parse_import_list(
     node: tree_sitter::Node,
     source: &[u8],
     file_path: &Path,
-) -> Option<CangjieImport> {
-    let mut raw_path = String::new();
+    out: &mut Vec<CangjieImport>,
+) {
     let mut visibility = ImportVisibility::Private;
-    let mut is_wildcard = false;
-    let mut package_alias = None;
-
-    for i in 0..node.named_child_count() {
-        let child = node.named_child(idx(i));
-        let kind = child.map(|c| c.kind().to_string());
-
-        match kind.as_deref() {
-            Some("modifiers") => {
-                visibility = parse_modifiers(child.unwrap(), source);
-            }
-            Some("packageAlias") => {
-                let alias = parse_package_alias_node(child.unwrap(), source);
-                if alias.is_some() {
-                    raw_path = child.unwrap().utf8_text(source).unwrap_or("").to_string();
-                    package_alias = alias;
+    let mut prefix = String::new();
+    let mut items = Vec::new();
+    for child in node
+        .named_children(&mut node.walk())
+        .filter(|n| !n.is_extra())
+    {
+        match child.kind() {
+            "modifiers" => visibility = parse_modifiers(child, source),
+            "subGroupOfPackage" | "packageGroup" => {
+                if let Some(package) = child.child_by_field_name("packageName") {
+                    prefix = format!("{}.", import_tokens(package, source));
+                }
+                let group = if child.kind() == "packageGroup" {
+                    Some(child)
+                } else {
+                    child
+                        .named_children(&mut child.walk())
+                        .find(|n| n.kind() == "packageGroup")
+                };
+                if let Some(group) = group {
+                    items.extend(group.named_children(&mut group.walk()).filter(|item| {
+                        !item.is_extra() && !item.kind().to_ascii_lowercase().contains("comment")
+                    }));
                 }
             }
-            Some(k) if IMPORT_SOURCE_KINDS.contains(&k) => {
-                let text = child.unwrap().utf8_text(source).unwrap_or("").to_string();
-                raw_path = text.clone();
-                // Detect wildcard from text patterns
-                if text.ends_with(".*") {
-                    is_wildcard = true;
-                }
-                // Check if this is a packageGroup (e.g. `demo.math.*`)
-                if k == "packageGroup" {
-                    is_wildcard = true;
-                }
-            }
+            kind if IMPORT_SOURCE_KINDS.contains(&kind) => items.push(child),
             _ => {}
         }
     }
-
-    if raw_path.is_empty() {
-        return None;
+    // 每个 AST 导入项单独保留。公开导入无法读取时保留空项，让重导出判定为未知。
+    if items.is_empty() && visibility != ImportVisibility::Private {
+        out.push(CangjieImport {
+            raw_path: String::new(),
+            candidate: None,
+            visibility,
+            is_wildcard: false,
+            package_alias: None,
+            file_path: file_path.to_string_lossy().into_owned(),
+        });
+        return;
     }
-
-    // Also check for wildcard via subGroupOfPackage text
-    if raw_path.contains(".*") {
-        is_wildcard = true;
+    for item in items {
+        let raw_path = format!("{prefix}{}", import_tokens(item, source));
+        let package_alias = if item.kind() == "packageAlias" {
+            parse_package_alias_node(item, source).map(|mut alias| {
+                alias.package_name.insert_str(0, &prefix);
+                alias
+            })
+        } else {
+            None
+        };
+        let path = item.child_by_field_name("packageName").unwrap_or(item);
+        let candidate = if item.kind() == "packageFull" {
+            None
+        } else {
+            let (package_name, exported_name) = match (
+                path.child_by_field_name("scope"),
+                path.child_by_field_name("name"),
+            ) {
+                (Some(scope), Some(name)) => (
+                    format!("{prefix}{}", import_tokens(scope, source)),
+                    import_tokens(name, source),
+                ),
+                _ => (
+                    prefix.trim_end_matches('.').to_owned(),
+                    import_tokens(path, source),
+                ),
+            };
+            let local_name = package_alias
+                .as_ref()
+                .map(|a| a.alias.clone())
+                .unwrap_or_else(|| exported_name.clone());
+            (!package_name.is_empty() && !exported_name.is_empty() && !item.has_error()).then_some(
+                ImportCandidate {
+                    package_name,
+                    exported_name,
+                    local_name,
+                },
+            )
+        };
+        out.push(CangjieImport {
+            candidate,
+            is_wildcard: item.kind() == "packageFull" || raw_path.ends_with(".*"),
+            raw_path,
+            visibility,
+            package_alias,
+            file_path: file_path.to_string_lossy().into_owned(),
+        });
     }
-
-    Some(CangjieImport {
-        raw_path,
-        visibility,
-        is_wildcard,
-        package_alias,
-        file_path: file_path.to_string_lossy().to_string(),
-    })
 }
 
 #[cfg(feature = "tree-sitter-cangjie")]
 fn parse_modifiers(node: tree_sitter::Node, source: &[u8]) -> ImportVisibility {
-    let text = node.utf8_text(source).unwrap_or("");
+    let text = import_tokens(node, source);
     if text.contains("public") {
         ImportVisibility::Public
     } else if text.contains("protected") {
@@ -714,39 +783,9 @@ fn parse_modifiers(node: tree_sitter::Node, source: &[u8]) -> ImportVisibility {
 
 #[cfg(feature = "tree-sitter-cangjie")]
 fn parse_package_alias_node(node: tree_sitter::Node, source: &[u8]) -> Option<PackageAlias> {
-    let mut package_name = String::new();
-    let mut alias = String::new();
-
-    // packageAlias has named children: packageName and alias (field names)
-    for i in 0..node.named_child_count() {
-        let child = node.named_child(idx(i))?;
-        let kind = child.kind();
-        let text = child.utf8_text(source).unwrap_or("").to_string();
-        match kind {
-            "packageName" | "scoped_identifier" | "identifier" if package_name.is_empty() => {
-                package_name = text;
-            }
-            "alias" => {
-                alias = text;
-            }
-            _ if package_name.is_empty() => {
-                // First unnamed identifier-like child is likely the package name
-                package_name = text;
-            }
-            _ if alias.is_empty() => {
-                alias = text;
-            }
-            _ => {}
-        }
-    }
-
-    if package_name.is_empty() || alias.is_empty() {
-        return None;
-    }
-
     Some(PackageAlias {
-        package_name,
-        alias,
+        package_name: import_tokens(node.child_by_field_name("packageName")?, source),
+        alias: import_tokens(node.child_by_field_name("alias")?, source),
     })
 }
 

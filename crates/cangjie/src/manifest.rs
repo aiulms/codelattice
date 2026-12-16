@@ -162,7 +162,7 @@ pub fn parse_cjpm_toml(source: &str) -> Result<CangjieManifest, CangjieManifestE
 
     // Validate [package]: name must be non-empty; if absent or empty, treat package as absent
     if let Some(ref pkg) = package {
-        if pkg.name.as_deref().unwrap_or("").is_empty() {
+        if pkg.name.as_deref().unwrap_or("").trim().is_empty() {
             package = None;
         }
     }
@@ -263,6 +263,22 @@ pub fn resolve_path_dependency(dep: &CangjieDependency, manifest_dir: &Path) -> 
         // Normalize: canonicalize if possible, otherwise use the joined path
         resolved.canonicalize().unwrap_or(resolved)
     })
+}
+
+/// Resolve all local path dependencies declared by a manifest.
+///
+/// 返回 `(依赖名称, 依赖目录)`；git/version-only 依赖不在本函数处理范围内。
+pub fn path_dependencies(
+    manifest: &CangjieManifest,
+    manifest_dir: &Path,
+) -> Vec<(String, PathBuf)> {
+    manifest
+        .dependencies
+        .iter()
+        .filter_map(|dep| {
+            resolve_path_dependency(dep, manifest_dir).map(|path| (dep.name.clone(), path))
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

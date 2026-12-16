@@ -141,6 +141,7 @@ scripts/codelattice-precommit-check.sh
 
 - `docs/architecture/` — 架构文档（graph schema / output contract / confidence policy / project model）
 - `docs/decisions/` — 决策记录（command authority / known limitations / no-edge policy）
+- `docs/plans/codelattice-orchestration-rules.md` — 本项目多模型流水线调度规范（4.1-flash 执行 + 6.3-astra 审核/升级 + 省 Token 约束）
 - [GitNexus-RC `docs/language-support/`](https://gitcode.com/aiulms/gitnexus-rc) — 治理来源（TASK_TRACKER / RISK_LEDGER / GOVERNANCE / plans）
 
 ## Changelog

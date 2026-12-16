@@ -283,6 +283,20 @@ pub(super) fn answer(impact: &Value) -> Value {
         } else {
             json!("用候选的精确 ID 再查，未命中时先 search。")
         };
+        // 目标缺失/歧义时仍保留基线降级字段（baseline.available=false），
+        // 避免 daily 短答吞掉比较请求的不可用原因。
+        for key in [
+            "baseline",
+            "bucketDelta",
+            "siteChanges",
+            "gapDelta",
+            "scopeDrift",
+            "testDelta",
+        ] {
+            if let Some(value) = impact.get(key).filter(|value| !value.is_null()) {
+                result[key] = value.clone();
+            }
+        }
     } else {
         result["symbol"] = impact["target"].clone();
         result["callers"] = focus["topCallers"].clone();
@@ -292,6 +306,19 @@ pub(super) fn answer(impact: &Value) -> Value {
         result["coverage"] = compact_coverage(&impact["callEvidence"]);
         if impact["impactReport"].is_object() {
             result["impactReport"] = impact["impactReport"].clone();
+        }
+        // 变更前后对比字段原样透传，避免 daily 短答吞掉 baseline/delta 证据。
+        for key in [
+            "baseline",
+            "bucketDelta",
+            "siteChanges",
+            "gapDelta",
+            "scopeDrift",
+            "testDelta",
+        ] {
+            if let Some(value) = impact.get(key) {
+                result[key] = value.clone();
+            }
         }
         result["coverageStatus"] = impact["coverageStatus"].clone();
         result["reviewRequired"] = impact["reviewRequired"].clone();

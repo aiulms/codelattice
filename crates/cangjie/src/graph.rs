@@ -181,10 +181,7 @@ pub fn merge_discovery_into_analysis(
 }
 
 fn analysis_relative_path(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .to_string()
+    crate::project::relative_path(root, path)
 }
 
 /// Cangjie graph output — a set of nodes and edges.
@@ -222,12 +219,12 @@ fn package_node_id(pkg: &CangjiePackageInfo) -> String {
 }
 
 fn source_file_node_id(file_path: &Path, project_root: &Path) -> String {
-    let rel = file_path.strip_prefix(project_root).unwrap_or(file_path);
-    format!("file:{}", rel.to_string_lossy())
+    let rel = crate::project::relative_path(project_root, file_path);
+    format!("file:{rel}")
 }
 
 fn symbol_node_id(file_path: &Path, project_root: &Path, symbol: &CangjieSymbol) -> String {
-    let rel = file_path.strip_prefix(project_root).unwrap_or(file_path);
+    let rel = crate::project::relative_path(project_root, file_path);
     let kind_str = format!("{:?}", symbol.kind);
     // Init 和 Function symbol node id 添加 #arity 后缀以保证多定义时的 node id 唯一性。
     // Init 格式：sym:<rel-path>:Init:<Owner>.init#<arity>
@@ -235,18 +232,12 @@ fn symbol_node_id(file_path: &Path, project_root: &Path, symbol: &CangjieSymbol)
     match symbol.kind {
         crate::CangjieSymbolKind::Init | crate::CangjieSymbolKind::Function => {
             if let Some(arity) = symbol.arity {
-                return format!(
-                    "sym:{}:{}:{}#{}",
-                    rel.to_string_lossy(),
-                    kind_str,
-                    symbol.name,
-                    arity
-                );
+                return format!("sym:{}:{}:{}#{}", rel, kind_str, symbol.name, arity);
             }
         }
         _ => {}
     }
-    format!("sym:{}:{}:{}", rel.to_string_lossy(), kind_str, symbol.name)
+    format!("sym:{}:{}:{}", rel, kind_str, symbol.name)
 }
 
 // 只对碰撞组加位置后缀。相同行的重载再按声明顺序区分，保留唯一符号的旧 ID。
@@ -368,11 +359,7 @@ pub fn emit_cangjie_graph(
 
         // Symbols for this file
         if let Some(symbols) = symbols_by_file.get(*file_path) {
-            let rel_path = file_path
-                .strip_prefix(&project.root)
-                .unwrap_or(file_path)
-                .to_string_lossy()
-                .to_string();
+            let rel_path = crate::project::relative_path(&project.root, file_path);
             for (sym, sym_id, _) in symbol_ids(file_path, &project.root, symbols) {
                 // 消费者（MCP/CLI/诊断）用 lowercase symbolKind；原始 PascalCase
                 // kind 保留兼容。owner 为类型成员时对外 kind 归一为 method。
@@ -447,10 +434,7 @@ fn infer_owning_package(
     project_root: &Path,
     packages: &[CangjiePackageInfo],
 ) -> String {
-    let rel = file_path
-        .strip_prefix(project_root)
-        .unwrap_or(file_path)
-        .to_string_lossy();
+    let rel = crate::project::relative_path(project_root, file_path);
 
     // Find the package whose module_dir is the longest prefix of the relative path
     let mut best: Option<&CangjiePackageInfo> = None;
@@ -761,14 +745,17 @@ pub fn emit_cangjie_reference_edges(
             });
 
         if let Some(tid) = target_id {
+            let mut properties =
+                serde_json::json!({"confidence": r.confidence, "reason": r.reason});
+            if let Some((line, column)) = r.call_position {
+                properties["line"] = serde_json::json!(line);
+                properties["column"] = serde_json::json!(column);
+            }
             edges.push(GraphEdge {
                 kind: edge_kind,
                 source_id: effective_source_id,
                 target_id: tid.clone(),
-                properties: serde_json::json!({
-                    "confidence": r.confidence,
-                    "reason": r.reason,
-                }),
+                properties,
             });
         }
         // If target not found, skip (no edge)
@@ -845,7 +832,7 @@ pub fn emit_cangjie_import_edges(
     imports_by_file: &std::collections::BTreeMap<PathBuf, Vec<CangjieImport>>,
     project: &CangjieProject,
 ) -> Vec<GraphEdge> {
-    use crate::extractors::imports::{parse_named_import_candidates, resolve_import_target};
+    use crate::extractors::imports::resolve_import_target;
 
     let mut edges = Vec::new();
 
@@ -858,11 +845,9 @@ pub fn emit_cangjie_import_edges(
                 continue;
             }
 
-            // Parse import candidates from raw path
-            let candidates = parse_named_import_candidates(&import.raw_path);
-            for candidate in candidates {
+            if let Some(candidate) = &import.candidate {
                 // Try to resolve the package
-                if let Some(resolved) = resolve_import_target(&candidate, project) {
+                if let Some(resolved) = resolve_import_target(candidate, project) {
                     match resolved.resolution {
                         crate::extractors::imports::ResolutionKind::External => {
                             // Skip external packages
@@ -908,9 +893,27 @@ pub fn emit_cangjie_import_edges(
 mod pipeline;
 #[cfg(feature = "tree-sitter-cangjie")]
 pub use pipeline::{
-    inspect_cached, inspect_cached_limits, inspect_observed, inspect_observed_with_limits,
-    AnalysisLimits, FileFacts, FileStore, ReuseStats, Stage,
+    inspect_cached, inspect_cached_limits, inspect_cached_limits_with_project, inspect_observed,
+    inspect_observed_with_limits, AnalysisLimits, FileFacts, FileStore, ReuseStats, Stage,
+    CANGJIE_GRAPH_SEMANTICS_VERSION, CANGJIE_REFERENCE_VERSION,
 };
+
+/// 与分析结果一起返回实际使用的项目模型，供 CLI 输出同源 scope 元数据。
+#[cfg(feature = "tree-sitter-cangjie")]
+pub fn inspect_cached_with_project(
+    root: &Path,
+    observe: impl FnMut(Stage, usize),
+    store: Option<&mut dyn FileStore>,
+    stats: &mut ReuseStats,
+) -> Result<(CangjieGraphOutput, CangjieProject), crate::CangjieManifestError> {
+    pipeline::inspect_cached_limits_with_project(
+        root,
+        observe,
+        store,
+        stats,
+        &AnalysisLimits::default(),
+    )
+}
 
 /// CLI 和后台均只生成静态事实；SDK 诊断由 diagnostics::run_all_diagnostics 显式请求。
 #[cfg(feature = "tree-sitter-cangjie")]
@@ -1031,10 +1034,11 @@ fn attach_declaration_facts_inner(
         if let Some(fact) = facts.remove(&node.id) {
             node.properties.as_object_mut().unwrap().extend(fact);
         }
-        if let Some(package) = node.properties["sourcePath"]
-            .as_str()
-            .and_then(|f| packages_by_file.get(&root.join(f)))
-        {
+        if let Some(package) = node.properties["sourcePath"].as_str().and_then(|f| {
+            let path = root.join(f);
+            let normalized = path.canonicalize().unwrap_or(path);
+            packages_by_file.get(&normalized)
+        }) {
             node.properties["package"] = serde_json::json!(package);
         }
     }
@@ -1066,11 +1070,16 @@ mod tests {
                 version: Some("1.0.0".to_string()),
                 cjc_version: None,
                 output_type: None,
+                origin: crate::project::CangjiePackageOrigin::Root,
             }],
+            manifest_files: vec![],
             source_files: vec![
                 PathBuf::from("/fake/project/src/main.cj"),
                 PathBuf::from("/fake/project/src/lib.cj"),
             ],
+            unindexed_consumers: Vec::new(),
+            consumer_scopes: Vec::new(),
+            discovery_errors: Vec::new(),
         }
     }
 
@@ -1214,6 +1223,7 @@ mod tests {
             version: None,
             cjc_version: None,
             output_type: None,
+            origin: crate::project::CangjiePackageOrigin::WorkspaceMember,
         };
         assert_eq!(package_node_id(&pkg), "pkg:libs/mylib/mylib");
     }
@@ -1227,6 +1237,7 @@ mod tests {
             version: None,
             cjc_version: None,
             output_type: None,
+            origin: crate::project::CangjiePackageOrigin::Root,
         };
         assert_eq!(package_node_id(&pkg), "pkg:root");
     }

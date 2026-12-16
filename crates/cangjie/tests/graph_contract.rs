@@ -416,9 +416,10 @@ fn portable_smoke_edge_kind_set() {
     assert_edge_kind(&data.edge_kinds, "ContainsPackage", 1);
     assert_edge_kind(&data.edge_kinds, "OwnsSource", 3);
     assert_edge_kind(&data.edge_kinds, "Defines", 20);
-    // 两条类型注解与八个唯一直接 callee 分开统计。
+    // 两条类型注解与唯一直接 callee 分开统计；Stage A1 起 `let calc = Calculator(10)`
+    // 通过有界局部构造器初始化解析出 Calculator，calc.compute(5) 追加一条已证明方法 CALLS。
     assert_edge_kind(&data.edge_kinds, "Uses", 2);
-    assert_edge_kind(&data.edge_kinds, "Calls", 8);
+    assert_edge_kind(&data.edge_kinds, "Calls", 9);
     assert_edge_kind(&data.edge_kinds, "Imports", 1);
 }
 
@@ -504,6 +505,13 @@ fn portable_smoke_cross_file_uses_edges() {
         "Calls",
         "sym:src/main.cj:Function:main#0",
         "sym:src/lib/math.cj:Function:multiply#2",
+    );
+    // 有界构造器初始化 (`let calc = Calculator(10)`) 后的方法调用确认到精确目标。
+    assert_edge_exists(
+        &data.edge_triples,
+        "Calls",
+        "sym:src/main.cj:Function:main#0",
+        "sym:src/lib/math.cj:Function:Calculator.compute#1",
     );
 }
 

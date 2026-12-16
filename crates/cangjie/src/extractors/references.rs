@@ -37,6 +37,8 @@ pub enum ReferenceKind {
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct CangjieReference {
     pub kind: ReferenceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_position: Option<(usize, usize)>,
     /// Method/Constructor/Function node ID where this reference occurs.
     pub source_id: String,
     /// Name of the referenced symbol.
@@ -130,10 +132,21 @@ mod function_imports;
 #[cfg(feature = "tree-sitter-cangjie")]
 mod receiver;
 #[cfg(feature = "tree-sitter-cangjie")]
+// 注释是树上的额外节点，不能改变裸调用的形状或参数位置。
+fn call_parts(node: tree_sitter::Node) -> Option<(tree_sitter::Node, tree_sitter::Node)> {
+    let mut cursor = node.walk();
+    let mut children = node
+        .named_children(&mut cursor)
+        .filter(|n| !n.is_extra() && !receiver::is_comment(n.kind()));
+    let callee = children.next()?;
+    let suffix = children.next()?;
+    (suffix.kind() == "callSuffix" && children.next().is_none()).then_some((callee, suffix))
+}
+
+#[cfg(feature = "tree-sitter-cangjie")]
 struct FuncContext {
     id: String,
     suffix: String,
-    locals: std::collections::HashSet<String>,
     /// Function name (funcName for functionDefinition, "init" for init, "main" for mainDefinition).
     func_name: String,
     /// Owner type name for methods (class/struct/interface/enum), None for top-level functions.
@@ -213,7 +226,8 @@ pub(crate) fn module_root_for_file(
             let module_root = if package.module_dir.is_empty() {
                 project.root.clone()
             } else {
-                project.root.join(&package.module_dir)
+                let joined = project.root.join(&package.module_dir);
+                joined.canonicalize().unwrap_or(joined)
             };
             // 根 package 的 module_dir 为空，会匹配所有文件；取最长
             // module_dir 才能把 workspace member 归到自己的模块。
@@ -230,6 +244,7 @@ pub(crate) fn module_root_for_file(
 
 #[cfg(feature = "tree-sitter-cangjie")]
 impl CrossFileSymbolIndex {
+    #[allow(dead_code)]
     fn build(
         symbols_by_file: &std::collections::BTreeMap<std::path::PathBuf, Vec<CangjieSymbol>>,
         packages_by_file: &std::collections::BTreeMap<std::path::PathBuf, String>,
@@ -332,6 +347,7 @@ impl CrossFileSymbolIndex {
     }
 
     /// 在指定包（精确包名，非目录前缀）内查找唯一声明文件。
+    #[allow(dead_code)]
     fn find_files_with_symbol_in_package(
         &self,
         package: &str,
@@ -355,38 +371,38 @@ impl CrossFileSymbolIndex {
 
     /// 在显式 import 的解析目录内查找目标符号。
     ///
-    /// `import lib.types.Point` 的 `types` 可能是 package `lib` 下的模块文件，
-    /// 因此不能要求声明包名与 import 路径完全相等；但声明包必须是 import
-    /// 路径的前缀，且嵌套子包不能冒充目标模块。
+    /// 目录只用于缩小范围，父包的同名声明不能替代未索引子包。
     fn find_files_with_symbol_in_target(
         &self,
         target_dir: &std::path::Path,
         import_package: &str,
+        legacy_importer: Option<&str>,
         name: &str,
         kinds: &[CangjieSymbolKind],
     ) -> Vec<String> {
-        let dir_str = target_dir
-            .to_string_lossy()
-            .replace('\\', "/")
-            .trim_end_matches('/')
-            .to_string();
-        let dir_prefix = format!("{dir_str}/");
-        let module_file_prefix = format!("{dir_str}.");
+        let module_file = target_dir.with_extension("cj");
         self.by_file_and_name
             .iter()
             .filter_map(|((file, sym_name), syms)| {
                 if sym_name != name {
                     return None;
                 }
-                let file_norm = file.replace('\\', "/");
-                if !file_norm.starts_with(&dir_prefix)
-                    && !file_norm.starts_with(&module_file_prefix)
-                {
+                let path = std::path::Path::new(file);
+                if !path.starts_with(target_dir) && path != module_file {
                     return None;
                 }
                 let declaration_package = self.packages_by_file.get(file).map(String::as_str)?;
+                // 无包声明的旧入口允许以包名加文件名直接引用同模块文件。
+                // 仅限精确的 .cj 文件，目录、跨模块导入和重导出均不适用。
                 let package_compatible = import_package == declaration_package
-                    || import_package.starts_with(&format!("{declaration_package}."));
+                    || (path == module_file
+                        && !target_dir.is_dir()
+                        && legacy_importer.is_some()
+                        && self.shares_module(file, legacy_importer)
+                        && import_package.rsplit_once('.').is_some_and(|(pkg, stem)| {
+                            pkg == declaration_package
+                                && path.file_stem().and_then(|s| s.to_str()) == Some(stem)
+                        }));
                 if package_compatible && syms.iter().any(|s| kinds.contains(&s.kind)) {
                     Some(file.clone())
                 } else {
@@ -484,6 +500,148 @@ fn find_importable_symbols_in_package(
     importable_symbols
 }
 
+#[cfg(feature = "tree-sitter-cangjie")]
+#[derive(Clone, Default)]
+struct ExportResolution {
+    declarations: Vec<(String, String)>,
+    unknown: bool,
+}
+
+#[cfg(feature = "tree-sitter-cangjie")]
+#[derive(Default)]
+struct ExportIndex<'a> {
+    packages: HashMap<String, Vec<&'a super::imports::CangjieImport>>,
+    // 可见性由导入方的声明包和模块决定。此处所有调用共用同一组符号种类。
+    memo: HashMap<(String, String, Option<String>, Option<String>), ExportResolution>,
+}
+
+/// 解析某个包对外导出的符号声明：直接声明 + 包内 `public import` 重导出链。
+///
+/// 递归展开重导出；任何无法证明的重导出（未解析包、wildcard、非 public 重导出、
+/// 循环或找不到声明）都保留 `unknown=true`，让调用方阻断唯一性确认。
+#[cfg(feature = "tree-sitter-cangjie")]
+#[allow(clippy::too_many_arguments)]
+fn resolve_exported_symbol(
+    package_name: &str,
+    target_dir: Option<&std::path::Path>,
+    exported_name: &str,
+    kinds: &[CangjieSymbolKind],
+    importer_package: Option<&str>,
+    importer_file: &str,
+    project: &crate::project::CangjieProject,
+    cross_index: &CrossFileSymbolIndex,
+    exports: &mut ExportIndex<'_>,
+    stack: &mut Vec<(String, String)>,
+) -> ExportResolution {
+    use super::imports::{resolve_import_target, ImportVisibility};
+    let mut out = ExportResolution::default();
+    let key = (package_name.to_string(), exported_name.to_string());
+    let cache_key = (
+        key.0.clone(),
+        key.1.clone(),
+        importer_package.map(str::to_owned),
+        cross_index.modules_by_file.get(importer_file).cloned(),
+    );
+    let cacheable = importer_package.is_some() || !stack.is_empty();
+    if let Some(hit) = exports.memo.get(&cache_key).filter(|_| cacheable) {
+        return hit.clone();
+    }
+    if stack.len() >= 128 || stack.contains(&key) {
+        // 重导出环或超过深度预算时均无法证明唯一目标。
+        out.unknown = true;
+        return out;
+    }
+    stack.push(key);
+    match target_dir {
+        Some(dir) => {
+            let candidate_files = cross_index.find_files_with_symbol_in_target(
+                dir,
+                package_name,
+                (stack.len() == 1 && importer_package.is_none()).then_some(importer_file),
+                exported_name,
+                kinds,
+            );
+            let found_any = !candidate_files.is_empty();
+            let mut any_importable = false;
+            for file in candidate_files {
+                if cross_index.is_importable(
+                    &file,
+                    exported_name,
+                    kinds,
+                    importer_package,
+                    Some(importer_file),
+                ) {
+                    any_importable = true;
+                    out.declarations.push((file, exported_name.to_string()));
+                }
+            }
+            if found_any && !any_importable {
+                out.unknown = true;
+            }
+        }
+        None => out.unknown = true,
+    }
+    for import in exports
+        .packages
+        .get(package_name)
+        .cloned()
+        .unwrap_or_default()
+    {
+        if import.visibility == ImportVisibility::Private {
+            continue;
+        }
+        if import.is_wildcard {
+            // 非 private 通配导入可能重导出任意名称，无法证明目标不在其中。
+            out.unknown = true;
+            continue;
+        }
+        // 无法拆解的公开导入仍可能带来竞争声明。
+        let Some(candidate) = &import.candidate else {
+            out.unknown = true;
+            continue;
+        };
+        if candidate.local_name != exported_name {
+            continue;
+        }
+        if import.visibility != ImportVisibility::Public {
+            // 非 public 重导出对外部导入方不可证明可见，保守保留未知证据。
+            out.unknown = true;
+            continue;
+        }
+        let Some(resolved) = resolve_import_target(candidate, project) else {
+            out.unknown = true;
+            continue;
+        };
+        if resolved.target_dir.is_none() {
+            out.unknown = true;
+            continue;
+        }
+        let sub = resolve_exported_symbol(
+            &candidate.package_name,
+            resolved.target_dir.as_deref(),
+            &candidate.exported_name,
+            kinds,
+            importer_package,
+            importer_file,
+            project,
+            cross_index,
+            exports,
+            stack,
+        );
+        if sub.unknown || sub.declarations.is_empty() {
+            out.unknown = true;
+        }
+        out.declarations.extend(sub.declarations);
+    }
+    stack.pop();
+    out.declarations.sort();
+    out.declarations.dedup();
+    if cacheable {
+        exports.memo.insert(cache_key, out.clone());
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Import binding table (cross-file reference resolution)
 // ---------------------------------------------------------------------------
@@ -525,6 +683,10 @@ pub struct ImportBinding {
 pub struct ImportBindingTable {
     pub(crate) functions: HashMap<String, function_imports::FunctionImports>,
     pub(crate) bindings: HashMap<(String, String), Vec<ImportBinding>>,
+    /// 每个源文件的原始 import 语句，用于限定名基类解析与公开重导出检查。
+    pub(crate) raw_imports: HashMap<String, Vec<super::imports::CangjieImport>>,
+    /// 每个源文件通配导入解析到的目标包名（用于不完整分析时的解析阻断）。
+    pub(crate) wildcard_packages: HashMap<String, std::collections::BTreeSet<String>>,
 }
 
 #[cfg(feature = "tree-sitter-cangjie")]
@@ -535,7 +697,64 @@ impl ImportBindingTable {
         Self {
             bindings,
             functions: HashMap::new(),
+            raw_imports: HashMap::new(),
+            wildcard_packages: HashMap::new(),
         }
+    }
+
+    /// 把限定符（`lib.Base` 中的 `lib`）解析为源文件 import 语句里的目标包名。
+    ///
+    /// 只接受唯一、可证明的 import 对应；歧义或缺失返回 None，调用方必须保守阻断。
+    pub(crate) fn package_qualifier(&self, source: &str, qualifier: &str) -> Option<String> {
+        let imports = self.raw_imports.get(source)?;
+        let mut matches: Vec<String> = Vec::new();
+        for import in imports {
+            if let Some(alias) = &import.package_alias {
+                if alias.alias == qualifier {
+                    matches.push(alias.package_name.clone());
+                    continue;
+                }
+                if let Some(rest) = qualifier.strip_prefix(&format!("{}.", alias.alias)) {
+                    matches.push(format!("{}.{}", alias.package_name, rest));
+                    continue;
+                }
+            }
+            let raw = import.raw_path.trim();
+            if raw.is_empty() || import.is_wildcard || raw.contains('{') || raw.contains(" as ") {
+                continue;
+            }
+            let segments: Vec<&str> = raw.split('.').filter(|s| !s.is_empty()).collect();
+            if segments.len() >= 2 {
+                let last = segments[segments.len() - 1];
+                if last == qualifier {
+                    matches.push(raw.to_string());
+                    continue;
+                }
+                if let Some(rest) = qualifier.strip_prefix(&format!("{last}.")) {
+                    matches.push(format!("{raw}.{rest}"));
+                    continue;
+                }
+            }
+            if raw == qualifier {
+                matches.push(raw.to_string());
+            } else if let Some(rest) = qualifier.strip_prefix(&format!("{raw}.")) {
+                matches.push(format!("{raw}.{rest}"));
+            }
+        }
+        matches.sort();
+        matches.dedup();
+        if matches.len() == 1 {
+            matches.pop()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn wildcard_packages_for(
+        &self,
+        source: &str,
+    ) -> Option<&std::collections::BTreeSet<String>> {
+        self.wildcard_packages.get(source)
     }
 
     /// Build the import binding table from the project's imports and symbol index.
@@ -573,7 +792,7 @@ impl ImportBindingTable {
         project: &crate::project::CangjieProject,
         packages_by_file: &std::collections::BTreeMap<std::path::PathBuf, String>,
     ) -> Self {
-        use super::imports::{parse_named_import_candidates, resolve_import_target};
+        use super::imports::resolve_import_target;
 
         let cross_index = CrossFileSymbolIndex::build_with_modules(
             symbols_by_file,
@@ -586,6 +805,9 @@ impl ImportBindingTable {
                 .collect(),
         );
         let mut bindings: HashMap<(String, String), Vec<ImportBinding>> = HashMap::new();
+        let mut raw_imports: HashMap<String, Vec<super::imports::CangjieImport>> = HashMap::new();
+        let mut wildcard_packages: HashMap<String, std::collections::BTreeSet<String>> =
+            HashMap::new();
 
         let mut functions = HashMap::new();
         let mut targets =
@@ -600,9 +822,20 @@ impl ImportBindingTable {
             CangjieSymbolKind::Macro,
         ];
 
+        let mut exports = ExportIndex::default();
+        for (file, items) in imports_by_file {
+            if let Some(package) = packages_by_file.get(file) {
+                exports.packages.entry(package.clone()).or_default().extend(
+                    items
+                        .iter()
+                        .filter(|i| i.visibility != super::imports::ImportVisibility::Private),
+                );
+            }
+        }
         for (file_path, imports) in imports_by_file {
             let file_key = file_path.to_string_lossy().to_string();
             let importer_package = packages_by_file.get(file_path).map(String::as_str);
+            raw_imports.insert(file_key.clone(), imports.clone());
 
             let calls = functions
                 .entry(file_key.clone())
@@ -612,6 +845,12 @@ impl ImportBindingTable {
                 if import.is_wildcard {
                     // Resolve the package for wildcard import
                     let wildcard = resolve_wildcard_package(import, project);
+                    if let Some(wildcard_package) = wildcard.as_ref() {
+                        wildcard_packages
+                            .entry(file_key.clone())
+                            .or_default()
+                            .insert(wildcard_package.target_package_name.clone());
+                    }
                     let known = wildcard.as_ref().filter(|w| w.target_dir.is_some());
                     calls.wildcard(
                         import,
@@ -660,25 +899,10 @@ impl ImportBindingTable {
 
                 // 语法树把成员别名也标成 packageAlias。只有已知包或缺少成员路径时
                 // 才只保留限定名，否则按显式导入验证声明位置和可见性。
-                let mut candidates = parse_named_import_candidates(&import.raw_path);
-                if let Some(alias) = &import.package_alias {
-                    if packages_by_file.values().any(|p| p == &alias.package_name) {
-                        candidates.clear();
-                    } else if candidates.is_empty() {
-                        if let Some((package, name)) = alias.package_name.rsplit_once('.') {
-                            candidates.push(super::imports::ImportCandidate {
-                                package_name: package.to_owned(),
-                                exported_name: name.to_owned(),
-                                local_name: alias.alias.clone(),
-                            });
-                        }
-                    }
-                }
-                if let Some(package_alias) = import
-                    .package_alias
-                    .as_ref()
-                    .filter(|_| candidates.is_empty())
-                {
+                if let Some(package_alias) = import.package_alias.as_ref().filter(|alias| {
+                    import.candidate.is_none()
+                        || packages_by_file.values().any(|p| p == &alias.package_name)
+                }) {
                     calls
                         .names
                         .entry(package_alias.alias.clone())
@@ -699,56 +923,53 @@ impl ImportBindingTable {
                     continue;
                 }
 
-                for candidate in candidates {
+                if let Some(candidate) = &import.candidate {
                     let entry = calls.names.entry(candidate.local_name.clone()).or_default();
-                    let mut matched = false;
-                    if let Some(resolved) = resolve_import_target(&candidate, project) {
-                        if let Some(target_dir) = resolved.target_dir.as_deref() {
-                            // import 路径的最后一段可能是 package 下的模块，
-                            // 只有在声明包与 import 路径前缀一致时才绑定；
-                            // 嵌套子包的同名符号不会被算作目标模块。
-                            let candidate_files = cross_index.find_files_with_symbol_in_target(
-                                target_dir,
+                    let resolution =
+                        if let Some(resolved) = resolve_import_target(candidate, project) {
+                            let mut stack = Vec::new();
+                            resolve_exported_symbol(
                                 &candidate.package_name,
+                                resolved.target_dir.as_deref(),
                                 &candidate.exported_name,
                                 all_kinds,
-                            );
-
-                            for target in &candidate_files {
-                                if cross_index.is_importable(
-                                    target,
-                                    &candidate.exported_name,
-                                    all_kinds,
-                                    importer_package,
-                                    Some(&file_key),
-                                ) {
-                                    matched = true;
-                                    targets.record(
-                                        entry,
-                                        target,
-                                        &candidate.exported_name,
-                                        ImportKind::ExplicitImport,
-                                        import,
-                                    );
-                                }
-                            }
-                            if candidate_files.len() == 1 && matched {
-                                bindings
-                                    .entry((file_key.clone(), candidate.local_name.clone()))
-                                    .or_default()
-                                    .push(ImportBinding {
-                                        target_file: candidate_files[0].clone(),
-                                        target_name: candidate.exported_name.clone(),
-                                        package_prefix: None,
-                                        import_kind: ImportKind::ExplicitImport,
-                                    });
-                            }
-                            // else: ambiguous, inaccessible, or no match → no binding (no fake edge)
-                        }
+                                importer_package,
+                                &file_key,
+                                project,
+                                &cross_index,
+                                &mut exports,
+                                &mut stack,
+                            )
+                        } else {
+                            ExportResolution::default()
+                        };
+                    let matched = !resolution.declarations.is_empty();
+                    for (target_file, target_symbol) in &resolution.declarations {
+                        targets.record(
+                            entry,
+                            target_file,
+                            target_symbol,
+                            ImportKind::ExplicitImport,
+                            import,
+                        );
                     }
-                    if !matched {
+                    if !matched || resolution.unknown {
+                        // 未匹配或重导出目标无法证明：保留未知证据供整图阻断确认。
                         entry.unknown.insert(import.raw_path.clone());
                     }
+                    if !resolution.unknown && resolution.declarations.len() == 1 {
+                        let (target_file, target_symbol) = &resolution.declarations[0];
+                        bindings
+                            .entry((file_key.clone(), candidate.local_name.clone()))
+                            .or_default()
+                            .push(ImportBinding {
+                                target_file: target_file.clone(),
+                                target_name: target_symbol.clone(),
+                                package_prefix: None,
+                                import_kind: ImportKind::ExplicitImport,
+                            });
+                    }
+                    // 声明有歧义、不可见或重导出无法证明时，不建立绑定，避免误连。
                 }
             }
         }
@@ -756,6 +977,8 @@ impl ImportBindingTable {
         Self {
             bindings,
             functions,
+            raw_imports,
+            wildcard_packages,
         }
     }
 
@@ -1071,7 +1294,7 @@ pub fn extract_with_facts(
         let mut result = Vec::new();
         for i in 0..parent.child_count() {
             if let Some(child) = parent.child(idx(i)) {
-                if child.is_named() {
+                if child.is_named() && !child.is_extra() && !receiver::is_comment(child.kind()) {
                     result.push(child);
                 }
             }
@@ -1159,6 +1382,7 @@ pub fn extract_with_facts(
         // Step 1: same-file resolution
         if index.resolve(target_name, &target_kinds).is_some() {
             references.push(CangjieReference {
+                call_position: None,
                 kind,
                 source_id,
                 target_name: target_name.to_string(),
@@ -1198,6 +1422,7 @@ pub fn extract_with_facts(
                     }
                 };
                 references.push(CangjieReference {
+                    call_position: None,
                     kind,
                     source_id,
                     target_name: binding.target_name.clone(),
@@ -1226,18 +1451,6 @@ pub fn extract_with_facts(
     ) {
         let kind = node.kind();
 
-        // 函数值参数或局部绑定可能遮蔽同名声明。保守记录至当前函数末尾。
-        if let Some(ctx) = func_stack.last_mut() {
-            let binding = match kind {
-                "parameter" | "namedParameter" => node.child_by_field_name("paraName"),
-                "variableName" => Some(node),
-                "lambdaParameter" => node.named_child(0),
-                _ => None,
-            };
-            if let Some(text) = binding.and_then(|n| n.utf8_text(source.as_bytes()).ok()) {
-                ctx.locals.insert(text.to_owned());
-            }
-        }
         // ── Track enclosing type context ──
         if TYPE_DECLARATION_KINDS.contains(&kind) || kind == "extendDefinition" {
             let type_name = if kind == "extendDefinition" {
@@ -1286,7 +1499,6 @@ pub fn extract_with_facts(
             func_stack.push(FuncContext {
                 id: String::new(),
                 suffix: String::new(),
-                locals: Default::default(),
                 func_name,
                 owner_name: owner,
                 is_init: false,
@@ -1320,7 +1532,6 @@ pub fn extract_with_facts(
             func_stack.push(FuncContext {
                 id: String::new(),
                 suffix: String::new(),
-                locals: Default::default(),
                 func_name: "init".to_string(),
                 owner_name: owner,
                 is_init: true,
@@ -1352,7 +1563,6 @@ pub fn extract_with_facts(
             func_stack.push(FuncContext {
                 id: String::new(),
                 suffix: String::new(),
-                locals: Default::default(),
                 func_name: "main".to_string(),
                 owner_name: None,
                 is_init: false,
@@ -1429,15 +1639,14 @@ pub fn extract_with_facts(
         if kind == "postfixExpression" && has_call_suffix(node) {
             let before = references.len();
             let callee = extract_callee_name(node, source);
-            let shadowed = callee
+            let binding = callee
                 .as_ref()
-                .is_some_and(|name| func_stack.iter().any(|ctx| ctx.locals.contains(name)));
+                .map_or(receiver::CalleeBinding::Free, |name| {
+                    receiver::callee_binding(node, source, name)
+                });
             // 简单自由函数交给整图校验。导入表命中仅说明可见，不保证签名与条件成立。
             let pending = evidence.project
-                && node.named_child_count() == 2
-                && node
-                    .named_child(0)
-                    .is_some_and(|n| n.kind() == "atomicVariable")
+                && call_parts(node).is_some_and(|(callee, _)| callee.kind() == "atomicVariable")
                 && callee
                     .as_deref()
                     .is_some_and(|name| match index.by_name.get(name) {
@@ -1452,7 +1661,10 @@ pub fn extract_with_facts(
                             .and_then(|f| f.names.get(name))
                             .is_some_and(|n| !n.targets.is_empty()),
                     });
-            if let Some(callee_name) = callee.as_ref().filter(|_| !shadowed && !pending) {
+            if let Some(callee_name) = callee
+                .as_ref()
+                .filter(|_| binding == receiver::CalleeBinding::Free && !pending)
+            {
                 // 过滤 builtin type 的构造函数调用（如 Array(10)）
                 if !is_builtin_type(&callee_name) {
                     let source_id = build_source_id(func_stack.last(), file_path);
@@ -1474,9 +1686,13 @@ pub fn extract_with_facts(
                     );
                 }
             }
+            if let Some(call) = references.get_mut(before) {
+                let pos = node.start_position();
+                call.call_position = Some((pos.row + 1, pos.column + 1));
+            }
             if references.len() == before && !callee.as_deref().is_some_and(is_builtin_type) {
                 if let Some(ctx) = func_stack.last() {
-                    evidence.gap(ctx, node, source, callee.as_deref(), shadowed);
+                    evidence.gap(ctx, node, source, callee.as_deref(), binding);
                 }
             }
             // 不 return — 继续递归 walk children（callee 表达式内可能有嵌套调用如 foo(bar())）
@@ -1641,6 +1857,7 @@ pub fn extract_with_facts(
                                     .is_some()
                                 {
                                     references.push(CangjieReference {
+                                        call_position: None,
                                         kind: ReferenceKind::Modifies,
                                         source_id: sid,
                                         target_name: target_name.to_string(),
@@ -1688,6 +1905,7 @@ pub fn extract_with_facts(
                                             .is_some()
                                         {
                                             references.push(CangjieReference {
+                                                call_position: None,
                                                 kind: ReferenceKind::Modifies,
                                                 source_id: sid,
                                                 target_name: target_name.to_string(),

@@ -45,7 +45,12 @@ impl Mcp {
     }
 
     fn with_cache(cache: Option<&std::path::Path>) -> Self {
+        Self::with_scopes(cache, "")
+    }
+
+    fn with_scopes(cache: Option<&std::path::Path>, scopes: &str) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_codelattice"));
+        command.env("CODELATTICE_CJ_CONSUMER_SCOPES", scopes);
         command
             .arg("mcp")
             .env("CODELATTICE_MCP_TOOLSET", "full")
@@ -222,6 +227,15 @@ fn cangjie_job_digest_counts_symbols_and_files_without_symbols() {
 
 #[test]
 fn cangjie_persistent_cache_with_old_edge_semantics_is_rebuilt() {
+    verify_rebuild(None);
+}
+
+#[test]
+fn cangjie_v9_persistent_cache_is_rebuilt_once() {
+    verify_rebuild(Some(9));
+}
+
+fn verify_rebuild(previous: Option<u32>) {
     let cache = tempfile::tempdir().unwrap();
     let request = json!({"root":fixture(),"language":"cangjie","mode":"callees","name":"caller","compact":true});
     let first = Mcp::with_cache(Some(cache.path())).call("codelattice_symbol", request.clone());
@@ -241,6 +255,9 @@ fn cangjie_persistent_cache_with_old_edge_semantics_is_rebuilt() {
         .as_object_mut()
         .unwrap()
         .remove("cangjie_semantics_version");
+    if let Some(version) = previous {
+        entry["cangjie_semantics_version"] = json!(version);
+    }
     let mut rewritten = 0;
     for edge in entry["analyze_result"]["graph"]["edges"]
         .as_array_mut()
@@ -270,7 +287,78 @@ fn cangjie_persistent_cache_with_old_edge_semantics_is_rebuilt() {
     let rebuilt = Mcp::with_cache(Some(cache.path())).call("codelattice_symbol", request.clone());
     assert_eq!(rebuilt["result"]["totalEdges"], 1, "{rebuilt}");
     assert_eq!(rebuilt["result"]["cacheHit"], false, "{rebuilt}");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["cangjie_semantics_version"], 10);
     let cached = Mcp::with_cache(Some(cache.path())).call("codelattice_symbol", request);
     assert_eq!(cached["result"]["totalEdges"], 1, "{cached}");
     assert_eq!(cached["result"]["cacheHit"], true, "{cached}");
+}
+
+#[test]
+fn cangjie_cache_tracks_consumer_selection_and_external_content() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    let app = temp.path().join("app");
+    for (dir, name, deps) in [
+        (
+            app.clone(),
+            "app",
+            "[dependencies]\naddon={path=\"../addon\"}\n",
+        ),
+        (app.join("examples/sample"), "sample", ""),
+        (temp.path().join("addon"), "addon", ""),
+    ] {
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("cjpm.toml"),
+            format!("[package]\nname=\"{name}\"\nversion=\"1.0.0\"\nsrc-dir=\"src\"\n{deps}"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/lib.cj"),
+            format!("package {name}\npublic func f(): Unit {{}}\n"),
+        )
+        .unwrap();
+    }
+    let analyze = |client: &mut Mcp| {
+        client.call(
+            "codelattice_analyze",
+            json!({"root":app,"language":"cangjie","includeGraph":true,"strict":false}),
+        )
+    };
+    let files = |data: &Value| {
+        data["graph"]["analysis"]["discoveredFiles"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(files(&analyze(&mut Mcp::with_cache(Some(&cache)))), 2);
+    assert_eq!(
+        files(&analyze(&mut Mcp::with_scopes(
+            Some(&cache),
+            "examples, EXAMPLES "
+        ))),
+        3
+    );
+    let mut client = Mcp::with_scopes(Some(&cache), "examples");
+    let warm = analyze(&mut client);
+    assert_eq!(warm["cacheLayer"], "persistent");
+    assert_eq!(files(&warm), 3);
+    // 同长度且恢复 mtime 的修改必须使内存和持久图同时失效。
+    let path = temp.path().join("addon/src/lib.cj");
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::fs::write(&path, "package addon\npublic func g(): Unit {}\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let updated = analyze(&mut client);
+    assert!(updated["graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["label"] == "g" && n["properties"]["sourcePath"] == "../addon/src/lib.cj"));
+    assert_eq!(files(&analyze(&mut Mcp::with_cache(Some(&cache)))), 2);
 }

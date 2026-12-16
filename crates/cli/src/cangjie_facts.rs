@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-cj-files-6");
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-cj-files-8");
 const MAX_SOURCE: usize = 256 * 1024;
 const MAX_ENTRY: u64 = 4 * 1024 * 1024;
 
@@ -41,18 +41,18 @@ pub fn open(root: &Path) -> Option<Store> {
 
 fn manifests(project: &CangjieProject) -> Option<String> {
     let mut hash = Sha256::new();
-    let dirs = std::iter::once("").chain(
-        project
-            .packages
-            .iter()
-            .map(|p| p.module_dir.as_str())
-            .filter(|s| !s.is_empty()),
-    );
-    for dir in dirs {
-        let data = std::fs::read(project.root.join(dir).join("cjpm.toml")).ok()?;
+    hash.update(serde_json::to_vec(&project.consumer_scopes).ok()?);
+    for manifest_path in &project.manifest_files {
+        let dir = manifest_path.as_os_str().as_encoded_bytes();
         hash.update((dir.len() as u64).to_le_bytes());
-        hash.update(dir.as_bytes());
-        hash.update(Sha256::digest(data));
+        hash.update(dir);
+        match std::fs::read(&manifest_path) {
+            Ok(data) => {
+                hash.update([1u8]);
+                hash.update(Sha256::digest(data));
+            }
+            Err(_) => hash.update([0u8]),
+        }
     }
     Some(format!("{:x}", hash.finalize()))
 }
@@ -118,5 +118,61 @@ impl FileStore for Store {
             generated_from: Default::default(),
         };
         self.cache.store_persistent_only(key, &artifact);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gitnexus_cangjie::project::{build_project_model_with_options, CangjieProjectOptions};
+
+    #[test]
+    fn manifest_fingerprint_handles_external_path_dependency_module_dir() {
+        let base = std::env::temp_dir().join(format!(
+            "cl-cangjie-facts-manifest-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let app = base.join("app");
+        let addon = base.join("addon");
+        std::fs::create_dir_all(app.join("src")).unwrap();
+        std::fs::create_dir_all(addon.join("src")).unwrap();
+        std::fs::write(
+            app.join("cjpm.toml"),
+            "[package]\nname = \"app\"\nversion = \"1.0.0\"\nsrc-dir = \"src\"\n[dependencies]\naddon = { path = \"../addon\" }\n",
+        )
+        .unwrap();
+        std::fs::write(app.join("src/main.cj"), "package app\n").unwrap();
+        std::fs::write(
+            addon.join("cjpm.toml"),
+            "[package]\nname = \"addon\"\nversion = \"1.0.0\"\nsrc-dir = \"src\"\n",
+        )
+        .unwrap();
+        std::fs::write(addon.join("src/lib.cj"), "package addon\n").unwrap();
+
+        let project =
+            build_project_model_with_options(&app, &CangjieProjectOptions::default()).unwrap();
+        assert!(project
+            .packages
+            .iter()
+            .any(|package| package.module_dir == "../addon"));
+        let first = manifests(&project).expect("manifest fingerprint");
+        std::fs::write(
+            addon.join("cjpm.toml"),
+            "[package]\nname = \"addon\"\nversion = \"1.0.1\"\nsrc-dir = \"src\"\n",
+        )
+        .unwrap();
+        let project =
+            build_project_model_with_options(&app, &CangjieProjectOptions::default()).unwrap();
+        let second = manifests(&project).expect("manifest fingerprint");
+        assert_ne!(
+            first, second,
+            "external dependency manifest must invalidate cache"
+        );
+        let _ = std::fs::remove_dir_all(base);
     }
 }
