@@ -7,7 +7,7 @@ pub(super) const BUDGET: usize = 256 * 1024 * 1024;
 // 估计 serde_json 默认 BTreeMap 的节点空间（小对象也要分配整个叶节点）。
 // 按约 8 个键一页、每页约 640 字节估计，字符串按 16 字节对齐。
 // 不序列化或克隆整图。不同分配器、树填充率和容器预留空间都会引入误差。
-fn json_heap(v: &Value) -> usize {
+pub(super) fn json_heap(v: &Value) -> usize {
     match v {
         Value::String(s) => s.capacity().next_multiple_of(16),
         Value::Array(a) => {
@@ -110,9 +110,93 @@ impl CacheEntry {
     }
 }
 
+/// 估算派生裁剪视图相对未裁剪基线新增的堆字节，口径与 `CacheEntry::reweigh` 一致：
+/// - no-op 快路径下 `scoped_result` 与 `base_result` 共享同一 `Arc`（`Arc::ptr_eq`），JSON 增量为 0，绝不重复计费；
+/// - `scoped_to` 只新建索引 HashMap / Vec 容器与键字符串，节点/边/诊断的 `Arc<Value>` 与基线共享，
+///   因此只统计容器与不在基线 `base_ptrs` 中的独有 `Arc<Value>` JSON；
+/// - 确被过滤的新 `scoped_result` 是全新 serde_json 树，用同一个 `json_heap` 估计器完整计入。
+pub(super) fn estimate_scoped_view_bytes(
+    base_gv: &GraphView,
+    base_result: &Arc<Value>,
+    scoped_gv: &GraphView,
+    scoped_result: &Arc<Value>,
+) -> usize {
+    let mut bytes = size_of::<GraphView>();
+    if !Arc::ptr_eq(scoped_result, base_result) {
+        bytes += json_heap(scoped_result);
+    }
+
+    let mut base_ptrs = std::collections::HashSet::new();
+    for v in base_gv.nodes_by_id.values() {
+        base_ptrs.insert(Arc::as_ptr(v));
+    }
+    for vs in base_gv.symbols_by_name.values() {
+        for v in vs {
+            base_ptrs.insert(Arc::as_ptr(v));
+        }
+    }
+    for index in [&base_gv.outgoing, &base_gv.incoming] {
+        for vs in index.values() {
+            for v in vs {
+                base_ptrs.insert(Arc::as_ptr(v));
+            }
+        }
+    }
+    for v in &base_gv.diagnostics {
+        base_ptrs.insert(Arc::as_ptr(v));
+    }
+
+    let mut seen_new = std::collections::HashSet::new();
+    let mut charge_new = |v: &Arc<Value>| {
+        let ptr = Arc::as_ptr(v);
+        if base_ptrs.contains(&ptr) {
+            0
+        } else if seen_new.insert(ptr) {
+            48 + json_heap(v)
+        } else {
+            0
+        }
+    };
+    bytes += scoped_gv.nodes_by_id.capacity() * 40;
+    for (k, v) in &scoped_gv.nodes_by_id {
+        bytes += k.capacity() + charge_new(v);
+    }
+    for index in [
+        &scoped_gv.symbols_by_name,
+        &scoped_gv.outgoing,
+        &scoped_gv.incoming,
+    ] {
+        bytes += index.capacity() * 56;
+        for (k, vs) in index {
+            bytes += k.capacity()
+                + vs.capacity() * size_of::<Arc<Value>>()
+                + vs.iter().map(&mut charge_new).sum::<usize>();
+        }
+    }
+    bytes += scoped_gv.diagnostics.capacity() * size_of::<Arc<Value>>()
+        + scoped_gv.diagnostics.iter().map(charge_new).sum::<usize>();
+    bytes += scoped_gv.language.capacity() + scoped_gv.root.capacity();
+    if let Some(boundary) = &scoped_gv.source_boundary {
+        bytes += boundary.excluded_prefixes.capacity() * size_of::<String>()
+            + boundary
+                .excluded_prefixes
+                .iter()
+                .map(String::capacity)
+                .sum::<usize>();
+        if let Some(scope) = &boundary.project_scope {
+            bytes += json_heap(scope);
+        }
+    }
+    bytes + bytes / 4
+}
+
 impl McpCache {
-    pub(super) fn memory_bytes(&self) -> usize {
+    /// 仅主图缓存条目字节（不含派生边界视图）。
+    pub(super) fn entries_bytes(&self) -> usize {
         self.entries.values().map(|e| e.estimated_bytes).sum()
+    }
+    pub(super) fn memory_bytes(&self) -> usize {
+        self.entries_bytes() + self.scoped_views.bytes()
     }
     pub(super) fn admit(&mut self, key: CacheKey, mut entry: CacheEntry) {
         entry.reweigh();
@@ -135,8 +219,14 @@ impl McpCache {
                 .0
                 .clone();
             self.entries.remove(&oldest);
+            // 主条目淘汰时同步释放其派生裁剪视图，避免旧图/派生 JSON 继续占住堆内存。
+            self.scoped_views
+                .remove_for_evicted_base(&oldest.root, &oldest.language);
             self.total_evictions += 1;
         }
+        // 主条目收敛后若派生视图仍挤占 256 MiB 总预算，继续淘汰最久未使用的派生视图。
+        let remaining = BUDGET.saturating_sub(self.entries_bytes());
+        self.scoped_views.enforce_budget(remaining);
     }
 }
 
@@ -177,6 +267,8 @@ impl IdleTimer {
             self.touch();
             cache.total_evictions += cache.entries.len() as u64;
             cache.entries.clear();
+            // 空闲清空必须连同派生视图一起释放，否则 scoped_views 内的强 Arc 仍保留图与 JSON。
+            cache.scoped_views.clear();
         }
     }
 }

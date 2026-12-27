@@ -386,6 +386,8 @@ pub(super) fn resolve(
     let mut unbound = HashMap::new();
     let mut names: HashMap<_, Vec<_>> = HashMap::new();
     let mut type_nodes: HashMap<_, Vec<_>> = HashMap::new();
+    // 按 (包名, 类型名) 预索引类型节点，避免限定名基类解析每次线性扫描全部 type_nodes。
+    let mut type_nodes_by_pkg: HashMap<(&str, &str), Vec<&GraphNode>> = HashMap::new();
     let mut nodes = HashMap::new();
     let mut owners = HashMap::new();
     let mut callers = Vec::new();
@@ -417,6 +419,10 @@ pub(super) fn resolve(
             ) {
                 type_nodes
                     .entry((scope, n.label.as_str()))
+                    .or_default()
+                    .push(n);
+                type_nodes_by_pkg
+                    .entry((scope.1.as_str(), n.label.as_str()))
                     .or_default()
                     .push(n);
             }
@@ -694,10 +700,7 @@ pub(super) fn resolve(
                     let ctx_package = ctx_scope.map(|(_, package)| package.as_str());
                     let ctx_module = ctx_scope.map(|(module, _)| module.as_str());
                     let mut found: Vec<(String, String, String, String)> = Vec::new();
-                    for ((scope, label), group) in &type_nodes {
-                        if scope.1 != package || label != &type_name {
-                            continue;
-                        }
+                    if let Some(group) = type_nodes_by_pkg.get(&(package.as_str(), type_name)) {
                         for node in group {
                             let kind = node.properties["symbolKind"]
                                 .as_str()

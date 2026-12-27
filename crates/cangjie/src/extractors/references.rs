@@ -1136,6 +1136,35 @@ pub fn extract_with_facts(
     root_dir: &Path,
     facts: &mut HashMap<String, serde_json::Map<String, serde_json::Value>>,
 ) -> Result<Vec<CangjieReference>, CangjieParseError> {
+    // 每文件只读作用域索引：构建一次供本文件所有调用点共享。
+    let scope_cache = std::rc::Rc::new(receiver::FileScopeCache::build(tree.root_node(), source));
+    // 通过安全的作用域回调绑定到当前线程 TLS（内部私有守卫按 Rc::ptr_eq 清理，无 unsafe），
+    // 让 evidence.rs 既有签名的 receiver::access 也复用同一索引；正常返回或 panic 均安全。
+    receiver::with_scope_cache(std::rc::Rc::clone(&scope_cache), || {
+        extract_with_facts_inner(
+            source,
+            file_path,
+            symbols,
+            tree,
+            import_bindings,
+            root_dir,
+            facts,
+            &scope_cache,
+        )
+    })
+}
+
+#[cfg(feature = "tree-sitter-cangjie")]
+fn extract_with_facts_inner(
+    source: &str,
+    file_path: &Path,
+    symbols: &[CangjieSymbol],
+    tree: &tree_sitter::Tree,
+    import_bindings: Option<&ImportBindingTable>,
+    root_dir: &Path,
+    facts: &mut HashMap<String, serde_json::Map<String, serde_json::Value>>,
+    scope_cache: &receiver::FileScopeCache,
+) -> Result<Vec<CangjieReference>, CangjieParseError> {
     let mut evidence = evidence::Evidence::new(file_path, root_dir, symbols, facts);
     // 单文件提取 API 没有后续项目汇合步骤，保留其本地引用。
     evidence.project = !root_dir.as_os_str().is_empty();
@@ -1448,6 +1477,7 @@ pub fn extract_with_facts(
         import_bindings: Option<&ImportBindingTable>,
         references: &mut Vec<CangjieReference>,
         evidence: &mut evidence::Evidence,
+        scope_cache: &receiver::FileScopeCache,
     ) {
         let kind = node.kind();
 
@@ -1478,6 +1508,7 @@ pub fn extract_with_facts(
                         import_bindings,
                         references,
                         evidence,
+                        scope_cache,
                     );
                 }
             }
@@ -1518,6 +1549,7 @@ pub fn extract_with_facts(
                         import_bindings,
                         references,
                         evidence,
+                        scope_cache,
                     );
                 }
             }
@@ -1551,6 +1583,7 @@ pub fn extract_with_facts(
                         import_bindings,
                         references,
                         evidence,
+                        scope_cache,
                     );
                 }
             }
@@ -1582,6 +1615,7 @@ pub fn extract_with_facts(
                         import_bindings,
                         references,
                         evidence,
+                        scope_cache,
                     );
                 }
             }
@@ -1642,7 +1676,7 @@ pub fn extract_with_facts(
             let binding = callee
                 .as_ref()
                 .map_or(receiver::CalleeBinding::Free, |name| {
-                    receiver::callee_binding(node, source, name)
+                    receiver::callee_binding_with_cache(node, source, name, scope_cache)
                 });
             // 简单自由函数交给整图校验。导入表命中仅说明可见，不保证签名与条件成立。
             let pending = evidence.project
@@ -1942,6 +1976,7 @@ pub fn extract_with_facts(
                     import_bindings,
                     references,
                     evidence,
+                    scope_cache,
                 );
             }
         }
@@ -1957,6 +1992,7 @@ pub fn extract_with_facts(
         import_bindings,
         &mut references,
         &mut evidence,
+        scope_cache,
     );
 
     Ok(references)

@@ -350,11 +350,19 @@ pub fn extract_cangjie_symbols_from_tree(
     }
     let language = unsafe { tree_sitter_cangjie() };
 
-    let query = tree_sitter::Query::new(&language, SYMBOL_QUERY)
-        .map_err(|e| CangjieParseError::ParseFailed(format!("query compile: {e}")))?;
+    // 查询编译结果与具体语法树无关，按进程缓存一次；编译失败也缓存错误文本以保持行为一致。
+    static SYMBOL_QUERY_CACHE: std::sync::OnceLock<Result<tree_sitter::Query, String>> =
+        std::sync::OnceLock::new();
+    let query = SYMBOL_QUERY_CACHE
+        .get_or_init(|| {
+            tree_sitter::Query::new(&language, SYMBOL_QUERY)
+                .map_err(|e| format!("query compile: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| CangjieParseError::ParseFailed(e.clone()))?;
 
     let mut cursor = tree_sitter::QueryCursor::new();
-    let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
+    let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
 
     let capture_names = query.capture_names();
     let name_capture_idx = capture_names

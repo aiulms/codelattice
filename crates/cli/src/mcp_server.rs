@@ -50,6 +50,7 @@ mod freshness;
 mod review_evidence;
 mod review_pages;
 pub(crate) mod review_view;
+mod scoped_cache;
 mod unbound;
 use freshness::ReadMode;
 mod memory;
@@ -139,6 +140,7 @@ impl crate::mcp_job::FacadeCacheWarmer for McpCacheWarmer {
             .lock()
             .map_err(|_| "facade cache lock poisoned".to_string())?;
         // 完成预热后替换过期条目，避免任务成功但后续查询仍命中旧图。
+        cache.scoped_views.clear();
         cache.admit(key, entry);
         Ok(meta)
     }
@@ -3449,6 +3451,8 @@ struct McpCache {
     entries: HashMap<CacheKey, CacheEntry>,
     /// 未归属分页排序结果缓存（按 sourceFingerprint/nodeId/platform；随快照失效）。
     unbound_matches: unbound::MatchCache,
+    /// 源码边界裁剪视图缓存（按 sourceFingerprint + boundaryKey；随缓存清理/失效同步清空）。
+    scoped_views: scoped_cache::ScopedViewCache,
     /// 派生项目源码边界缓存（canonical root → (sourceFingerprint, excludedPrefixes)）。
     derived_boundaries: HashMap<String, (String, Vec<String>)>,
     /// impact 前后对比基线（有界 LRU/FIFO；按指纹与 canonicalKey 双索引）。
@@ -3471,6 +3475,7 @@ impl McpCache {
             index_diff: None,
             entries: HashMap::new(),
             unbound_matches: unbound::MatchCache::default(),
+            scoped_views: scoped_cache::ScopedViewCache::default(),
             derived_boundaries: HashMap::new(),
             impact_baselines: change_compare::BaselineStore::default(),
             persistent_disabled: false,
@@ -3585,6 +3590,8 @@ impl McpCache {
                     }
                 }
             };
+            // 非新鲜内存命中：后续增量可能就地改写 entry.graph_view，先清空派生边界视图缓存。
+            self.scoped_views.clear();
 
             if cache_only && stale_reason_code.is_some() {
                 return Err(mcp_error(
@@ -4232,6 +4239,7 @@ impl McpCache {
         }
 
         // 覆盖冷建到原子发布，持有者退出后自动释放，命中路径不等锁。
+        self.scoped_views.clear();
         let _cold_claim = cold_start::claim(&cache_key_str, language, mode);
         // Layer 2: Check persistent disk cache
         let mut persistent_stale_context = PersistentStaleContext::default();
@@ -5270,6 +5278,7 @@ impl McpCache {
     ) -> (usize, usize) {
         let memory_cleared = if layer == "memory" || layer == "both" {
             self.unbound_matches.clear();
+            self.scoped_views.clear();
             self.derived_boundaries.clear();
             self.impact_baselines
                 .clear_filtered(filter_root, filter_lang);
@@ -6124,15 +6133,37 @@ fn get_scoped_analysis(
     if boundary.is_empty() && !had_explicit {
         return Ok((gv, result, cache_meta, boundary));
     }
-    let scoped_result = boundary.scope_analysis_result(&result);
+    // 仅在 get_or_analyze 完成新鲜度校验后查 scoped 缓存；键含 sourceFingerprint 与完整边界键。
+    let source_fingerprint =
+        call_evidence::snapshot_fingerprint(&result, &cache_meta).unwrap_or_default();
+    let root_key = root
+        .canonicalize()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| root.to_string_lossy().into_owned());
+    let cache_key = scoped_cache::ScopedViewKey {
+        root: root_key,
+        language: language.to_string(),
+        source_fingerprint,
+        boundary: scoped_cache::boundary_key(&boundary),
+    };
+    if let Some((scoped_gv, scoped_result)) = cache.scoped_views.get(&cache_key, &gv, &result) {
+        return Ok((scoped_gv, scoped_result, cache_meta, boundary));
+    }
+    let scoped_result = scoped_cache::scope_analysis_result_fast(&boundary, &result, &gv)
+        .unwrap_or_else(|| Arc::new(boundary.scope_analysis_result(&result)));
     let mut scoped = gv.scoped_to(&boundary);
     scoped.source_boundary = Some(boundary.clone());
-    Ok((
-        Arc::new(scoped),
-        Arc::new(scoped_result),
-        cache_meta,
-        boundary,
-    ))
+    let scoped_gv = Arc::new(scoped);
+    let remaining_budget = memory::BUDGET.saturating_sub(cache.entries_bytes());
+    cache.scoped_views.put(
+        cache_key,
+        &gv,
+        &result,
+        Arc::clone(&scoped_gv),
+        Arc::clone(&scoped_result),
+        remaining_budget,
+    );
+    Ok((scoped_gv, scoped_result, cache_meta, boundary))
 }
 
 fn handle_symbol_search(cache: &mut McpCache, params: &Value) -> Result<Value, Value> {
@@ -7051,27 +7082,7 @@ impl ProjectSourceBoundary {
     }
 
     fn excludes_node(&self, node: &Value) -> bool {
-        let properties = &node["properties"];
-        let mut paths = vec![node_source_path(node)];
-        for key in [
-            "sourcePath",
-            "file",
-            "path",
-            "manifestPath",
-            "packageRoot",
-            "sourceRootDir",
-            "crateRootFile",
-            "repoRoot",
-            "workspaceRoot",
-            "moduleDir",
-        ] {
-            if let Some(path) = properties[key].as_str() {
-                paths.push(path.to_string());
-            }
-        }
-        paths
-            .iter()
-            .any(|path| !path.is_empty() && self.excludes_path(path))
+        scoped_cache::boundary_excludes_node(self, node)
     }
 
     fn scope_analysis_result(&self, result: &Value) -> Value {
@@ -7319,7 +7330,7 @@ impl GraphView {
     /// 返回只包含项目源码边界内节点/边的视图。所有 mode 复用同一约束；
     /// 边仅在两端都保留时保留，保证结果子图无 dangling endpoint。
     fn scoped_to(&self, boundary: &ProjectSourceBoundary) -> Self {
-        if boundary.is_empty() {
+        if boundary.is_empty() || scoped_cache::graph_view_scope_is_noop(self, boundary) {
             let mut view = self.clone_shallow();
             view.source_boundary = Some(boundary.clone());
             return view;
@@ -14471,6 +14482,7 @@ fn handle_compare_runs(cache: &mut McpCache, params: &Value) -> Result<Value, Va
         strict: false,
     };
     cache.entries.remove(&key);
+    cache.scoped_views.clear();
 
     let (_gv2, fresh_result, _fresh_meta) = cache.get_or_analyze(&validated, language, false)?;
 
@@ -28570,8 +28582,7 @@ fn workspace_nested_project_prefixes(diag: &Value) -> Vec<String> {
 }
 
 fn workspace_evidence_path_matches_prefix(file: &str, prefix: &str) -> bool {
-    let file = file.trim_start_matches("./");
-    file.starts_with(&format!("{prefix}/")) || file.contains(&format!("/{prefix}/"))
+    scoped_cache::path_matches_prefix(file, prefix)
 }
 
 fn workspace_symbol_evidence(

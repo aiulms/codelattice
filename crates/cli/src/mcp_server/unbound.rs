@@ -70,6 +70,8 @@ pub(super) struct Index {
 }
 
 const MAX_UNBOUND_MATCH_CACHE: usize = 32;
+/// 仓颉未归属索引默认上限：256K（旧默认 65,536 在大仓容易整表放弃）。
+const DEFAULT_UNBOUND_LIMIT: usize = 262144;
 
 struct CachedMatches {
     /// 不持有 Index 强引用，避免缓存延长旧图节点生命周期；升级后还需 Arc 指针相等。
@@ -159,15 +161,19 @@ impl Index {
         self.entries.capacity() * std::mem::size_of::<Entry>()
     }
     pub(super) fn build(nodes: &HashMap<String, Arc<Value>>, raw: &Value) -> Self {
-        let mut entries = Vec::new();
-        if raw["language"] != "cangjie" {
-            return Self::default();
-        }
         let limit = std::env::var("CODELATTICE_CJ_UNBOUND_LIMIT")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|v| *v > 0)
-            .unwrap_or(65536);
+            .unwrap_or(DEFAULT_UNBOUND_LIMIT);
+        Self::build_with_limit(nodes, raw, limit)
+    }
+
+    fn build_with_limit(nodes: &HashMap<String, Arc<Value>>, raw: &Value, limit: usize) -> Self {
+        let mut entries = Vec::new();
+        if raw["language"] != "cangjie" {
+            return Self::default();
+        }
         for caller in nodes.values() {
             for (offset, s) in caller["properties"]["unresolvedCalls"]
                 .as_array()
@@ -691,6 +697,7 @@ pub(super) fn effective_boundary(
         .is_some_and(|(_, previous)| *previous != derived.excluded_prefixes);
     if changed {
         cache.unbound_matches.clear();
+        cache.scoped_views.clear();
     }
     if cache.derived_boundaries.len() >= 32 && !cache.derived_boundaries.contains_key(&key) {
         cache.derived_boundaries.clear();
@@ -1220,5 +1227,61 @@ mod tests {
         let mut legacy = next.clone();
         legacy.as_object_mut().unwrap().remove("boundaryScope");
         assert!(verify_unbound_cursor(&legacy, &gv, &raw, &meta1, &before).is_err());
+    }
+
+    fn nodes_with_unbound_sites(counts: &[usize]) -> HashMap<String, Arc<Value>> {
+        let mut nodes = HashMap::new();
+        for (i, &count) in counts.iter().enumerate() {
+            let sites: Vec<Value> = (0..count)
+                .map(|j| {
+                    json!({
+                        "line": j + 1,
+                        "column": 1,
+                        "unboundGroup": 9,
+                        "candidateCount": 0,
+                        "receiver": {"type": null, "member": "push"},
+                        "argumentCount": 1
+                    })
+                })
+                .collect();
+            nodes.insert(
+                format!("caller-{i:04}"),
+                Arc::new(json!({
+                    "id": format!("caller-{i:04}"),
+                    "properties": {"sourcePath": format!("src/c{i}.cj"), "unresolvedCalls": sites}
+                })),
+            );
+        }
+        nodes
+    }
+
+    #[test]
+    fn unbound_index_default_limit_is_262144_and_limit_abandons_whole_table() {
+        assert_eq!(DEFAULT_UNBOUND_LIMIT, 262_144);
+        let raw = json!({"language": "cangjie"});
+
+        // 70,000 条未归属表达式：超过旧默认 65,536，但在新默认 262,144 内不应 limited。
+        let nodes = nodes_with_unbound_sites(&[35_000, 35_000]);
+        if std::env::var_os("CODELATTICE_CJ_UNBOUND_LIMIT").is_none() {
+            let default_idx = Index::build(&nodes, &raw);
+            assert!(!default_idx.limited);
+            assert_eq!(default_idx.entries.len(), 70_000);
+        }
+
+        // 精确 262,144 默认上限：恰好装满不 limited；再多 1 条整表放弃并标 limited。
+        let exact_nodes = nodes_with_unbound_sites(&[131_072, 131_072]);
+        let exact = Index::build_with_limit(&exact_nodes, &raw, DEFAULT_UNBOUND_LIMIT);
+        assert!(!exact.limited);
+        assert_eq!(exact.entries.len(), 262_144);
+
+        let over_nodes = nodes_with_unbound_sites(&[131_072, 131_073]);
+        let over = Index::build_with_limit(&over_nodes, &raw, DEFAULT_UNBOUND_LIMIT);
+        assert!(over.limited);
+        assert!(over.entries.is_empty(), "超限整表放弃，不暴露随机前缀");
+
+        // 非仓颉语言即使传显式 limit 也不建索引。
+        let ts_raw = json!({"language": "typescript"});
+        let ts_idx = Index::build_with_limit(&over_nodes, &ts_raw, 2);
+        assert!(!ts_idx.limited && ts_idx.entries.is_empty());
     }
 }

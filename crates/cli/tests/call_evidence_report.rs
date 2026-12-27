@@ -20,6 +20,9 @@ impl Client {
             .env("CODELATTICE_CACHE_DIR", home.join("cache"))
             .env("CODELATTICE_MCP_DAILY", "1")
             .env_remove("CODELATTICE_MCP_TOOLSET")
+            // 默认上限测试必须 hermetic：先移除调用方环境变量，再由 extra_env 显式覆盖。
+            .env_remove("CODELATTICE_CALL_SITE_LIMIT")
+            .env_remove("CODELATTICE_CJ_UNBOUND_LIMIT")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -915,4 +918,133 @@ fn unbound_duplicate_qualified_name_cold_and_hot_match_inside_boundary() {
     assert!(!err2, "exact id lookup failed: {scoped}");
     let scoped = scoped.get("result").cloned().unwrap_or(scoped);
     assert_eq!(scoped, cold);
+}
+
+#[test]
+fn env_site_and_unbound_limits_override_defaults_and_trigger_gaps() {
+    let make_fixture = |name: &str| {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(name);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("cjpm.toml"),
+            "[package]\nname='limits'\nversion='0.1.0'\nsrc-dir='src'\n",
+        )
+        .unwrap();
+        let mut src = String::from(
+            "package limits\n\npublic class Target {\n    public func push(v: Int64): Unit {}\n}\n\npublic func makeTarget(): Target { return Target() }\n\n",
+        );
+        for i in 0..25 {
+            src.push_str(&format!(
+                "public func caller{i}(): Unit {{ makeTarget().push({i}) }}\n"
+            ));
+        }
+        std::fs::write(root.join("src/main.cj"), src).unwrap();
+        (home, root)
+    };
+
+    // 1. 默认上限（未设置任何 env）下 25 个未归属调用完整索引，不触发任何 limit gap。
+    let (home_default, root_default) = make_fixture("default-limits");
+    let mut default_client = Client::new(home_default.path(), &[]);
+    let matches = find_symbol(&mut default_client, &root_default, "Target.push");
+    let id = matches
+        .iter()
+        .find(|m| m["name"] == "Target.push")
+        .expect("Target.push")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (default_impact, _) = impact_call(&mut default_client, &root_default, &id, true);
+    let default_gaps = default_impact["impactReport"]["gaps"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        !default_gaps
+            .iter()
+            .any(|g| g["kind"] == "callSiteIndexLimited"),
+        "{default_gaps:?}"
+    );
+    assert!(
+        !default_gaps
+            .iter()
+            .any(|g| g["kind"] == "unattributedIndexLimited"),
+        "{default_gaps:?}"
+    );
+    let (page, _, err) = default_client.call(
+        "symbol",
+        json!({"root": root_default, "language": "cangjie", "mode": "callers", "name": id, "unboundOnly": true, "page": 0, "pageSize": 30}),
+    );
+    assert!(!err, "{page}");
+    let page = page.get("result").cloned().unwrap_or(page);
+    assert_eq!(page["total"].as_u64(), Some(25), "{page}");
+
+    // 2. env 覆盖为极小值：CODELATTICE_CALL_SITE_LIMIT=3、CODELATTICE_CJ_UNBOUND_LIMIT=4 必须触发对应 limit 与报告 gap。
+    let (home_low, root_low) = make_fixture("low-limits");
+    let mut low_client = Client::new(
+        home_low.path(),
+        &[
+            ("CODELATTICE_CALL_SITE_LIMIT", "3"),
+            ("CODELATTICE_CJ_UNBOUND_LIMIT", "4"),
+        ],
+    );
+    let low_id = find_symbol(&mut low_client, &root_low, "Target.push")
+        .into_iter()
+        .find(|m| m["name"] == "Target.push")
+        .expect("Target.push in low fixture")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (low_impact, _) = impact_call(&mut low_client, &root_low, &low_id, true);
+    let low_gaps = low_impact["impactReport"]["gaps"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{low_impact}"));
+    assert!(
+        low_gaps.iter().any(|g| g["kind"] == "callSiteIndexLimited"),
+        "expected callSiteIndexLimited with env limit 3: {low_gaps:?}"
+    );
+    let unbound_gap = low_gaps
+        .iter()
+        .find(|g| g["kind"] == "unattributedIndexLimited")
+        .unwrap_or_else(|| panic!("expected unattributedIndexLimited: {low_gaps:?}"));
+    assert_eq!(
+        unbound_gap["reason"],
+        "unattributed site index hit configured limit (262144 default); total is unknown"
+    );
+    let (low_page, _, err2) = low_client.call(
+        "symbol",
+        json!({"root": root_low, "language": "cangjie", "mode": "callers", "name": low_id, "unboundOnly": true, "page": 0, "pageSize": 30}),
+    );
+    assert!(!err2, "{low_page}");
+    let low_page = low_page.get("result").cloned().unwrap_or(low_page);
+    assert_eq!(low_page["indexLimited"], true, "{low_page}");
+    assert_eq!(low_page["total"], Value::Null, "{low_page}");
+
+    // 3. env 覆盖为大值时，同一小工程不触发任何 limit gap。
+    let (home_high, root_high) = make_fixture("high-limits");
+    let mut high_client = Client::new(
+        home_high.path(),
+        &[
+            ("CODELATTICE_CALL_SITE_LIMIT", "500000"),
+            ("CODELATTICE_CJ_UNBOUND_LIMIT", "500000"),
+        ],
+    );
+    let high_id = find_symbol(&mut high_client, &root_high, "Target.push")
+        .into_iter()
+        .find(|m| m["name"] == "Target.push")
+        .expect("Target.push in high fixture")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (high_impact, _) = impact_call(&mut high_client, &root_high, &high_id, true);
+    let high_gaps = high_impact["impactReport"]["gaps"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        !high_gaps.iter().any(|g| {
+            g["kind"] == "callSiteIndexLimited" || g["kind"] == "unattributedIndexLimited"
+        }),
+        "{high_gaps:?}"
+    );
 }

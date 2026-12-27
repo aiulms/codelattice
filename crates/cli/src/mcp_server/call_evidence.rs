@@ -13,7 +13,7 @@ const REPRESENTATIVES: usize = 3;
 const MAX_TEST_FILES: usize = 8;
 const MAX_TEST_SITES: usize = 5;
 const MAX_TEST_EVIDENCE_STORED: usize = 4096;
-const DEFAULT_SITE_LIMIT: usize = 65536;
+const DEFAULT_SITE_LIMIT: usize = 262144;
 const MAX_TEST_COMMANDS_BYTES: u64 = 64 * 1024;
 
 fn env_limit(name: &str, default: usize) -> usize {
@@ -56,22 +56,26 @@ pub(super) struct CallSiteIndex {
     pub total_sites: usize,
 }
 
-fn site_member(site: &Value) -> Option<String> {
+fn site_member(site: &Value) -> Option<&str> {
     if let Some(member) = site["receiver"]["member"]
         .as_str()
         .filter(|s| !s.is_empty())
     {
-        return Some(member.to_string());
+        return Some(member);
     }
     let expr = site["expression"].as_str()?.trim();
     let head = expr.split('(').next().unwrap_or(expr).trim();
     let member = head.rsplit('.').next().unwrap_or(head).trim();
-    (!member.is_empty()).then(|| member.to_string())
+    (!member.is_empty()).then_some(member)
 }
 
 impl CallSiteIndex {
     pub(super) fn build(nodes: &HashMap<String, Arc<Value>>) -> Self {
         let limit = env_limit("CODELATTICE_CALL_SITE_LIMIT", DEFAULT_SITE_LIMIT);
+        Self::build_with_limit(nodes, limit)
+    }
+
+    fn build_with_limit(nodes: &HashMap<String, Arc<Value>>, limit: usize) -> Self {
         let mut ordered: Vec<&Arc<Value>> = nodes.values().collect();
         ordered.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         let mut by_member: HashMap<String, Vec<SiteRef>> = HashMap::new();
@@ -89,10 +93,21 @@ impl CallSiteIndex {
                     continue;
                 }
                 if let Some(member) = site_member(site) {
-                    by_member.entry(member).or_default().push(SiteRef {
-                        caller: caller.clone(),
-                        offset,
-                    });
+                    // 先按借用 &str 查已有桶，命中不分配 String；仅新成员键才 to_string。
+                    if let Some(list) = by_member.get_mut(member) {
+                        list.push(SiteRef {
+                            caller: caller.clone(),
+                            offset,
+                        });
+                    } else {
+                        by_member.insert(
+                            member.to_string(),
+                            vec![SiteRef {
+                                caller: caller.clone(),
+                                offset,
+                            }],
+                        );
+                    }
                     indexed += 1;
                 }
             }
@@ -1744,7 +1759,7 @@ fn analyze(opts: AnalyzeOpts<'_>) -> Analysis {
         }
     }
 
-    let target_offsets_map = node["properties"]["additionalCallerOffsets"].clone();
+    let target_offsets_map = &node["properties"]["additionalCallerOffsets"];
     let mut excluded_seen: BTreeSet<(String, usize)> = BTreeSet::new();
 
     // ── candidate sites（来自反向候选索引 + 额外 offset） ──
@@ -3035,7 +3050,7 @@ fn impact_evidence_with_config(
     if a.unbound_limited {
         gaps.push(json!({
             "kind": "unattributedIndexLimited",
-            "reason": "unattributed site index hit configured limit (65536 default); total is unknown",
+            "reason": "unattributed site index hit configured limit (262144 default); total is unknown",
             "total": Value::Null,
             "blocking": true,
         }));
@@ -4948,5 +4963,157 @@ mod tests {
             .filter_map(|e| e["line"].as_u64())
             .collect();
         assert_eq!(lines.len(), 8);
+    }
+
+    fn nodes_with_sites(
+        counts: &[usize],
+        make_site: impl Fn(usize) -> Value,
+    ) -> HashMap<String, Arc<Value>> {
+        let mut nodes = HashMap::new();
+        let mut offset = 0usize;
+        for (i, &count) in counts.iter().enumerate() {
+            let sites: Vec<Value> = (0..count).map(|j| make_site(offset + j)).collect();
+            offset += count;
+            let caller = Arc::new(sym(
+                &format!("caller-{i:04}"),
+                &format!("caller{i}"),
+                "function",
+                "src/main.cj",
+                1,
+                json!({"unresolvedCalls": sites}),
+            ));
+            nodes.insert(format!("caller-{i:04}"), caller);
+        }
+        nodes
+    }
+
+    #[test]
+    fn site_member_borrows_receiver_or_expression_without_alloc() {
+        assert_eq!(
+            site_member(&json!({"receiver": {"member": "push"}, "expression": "other.foo()"})),
+            Some("push")
+        );
+        assert_eq!(
+            site_member(&json!({"receiver": {"member": ""}, "expression": " a.b.run (1) "})),
+            Some("run")
+        );
+        assert_eq!(
+            site_member(&json!({"expression": "foo(1, bar(2))"})),
+            Some("foo")
+        );
+        assert_eq!(site_member(&json!({"expression": "  "})), None);
+        assert_eq!(site_member(&json!({})), None);
+    }
+
+    #[test]
+    fn call_site_index_default_cap_is_262144_and_dedups_member_allocations() {
+        assert_eq!(DEFAULT_SITE_LIMIT, 262_144);
+
+        // 70,000 个站点：远超旧默认 65,536，但低于新默认 262,144，不应再 limited。
+        // 只含 8 个不同成员名，验证 get_mut 命中桶后重复追加逻辑与排序。
+        let nodes = nodes_with_sites(
+            &[10_000; 7],
+            |i| json!({"receiver": {"member": format!("m{}", i % 8)}, "expression": "ignored()"}),
+        );
+        if std::env::var_os("CODELATTICE_CALL_SITE_LIMIT").is_none() {
+            let default_idx = CallSiteIndex::build(&nodes);
+            assert!(!default_idx.limited);
+            assert_eq!(default_idx.indexed_sites, 70_000);
+            assert_eq!(default_idx.total_sites, 70_000);
+            assert_eq!(default_idx.by_member.len(), 8);
+            for m in 0..8 {
+                assert_eq!(
+                    default_idx.sites_for_member(&format!("m{m}")).len(),
+                    70_000 / 8
+                );
+            }
+        }
+
+        // 精确默认上限边界：262,144 整不触发 limited，第 262,145 个触发 limited。
+        let exact_nodes = nodes_with_sites(&[131_072, 131_072], |_| json!({"expression": "run()"}));
+        let exact = CallSiteIndex::build_with_limit(&exact_nodes, DEFAULT_SITE_LIMIT);
+        assert!(!exact.limited);
+        assert_eq!(exact.indexed_sites, 262_144);
+        assert_eq!(exact.total_sites, 262_144);
+
+        let over_nodes = nodes_with_sites(&[131_072, 131_073], |_| json!({"expression": "run()"}));
+        let over = CallSiteIndex::build_with_limit(&over_nodes, DEFAULT_SITE_LIMIT);
+        assert!(over.limited);
+        assert_eq!(over.indexed_sites, 262_144);
+        assert_eq!(over.total_sites, 262_145);
+    }
+
+    #[test]
+    fn call_site_limit_triggers_call_site_index_limited_gap() {
+        let nodes = nodes_with_sites(
+            &[5],
+            |i| json!({"line": i + 1, "column": 1, "receiver": {"member": "foo"}, "expression": "x.foo()"}),
+        );
+        let limited_index = CallSiteIndex::build_with_limit(&nodes, 3);
+        assert!(limited_index.limited);
+        assert_eq!(limited_index.indexed_sites, 3);
+        assert_eq!(limited_index.total_sites, 5);
+
+        // 用显式小上限构造的 limited 索引接入 GraphView，验证报告出现 callSiteIndexLimited gap。
+        let target = sym(
+            "target-foo",
+            "foo",
+            "function",
+            "src/main.cj",
+            1,
+            json!({"arity": 0, "signature": "(): Unit"}),
+        );
+        let mut gv = build_gv(vec![target.clone()], vec![], "");
+        gv.call_sites = Arc::new(limited_index);
+        let raw = json!({
+            "language": "cangjie",
+            "root": "",
+            "graph": {"nodes": [target], "edges": []},
+            "analysis": {"complete": true, "discoveredFiles": [], "analyzedFiles": [], "failedFiles": [], "reasons": []},
+        });
+        let evidence = impact_evidence(&gv, &target, &raw, &meta(), &json!({}), json!({}));
+        assert!(
+            evidence["gaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["kind"] == "callSiteIndexLimited" && g["blocking"] == true),
+            "expected callSiteIndexLimited gap: {evidence}"
+        );
+    }
+
+    #[test]
+    fn unbound_limit_triggers_unattributed_gap_with_262144_reason() {
+        let target = sym(
+            "target-foo",
+            "foo",
+            "function",
+            "src/main.cj",
+            1,
+            json!({"arity": 1, "signature": "(x: Int64): Unit", "unboundGroup": 1}),
+        );
+        let mut gv = build_gv(vec![target.clone()], vec![], "");
+        let mut unbound_idx = super::super::unbound::Index::default();
+        unbound_idx.limited = true;
+        gv.unbound = Arc::new(unbound_idx);
+
+        let raw = json!({
+            "language": "cangjie",
+            "root": "",
+            "graph": {"nodes": [target], "edges": []},
+            "analysis": {"complete": true, "discoveredFiles": [], "analyzedFiles": [], "failedFiles": [], "reasons": []},
+        });
+        let evidence = impact_evidence(&gv, &target, &raw, &meta(), &json!({}), json!({}));
+        let gap = evidence["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["kind"] == "unattributedIndexLimited")
+            .expect("expected unattributedIndexLimited gap");
+        assert_eq!(gap["blocking"], true);
+        assert_eq!(
+            gap["reason"],
+            "unattributed site index hit configured limit (262144 default); total is unknown"
+        );
     }
 }
