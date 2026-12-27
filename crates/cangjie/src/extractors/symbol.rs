@@ -90,7 +90,7 @@ pub struct CangjieSymbol {
     pub end_line: usize,
     /// 所属类型名称（仅 Init kind 使用，如 "ClassName" 表示 ClassName.init）
     pub owner_name: Option<String>,
-    /// 参数数量（仅 Init kind 使用，用于区分同一 class/struct 中的多个 init 重载）
+    /// 参数数量（Init / Function 使用；可变参函数没有固定参数个数，置为 `None`）
     pub arity: Option<usize>,
     /// 声明处可见性（显式修饰符或语言默认规则）
     pub declared_visibility: CangjieVisibility,
@@ -478,6 +478,34 @@ pub fn extract_cangjie_symbols_from_tree(
         0
     }
 
+    /// 检测 `parameterList` 是否含被 `set_included_ranges` 跳过的可变参 `...` 片段。
+    ///
+    /// 只扫描子节点字节区间之间的空隙（及首尾余量）：所有未跳过的 token
+    /// （包括默认值里的 `"..."` 字符串字面量）都属于子节点区间，不会落入空隙而误判。
+    fn has_variadic_gap(func_node: tree_sitter::Node, source: &[u8]) -> bool {
+        let Some(pl) = (0..func_node.named_child_count())
+            .filter_map(|i| func_node.named_child(i as u32))
+            .find(|c| c.kind() == "parameterList")
+        else {
+            return false;
+        };
+        let mut cursor = pl.walk();
+        let mut spans: Vec<(usize, usize)> = pl
+            .children(&mut cursor)
+            .map(|c| (c.start_byte(), c.end_byte()))
+            .collect();
+        spans.sort_unstable();
+        let has_ellipsis = |bytes: &[u8]| bytes.windows(3).any(|w| w == b"...");
+        let mut cur = pl.start_byte();
+        for (s, e) in spans {
+            if s > cur && has_ellipsis(&source[cur..s]) {
+                return true;
+            }
+            cur = cur.max(e);
+        }
+        pl.end_byte() > cur && has_ellipsis(&source[cur..pl.end_byte()])
+    }
+
     let mut symbols: Vec<CangjieSymbol> = Vec::new();
 
     matches.advance();
@@ -512,14 +540,22 @@ pub fn extract_cangjie_symbols_from_tree(
                                 } else {
                                     name
                                 };
-                                let arity = count_params(parent);
+                                // 可变参（如 foreign C 的 `...`）没有固定参数个数：
+                                // arity 置 `None` 使图属性 arity=null，下游 fixed-arity 判定
+                                // 因 arity 非数字而保持 unknown/保守候选，绝不按定长参数
+                                // 排除多余实参或确认恰好等于定长参数的调用。
+                                let arity = if has_variadic_gap(parent, source.as_bytes()) {
+                                    None
+                                } else {
+                                    Some(count_params(parent))
+                                };
                                 symbols.push(CangjieSymbol {
                                     kind,
                                     name,
                                     start_line,
                                     end_line,
                                     owner_name,
-                                    arity: Some(arity),
+                                    arity,
                                     declared_visibility,
                                     declared_visibility_source: visibility_source,
                                     effective_visibility: declared_visibility,

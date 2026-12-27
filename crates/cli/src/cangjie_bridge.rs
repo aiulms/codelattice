@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::bridge_format::{
-    group_edges_by_kind, BridgeEdge, BridgeEdges, BridgeGraphOutput, BridgePackage,
-    BridgeRepository, BridgeSourceFile, BridgeStats, BridgeSymbol,
+    BridgeEdge, BridgeEdges, BridgeGraphOutput, BridgePackage, BridgeRepository, BridgeSourceFile,
+    BridgeStats, BridgeSymbol,
 };
 
 /// 将 Cangjie CangjieGraphOutput JSON 转换为 Bridge 格式
@@ -46,7 +46,7 @@ pub fn convert_cangjie_graph(
         .unwrap_or("v1.0.0")
         .to_string();
 
-    let (repo_node, packages, mut source_files, symbols) = partition_cangjie_nodes(nodes)?;
+    let (repo_id, packages, mut source_files, symbols) = partition_cangjie_nodes(nodes)?;
     // ownsSource 保留同名文件各自的包归属。
     let owners: HashMap<_, _> = edges
         .iter()
@@ -60,11 +60,7 @@ pub fn convert_cangjie_graph(
     }
 
     let repository = BridgeRepository {
-        id: repo_node
-            .get("id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("repo:unknown")
-            .to_string(),
+        id: repo_id.unwrap_or_else(|| "repo:unknown".to_string()),
         path: root_path.to_string(),
     };
 
@@ -104,19 +100,19 @@ pub fn convert_cangjie_graph(
     })
 }
 
-/// 从 Cangjie nodes 按 kind 分类
+/// 从 Cangjie nodes 按 kind 分类；只借用 properties，避免每个节点先深拷贝一份 properties 再逐键拷贝。
 fn partition_cangjie_nodes(
     nodes: &[Value],
 ) -> Result<
     (
-        Value,
+        Option<String>,
         Vec<BridgePackage>,
         Vec<BridgeSourceFile>,
         Vec<BridgeSymbol>,
     ),
     String,
 > {
-    let mut repo_node: Option<Value> = None;
+    let mut repo_id: Option<String> = None;
     let mut packages = Vec::new();
     let mut source_files = Vec::new();
     let mut symbols = Vec::new();
@@ -131,36 +127,35 @@ fn partition_cangjie_nodes(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let label = node
-            .get("label")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let props = node.get("properties").cloned().unwrap_or(Value::Null);
+        let label = node.get("label").and_then(|v| v.as_str()).unwrap_or("");
+        let props = node.get("properties");
 
         match kind {
             "repository" => {
-                repo_node = Some(node.clone());
+                repo_id = node.get("id").and_then(|v| v.as_str()).map(str::to_string);
             }
             "package" => {
-                let name = label.clone();
                 let manifest_path = props
-                    .get("manifestPath")
-                    .and_then(|v| v.as_str())
+                    .and_then(|p| p.get("manifestPath"))
+                    .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
                 packages.push(BridgePackage {
                     id,
-                    name,
+                    name: label.to_string(),
                     manifest_path,
                 });
             }
             "sourceFile" => {
-                let path = props["path"].as_str().unwrap_or(&label).to_owned();
+                let path = props
+                    .and_then(|p| p.get("path"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(label)
+                    .to_owned();
                 let package_id = props
-                    .get("packageId")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
+                    .and_then(|p| p.get("packageId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 source_files.push(BridgeSourceFile {
                     id,
                     path,
@@ -168,22 +163,22 @@ fn partition_cangjie_nodes(
                 });
             }
             "symbol" | "callableSource" => {
-                let name = label.clone();
                 let mut extra_props = HashMap::new();
-                if let Value::Object(map) = &props {
+                if let Some(map) = props.and_then(Value::as_object) {
+                    extra_props.reserve(map.len());
                     for (k, v) in map {
                         extra_props.insert(k.clone(), v.clone());
                     }
                 }
                 let symbol_kind = props
-                    .get("kind")
-                    .and_then(|v| v.as_str())
+                    .and_then(|p| p.get("kind"))
+                    .and_then(Value::as_str)
                     .unwrap_or(kind)
                     .to_string();
                 // Cangjie 没有 file_id/parent_id 顶层字段
                 symbols.push(BridgeSymbol {
                     id,
-                    name,
+                    name: label.to_string(),
                     kind: symbol_kind,
                     package_id: None,
                     file_id: None,
@@ -198,47 +193,61 @@ fn partition_cangjie_nodes(
         }
     }
 
-    Ok((
-        repo_node.unwrap_or(Value::Null),
-        packages,
-        source_files,
-        symbols,
-    ))
+    Ok((repo_id, packages, source_files, symbols))
 }
 
-/// 转换 Cangjie edges：Cangjie 已使用 sourceId/targetId，无需归一化端点字段
+/// 转换 Cangjie edges：Cangjie 已使用 sourceId/targetId，无需归一化端点字段。
+/// 直接按桶转移 BridgeEdge 所有权，避免先收集 Vec<BridgeEdge> 再经 group_edges_by_kind 整体克隆一遍；
+/// match 分支与桶内 push 顺序严格对齐 bridge_format::group_edges_by_kind，输出完全一致。
 fn convert_cangjie_edges(edges: &[Value]) -> BridgeEdges {
-    let all_edges: Vec<BridgeEdge> = edges
-        .iter()
-        .map(|edge| {
-            let source_id = edge
+    let mut grouped = BridgeEdges {
+        calls: Vec::new(),
+        defines: Vec::new(),
+        uses: Vec::new(),
+        accesses: Vec::new(),
+        designations: Vec::new(),
+        imports: Vec::new(),
+        contains: Vec::new(),
+        owns: Vec::new(),
+        annotates: Vec::new(),
+        other: Vec::new(),
+    };
+    for edge in edges {
+        let bridge_edge = BridgeEdge {
+            source_id: edge
                 .get("sourceId")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
-                .to_string();
-            let target_id = edge
+                .to_string(),
+            target_id: edge
                 .get("targetId")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
-                .to_string();
-            let kind = edge
+                .to_string(),
+            kind: edge
                 .get("kind")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
-                .to_string();
-
-            BridgeEdge {
-                source_id,
-                target_id,
-                kind,
-                confidence: edge["properties"]["confidence"].as_f64(),
-                reason: edge["properties"]["reason"].as_str().map(str::to_string),
-                properties: HashMap::new(),
-            }
-        })
-        .collect();
-
-    group_edges_by_kind(&all_edges)
+                .to_string(),
+            confidence: edge["properties"]["confidence"].as_f64(),
+            reason: edge["properties"]["reason"].as_str().map(str::to_string),
+            properties: HashMap::new(),
+        };
+        match bridge_edge.kind.as_str() {
+            "CALLS" | "calls" => grouped.calls.push(bridge_edge),
+            "DEFINES" | "defines" => grouped.defines.push(bridge_edge),
+            "USES" | "uses" => grouped.uses.push(bridge_edge),
+            "ACCESSES" | "accesses" => grouped.accesses.push(bridge_edge),
+            "DESIGNATION" | "designations" => grouped.designations.push(bridge_edge),
+            "IMPORTS" | "imports" => grouped.imports.push(bridge_edge),
+            "CONTAINS_PACKAGE" | "CONTAINS_WORKSPACE" | "HAS_TARGET" | "containsPackage"
+            | "containsWorkspace" | "hasTarget" => grouped.contains.push(bridge_edge),
+            "OWNS_SOURCE" | "ownsSource" => grouped.owns.push(bridge_edge),
+            "ANNOTATES" | "annotates" => grouped.annotates.push(bridge_edge),
+            _ => grouped.other.push(bridge_edge),
+        }
+    }
+    grouped
 }
 
 /// 与 `gitnexus_cangjie` 一致的 consumer scope 环境变量名。
@@ -351,6 +360,8 @@ pub fn convert_cangjie_graph_with_metadata(
     let output = convert_cangjie_graph(graph_json, language, root_path, analyzed_at)?;
     let mut value = serde_json::to_value(&output)
         .map_err(|error| format!("Bridge JSON 序列化失败: {error}"))?;
+    // 先释放 BridgeGraphOutput 结构体，再注入 metadata / 包装输出，降低同时驻留的副本数。
+    drop(output);
     inject_scope_metadata(&mut value, Some(metadata));
     Ok(value)
 }
@@ -366,6 +377,7 @@ pub fn convert_cangjie_graph_with_scope(
     let output = convert_cangjie_graph(graph_json, language, root_path, analyzed_at)?;
     let mut value = serde_json::to_value(&output)
         .map_err(|error| format!("Bridge JSON 序列化失败: {error}"))?;
+    drop(output);
     inject_scope_metadata(&mut value, cangjie_scope_metadata(root_path));
     Ok(value)
 }
@@ -382,6 +394,7 @@ pub fn convert_cangjie_graph_with_consumer_scopes(
     let output = convert_cangjie_graph(graph_json, language, root_path, analyzed_at)?;
     let mut value = serde_json::to_value(&output)
         .map_err(|error| format!("Bridge JSON 序列化失败: {error}"))?;
+    drop(output);
     let options = CangjieProjectOptions::with_consumer_scopes(consumer_scopes.to_vec());
     inject_scope_metadata(
         &mut value,

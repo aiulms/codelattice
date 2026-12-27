@@ -817,10 +817,11 @@ fn parse_failed_file_exposes_bounded_syntax_only_call_sites_and_keeps_gap() {
         "package demo\nfunc api(x: Int64): Int64 { return x }\n",
     )
     .unwrap();
-    // 最小化真实形状：调用有 trailing comma，当前 grammar 解析失败，但文本调用点仍可高把握定位。
+    // 最小化真实形状：调用含双逗号 `,,` 属真正残缺语法，解析恢复不会放行，但文本调用点仍可高把握定位。
+    // （注意：`,)` 尾逗号已由 continuation 恢复支持，不再用于构造 parse-failed 样本。）
     std::fs::write(
         root.join("src/broken_test.cj"),
-        "package demo\nfunc run(window: W): Unit {\n    // window.api(1,)\n    let s = \"window.api(2,)\"\n    let v = window.api(3,)\n}\n",
+        "package demo\nfunc run(window: W): Unit {\n    // window.api(1,)\n    let s = \"window.api(2,)\"\n    let v = window.api(3,,)\n}\n",
     )
     .unwrap();
     let graph = inspect_cangjie_project(&root).expect("inspect temp project");

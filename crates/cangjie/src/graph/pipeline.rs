@@ -909,6 +909,18 @@ pub fn inspect_cached_limits_with_project(
             unit.local.symbols = Vec::new();
         }
     }
+
+    // Import edges 只依赖 imports_by_file 与 project；提前物化为边列表后立即释放
+    // imports_by_file，连同引用循环结束后不再使用的 parsed / parsed_keys / inputs 一起 drop，
+    // 避免它们与后续完整图节点/边、package_calls 解析事实同时驻留内存。
+    // 注意 imports_by_file 不能紧接 build_with_packages 后直接 drop：后面还要用它产 import 边，
+    // 提前物化既保持 append 顺序（dedup 先到先得与排序结果不变），又压缩了中间表生命周期。
+    let import_edges = emit_cangjie_import_edges(&imports_by_file, &project);
+    drop(imports_by_file);
+    drop(parsed);
+    drop(parsed_keys);
+    drop(inputs);
+
     let mut analysis = CangjieAnalysisReport {
         complete: failed_files.is_empty(),
         discovered_files,
@@ -961,19 +973,29 @@ pub fn inspect_cached_limits_with_project(
         &import_bindings,
         &missing,
     );
+    // import_bindings 与 missing 仅供包级调用解析使用，解析完成后立即释放，不与成品图共存。
+    drop(import_bindings);
+    drop(missing);
+
     attach_declaration_facts_inner(&mut output, facts, &packages_by_file, &project);
+    // facts 已按值移入 attach_declaration_facts_inner 并在其返回时释放；packages_by_file 此后不再使用。
+    drop(packages_by_file);
 
     // Reference edges (Uses/Accesses/Modifies) + resolved source IDs
     let (ref_edges, resolved_source_ids) =
         emit_cangjie_reference_edges(&all_references, &symbols_by_file, &project.root);
+    // 引用边生成完毕后 symbols_by_file 不再使用。
+    drop(symbols_by_file);
     output.edges.extend(ref_edges);
 
     // Synthetic source nodes (fix dangling source endpoints, skip resolved)
     let synthetic_nodes = emit_synthetic_source_nodes(&all_references, &resolved_source_ids);
     output.nodes.extend(synthetic_nodes);
+    // 引用集合与已解析源 ID 集合在合成节点生成后不再使用，去重/排序前先释放。
+    drop(all_references);
+    drop(resolved_source_ids);
 
     // Import edges (Imports)
-    let import_edges = emit_cangjie_import_edges(&imports_by_file, &project);
     output.edges.extend(import_edges);
 
     // 去重：同一 source file 中同一函数引用同一 struct 多次会产重复 (kind, sourceId, targetId) edge。

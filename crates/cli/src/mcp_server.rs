@@ -91,6 +91,8 @@ impl crate::mcp_job::FacadeCacheWarmer for McpCacheWarmer {
             // 旧键可能仍是过期基线。只有通过文件、清单和调度检查的完整图可以复用。
             let current = cache.entries.contains_key(&key)
                 && cache.probe_analysis_cache(&canonical, language, false)["status"] == "hit";
+            // 预热复用探针的结果当场用完即清，绝不把 fresh_once 留在共享缓存上给后续请求消费。
+            cache.fresh_once = None;
             if let Some(existing) = cache.entries.get_mut(&key).filter(|_| current) {
                 existing.last_used_at = Instant::now();
                 // 已有缓存，返回其符号统计
@@ -141,6 +143,8 @@ impl crate::mcp_job::FacadeCacheWarmer for McpCacheWarmer {
             .map_err(|_| "facade cache lock poisoned".to_string())?;
         // 完成预热后替换过期条目，避免任务成功但后续查询仍命中旧图。
         cache.scoped_views.clear();
+        cache.impact_results.clear();
+        cache.fresh_once = None;
         cache.admit(key, entry);
         Ok(meta)
     }
@@ -964,6 +968,8 @@ struct CacheEntry {
     root_canonical: String,
     /// Stale reason from last check (None = fresh).
     stale_reason: Option<String>,
+    /// 建图/条目创建时捕获的 native_snapshot_stamp：impact 结果缓存必须与该初始基线戳绑定。
+    initial_native_stamp: Option<String>,
     /// 原始分析结果：增量 overlay 的不可变基线。
     baseline_analyze_result: Arc<Value>,
     /// 增量投影记账（替换/删除/失败/混合快照）。
@@ -2210,6 +2216,7 @@ fn build_warm_cache_entry_from_result(
             docs_mtimes,
             root_canonical: canonical.to_string_lossy().to_string(),
             stale_reason: None,
+            initial_native_stamp: Some(ffi_index::native_snapshot_stamp(canonical)),
             delta: DeltaState::default(),
         },
         WarmCacheMeta {
@@ -3453,6 +3460,10 @@ struct McpCache {
     unbound_matches: unbound::MatchCache,
     /// 源码边界裁剪视图缓存（按 sourceFingerprint + boundaryKey；随缓存清理/失效同步清空）。
     scoped_views: scoped_cache::ScopedViewCache,
+    /// impact 热结果缓存（独立 4 MiB / 32 条 LRU，按指纹与参数隔离，随清理/失效同步清空）。
+    impact_results: scoped_cache::ImpactResultCache,
+    /// probe_analysis_cache 刚完成的新鲜度一次性证明（同请求内 get_or_analyze 消费即失效）。
+    fresh_once: Option<scoped_cache::FreshOnceToken>,
     /// 派生项目源码边界缓存（canonical root → (sourceFingerprint, excludedPrefixes)）。
     derived_boundaries: HashMap<String, (String, Vec<String>)>,
     /// impact 前后对比基线（有界 LRU/FIFO；按指纹与 canonicalKey 双索引）。
@@ -3476,6 +3487,8 @@ impl McpCache {
             entries: HashMap::new(),
             unbound_matches: unbound::MatchCache::default(),
             scoped_views: scoped_cache::ScopedViewCache::default(),
+            impact_results: scoped_cache::ImpactResultCache::default(),
+            fresh_once: None,
             derived_boundaries: HashMap::new(),
             impact_baselines: change_compare::BaselineStore::default(),
             persistent_disabled: false,
@@ -3530,6 +3543,8 @@ impl McpCache {
         mode: ReadMode,
     ) -> Result<(Arc<GraphView>, Arc<Value>, Value), Value> {
         let cache_only = mode == ReadMode::CacheOnly;
+        // fresh_once 入口即 take 到局部变量（函数所有出口随局部变量丢弃，绝不回写缓存）。
+        let fresh_once = self.fresh_once.take();
         let mut require_full = freshness::requires_full(mode, language, None);
         let canonical = root.canonicalize().map_err(|_| {
             mcp_error(
@@ -3544,54 +3559,42 @@ impl McpCache {
         let mut previous_scheduler_files_for_fresh: Option<Vec<FileSnapshot>> = None;
 
         // Layer 1: Check process-local memory cache
+        // fresh_once 只允许普通 Query 模式单次消费；Review/CacheOnly 一律实时核验。
         if let Some(mut entry) = self.entries.get_mut(&key) {
             // 持有 owned path：后续增量要可变借用 entry，不能再借 root_canonical。
             let root_path = Path::new(&entry.root_canonical).to_path_buf();
-            let file_stale_reason = freshness::file_changes(entry, &root_path, language);
-            let stale_reason_code: Option<String> = if let Some(reason) = &file_stale_reason {
-                Some(reason.reason_code().to_string())
-            } else {
-                let manifest_stale = check_manifest_stale(&root_path, &entry.manifest_hashes);
-                let docs_stale = check_docs_stale(&root_path, &entry.docs_mtimes, language);
-                if let Some(reason) = manifest_stale.or(docs_stale) {
-                    Some(reason.reason_code().to_string())
-                } else {
-                    let previous_fingerprint = scheduler_fingerprint(&entry.scheduler);
-                    let scheduler = build_scheduler_metadata(
-                        &root_path,
-                        language,
-                        strict,
-                        previous_fingerprint.clone(),
-                        Some(entry.scheduler_files.clone()),
-                    );
-                    if scheduler_decision_action(&scheduler.value) != Some("reuse") {
-                        Some(
-                            StaleReason::SchedulerFingerprintChanged
-                                .reason_code()
-                                .to_string(),
-                        )
-                    } else {
-                        // Fresh memory hit
-                        entry.scheduler = scheduler.value.clone();
-                        entry.scheduler_files = scheduler.file_snapshot.clone();
-                        entry.hit_count += 1;
-                        entry.last_used_at = Instant::now();
-                        self.total_hits += 1;
-                        let meta = json!({
-                            "cacheHit": true,
-                            "cacheLayer": "memory",
-                            "cacheKey": cache_key_str,
-                            "cachedAtMs": entry.created_at.elapsed().as_millis() as u64,
-                            "analysisDurationMs": entry.analysis_duration_ms,
-                            "freshness": "fresh_snapshot",
-                            "schedule": scheduler.value,
-                        });
-                        return Ok((entry.graph_view.clone(), entry.analyze_result.clone(), meta));
-                    }
-                }
-            };
-            // 非新鲜内存命中：后续增量可能就地改写 entry.graph_view，先清空派生边界视图缓存。
+            let outcome = scoped_cache::memory_freshness_for_lookup(
+                fresh_once.as_ref(),
+                entry,
+                &key,
+                &root_path,
+                language,
+                strict,
+                mode == ReadMode::Query,
+            );
+            let file_stale_reason = outcome.file_stale_reason;
+            let stale_reason_code: Option<String> = outcome.stale_reason_code;
+            if let Some(scheduler) = outcome.fresh_scheduler {
+                // Fresh memory hit
+                entry.scheduler = scheduler.value.clone();
+                entry.scheduler_files = scheduler.files;
+                entry.hit_count += 1;
+                entry.last_used_at = Instant::now();
+                self.total_hits += 1;
+                let meta = json!({
+                    "cacheHit": true,
+                    "cacheLayer": "memory",
+                    "cacheKey": cache_key_str,
+                    "cachedAtMs": entry.created_at.elapsed().as_millis() as u64,
+                    "analysisDurationMs": entry.analysis_duration_ms,
+                    "freshness": "fresh_snapshot",
+                    "schedule": scheduler.value,
+                });
+                return Ok((entry.graph_view.clone(), entry.analyze_result.clone(), meta));
+            }
+            // 非新鲜内存命中：后续增量可能就地改写 entry.graph_view，先清空派生边界视图与 impact 结果缓存。
             self.scoped_views.clear();
+            self.impact_results.clear();
 
             if cache_only && stale_reason_code.is_some() {
                 return Err(mcp_error(
@@ -4240,6 +4243,7 @@ impl McpCache {
 
         // 覆盖冷建到原子发布，持有者退出后自动释放，命中路径不等锁。
         self.scoped_views.clear();
+        self.impact_results.clear();
         let _cold_claim = cold_start::claim(&cache_key_str, language, mode);
         // Layer 2: Check persistent disk cache
         let mut persistent_stale_context = PersistentStaleContext::default();
@@ -5056,6 +5060,7 @@ impl McpCache {
                 docs_mtimes: docs_mtimes.clone(),
                 root_canonical: canonical.to_string_lossy().to_string(),
                 stale_reason: None,
+                initial_native_stamp: Some(ffi_index::native_snapshot_stamp(&canonical)),
                 delta: DeltaState::default(),
             },
         );
@@ -5094,7 +5099,7 @@ impl McpCache {
 
     /// 轻量 cache 探测：只检查缓存是否存在且新鲜，不触发分析子进程。
     /// 用于 facade 自动 job 化决策：hit 可同步返回，miss/stale 应提交异步 job。
-    fn probe_analysis_cache(&self, root: &Path, language: &str, strict: bool) -> Value {
+    fn probe_analysis_cache(&mut self, root: &Path, language: &str, strict: bool) -> Value {
         let canonical = match root.canonicalize() {
             Ok(c) => c,
             Err(_) => {
@@ -5112,46 +5117,41 @@ impl McpCache {
         };
         let cache_key_str = format!("{}:{}:{}", key.root, key.language, key.strict);
 
+        self.fresh_once = None;
         if let Some(entry) = self.entries.get(&key) {
             let root_path = Path::new(&entry.root_canonical);
-            if let Some(reason) = freshness::file_changes(entry, root_path, language) {
+            let outcome =
+                scoped_cache::memory_freshness_outcome(entry, root_path, language, strict);
+            if let Some(reason) = outcome.stale_reason_code {
                 return json!({
                     "status": "stale",
                     "cacheLayer": "memory",
                     "cacheKey": cache_key_str,
-                    "staleReason": reason.reason_code(),
+                    "staleReason": reason,
                 });
             }
-            let manifest_stale = check_manifest_stale(root_path, &entry.manifest_hashes);
-            let docs_stale = check_docs_stale(root_path, &entry.docs_mtimes, language);
-            if manifest_stale.is_some() || docs_stale.is_some() {
+            let Some(fresh) = outcome.fresh_scheduler else {
                 return json!({
                     "status": "stale",
                     "cacheLayer": "memory",
                     "cacheKey": cache_key_str,
-                    "staleReason": manifest_stale.or(docs_stale).map(|r| r.reason_code().to_string()).unwrap_or_else(|| "unknown".to_string()),
+                    "staleReason": "unknown",
                 });
-            }
-            let scheduler = build_scheduler_metadata(
-                root_path,
-                language,
-                strict,
-                scheduler_fingerprint(&entry.scheduler),
-                Some(entry.scheduler_files.clone()),
-            );
-            if scheduler_decision_action(&scheduler.value) != Some("reuse") {
-                return json!({
-                    "status": "stale",
-                    "cacheLayer": "memory",
-                    "cacheKey": cache_key_str,
-                    "staleReason": "scheduler_fingerprint_changed",
-                });
-            }
+            };
+            // 记录单次新鲜度证明，供同一请求紧随其后的 get_or_analyze 消费，避免背靠背双扫全盘。
+            self.fresh_once = Some(scoped_cache::FreshOnceToken {
+                key: key.clone(),
+                base_gv: Arc::downgrade(&entry.graph_view),
+                base_result: Arc::downgrade(&entry.analyze_result),
+                scheduler_value: fresh.value.clone(),
+                scheduler_files: fresh.files.clone(),
+                checked_at: Instant::now(),
+            });
             return json!({
                 "status": "hit",
                 "cacheLayer": "memory",
                 "cacheKey": cache_key_str,
-                "schedulerSummary": scheduler.value,
+                "schedulerSummary": fresh.value,
             });
         }
 
@@ -5213,6 +5213,7 @@ impl McpCache {
                 docs_mtimes,
                 root_canonical: canonical.to_string_lossy().to_string(),
                 stale_reason: None,
+                initial_native_stamp: Some(ffi_index::native_snapshot_stamp(canonical)),
                 delta: DeltaState::default(),
             },
         );
@@ -5279,6 +5280,8 @@ impl McpCache {
         let memory_cleared = if layer == "memory" || layer == "both" {
             self.unbound_matches.clear();
             self.scoped_views.clear();
+            self.impact_results.clear();
+            self.fresh_once = None;
             self.derived_boundaries.clear();
             self.impact_baselines
                 .clear_filtered(filter_root, filter_lang);
@@ -6122,6 +6125,7 @@ fn get_scoped_analysis(
     language: &str,
     params: &Value,
 ) -> Result<(Arc<GraphView>, Arc<Value>, Value, ProjectSourceBoundary), Value> {
+    scoped_cache::clear_fresh_once_for_force_params(cache, params);
     let (gv, result, cache_meta) = cache.get_or_analyze(root, language, false)?;
     let had_explicit = params.get("sourceBoundaryExcludedPrefixes").is_some();
     let boundary = unbound::effective_boundary(
@@ -6130,38 +6134,15 @@ fn get_scoped_analysis(
         params,
         cache_meta["sourceFingerprint"].as_str().unwrap_or(""),
     );
-    if boundary.is_empty() && !had_explicit {
-        return Ok((gv, result, cache_meta, boundary));
-    }
-    // 仅在 get_or_analyze 完成新鲜度校验后查 scoped 缓存；键含 sourceFingerprint 与完整边界键。
-    let source_fingerprint =
-        call_evidence::snapshot_fingerprint(&result, &cache_meta).unwrap_or_default();
-    let root_key = root
-        .canonicalize()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| root.to_string_lossy().into_owned());
-    let cache_key = scoped_cache::ScopedViewKey {
-        root: root_key,
-        language: language.to_string(),
-        source_fingerprint,
-        boundary: scoped_cache::boundary_key(&boundary),
-    };
-    if let Some((scoped_gv, scoped_result)) = cache.scoped_views.get(&cache_key, &gv, &result) {
-        return Ok((scoped_gv, scoped_result, cache_meta, boundary));
-    }
-    let scoped_result = scoped_cache::scope_analysis_result_fast(&boundary, &result, &gv)
-        .unwrap_or_else(|| Arc::new(boundary.scope_analysis_result(&result)));
-    let mut scoped = gv.scoped_to(&boundary);
-    scoped.source_boundary = Some(boundary.clone());
-    let scoped_gv = Arc::new(scoped);
-    let remaining_budget = memory::BUDGET.saturating_sub(cache.entries_bytes());
-    cache.scoped_views.put(
-        cache_key,
-        &gv,
-        &result,
-        Arc::clone(&scoped_gv),
-        Arc::clone(&scoped_result),
-        remaining_budget,
+    let (scoped_gv, scoped_result) = scoped_cache::scoped_view_for(
+        cache,
+        root,
+        language,
+        gv,
+        result,
+        &cache_meta,
+        boundary.clone(),
+        had_explicit,
     );
     Ok((scoped_gv, scoped_result, cache_meta, boundary))
 }
@@ -9735,31 +9716,44 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
 
     let validated = validate_root_path(root)?;
     let language = params["language"].as_str().unwrap_or("auto");
+    check_language_feature(language)?;
+    scoped_cache::impact_preview_cached(cache, &validated, language, params, symbol)
+}
+
+/// 原 handle_impact_preview 的主体计算：返回未合并 cache_meta 的内部 Value，由外层统一 merge。
+fn impact_preview_inner_uncached(
+    gv: &GraphView,
+    raw: &Value,
+    cache_meta: &Value,
+    params: &Value,
+    symbol: &str,
+    validated: &std::path::Path,
+) -> Result<(Value, bool, Value), Value> {
+    let root = params["root"].as_str().unwrap_or("");
+    let language = params["language"].as_str().unwrap_or("auto");
     let direction = params["direction"].as_str().unwrap_or("both"); // upstream/downstream/both
     let depth = params["depth"].as_u64().unwrap_or(2).min(3) as usize;
     let limit = params["limit"].as_u64().unwrap_or(50).min(200) as usize;
     let compact = params["compact"].as_bool().unwrap_or(false);
     let include_snippet = !compact && params["includeSnippet"].as_bool().unwrap_or(true);
     let snippet_ctx = params["snippetContext"].as_u64().unwrap_or(2).min(10) as usize;
-    check_language_feature(language)?;
-
-    let (gv, raw, cache_meta, _) = get_scoped_analysis(cache, &validated, language, params)?;
     let root_str = validated.to_string_lossy();
 
-    if let Some(page) = daily::overloads(&gv, symbol, params) {
-        return Ok(merge_cache_and_result(&page, &cache_meta));
+    if let Some(page) = daily::overloads(gv, symbol, params) {
+        return Ok((page, false, Value::Null));
     }
     let targets = daily::targets(&gv, symbol);
     if targets.is_empty() {
-        return Ok(merge_cache_and_result(
-            &json!({
+        return Ok((
+            json!({
                 "symbol": symbol,
                 "risk": "UNKNOWN",
                 "reasons": ["Symbol not found in graph"],
                 "impactedNodes": [],
                 "impactedEdges": []
             }),
-            &cache_meta,
+            true,
+            Value::Null,
         ));
     }
 
@@ -9783,8 +9777,8 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
             "staticOnly": true
         })
     } else if targets.len() > 1 {
-        return Ok(merge_cache_and_result(
-            &json!({
+        return Ok((
+            json!({
                 "symbol": symbol,
                 "risk": "UNKNOWN",
                 "reasons": [format!("Ambiguous: {} candidates found. Use disambiguation.recommendedNextCalls with an exact symbol id.", targets.len())],
@@ -9798,7 +9792,8 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
                 "impactedNodes": [],
                 "impactedEdges": []
             }),
-            &cache_meta,
+            true,
+            Value::Null,
         ));
     } else {
         target_owned = targets[0].clone();
@@ -10301,7 +10296,14 @@ fn handle_impact_preview(cache: &mut McpCache, params: &Value) -> Result<Value, 
     if let Some(evidence) = comparison_evidence {
         output[change_compare::COMPARISON_EVIDENCE_KEY] = evidence;
     }
-    Ok(merge_cache_and_result(&output, &cache_meta))
+    // FFI 无关时 evidence_for 不读 native 盘且返回常量；FFI 相关时要求 snapshotCurrent=true
+    // 才允许入缓存（保证缓存内 nativeStamp 与全图 FFI 基线一致且后续 is_current 判等有效）。
+    let native_fresh = match full_evidence["ffi"].get("snapshotCurrent") {
+        Some(v) => v == true,
+        None => true,
+    };
+    // compact 会省略 generated，缓存仍需完整溯源来监视文件；移交所有权避免复制。
+    Ok((output, native_fresh, full_evidence["generated"].take()))
 }
 
 fn handle_query_graph(cache: &mut McpCache, params: &Value) -> Result<Value, Value> {
@@ -14483,6 +14485,7 @@ fn handle_compare_runs(cache: &mut McpCache, params: &Value) -> Result<Value, Va
     };
     cache.entries.remove(&key);
     cache.scoped_views.clear();
+    cache.impact_results.clear();
 
     let (_gv2, fresh_result, _fresh_meta) = cache.get_or_analyze(&validated, language, false)?;
 
@@ -20649,6 +20652,11 @@ fn handle_control_plane_call(tool_name: &str, params: &Value) -> Option<Result<V
 }
 
 fn handle_request(request: &Value, cache: &mut McpCache) -> Option<Value> {
+    // fresh_once 严格单次请求作用域：请求前清空残留，请求后（含错误/panic）再清空。
+    scoped_cache::run_with_fresh_once_scope(cache, |cache| handle_request_inner(request, cache))
+}
+
+fn handle_request_inner(request: &Value, cache: &mut McpCache) -> Option<Value> {
     let method = request["method"].as_str().unwrap_or("");
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let params = request.get("params").cloned().unwrap_or(json!({}));
@@ -27508,7 +27516,7 @@ fn build_resume_call(
 }
 
 fn facade_auto_job_check(
-    cache: &McpCache,
+    cache: &mut McpCache,
     root: &str,
     requested_language: &str,
     language: &str,

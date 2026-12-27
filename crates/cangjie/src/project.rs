@@ -256,10 +256,15 @@ pub fn discover_source_files(dir: &Path) -> CjDiscovery {
 fn discover_source_files_with_skips(dir: &Path, skip_dirs: &HashSet<PathBuf>) -> CjDiscovery {
     let patterns = test_fail_read_dir_patterns(); // 测试 hook：仅环境变量存在时非空
     let mut discovery = CjDiscovery::default();
-    let root = canonical_key(dir);
+    // 扫描根只在入口 canonicalize 一次；非符号链接子项直接继承 canonical 父路径，
+    // 只有符号链接或入口未规范化时才继续做 realpath。
+    let canonical_root = dir.canonicalize();
+    let dir_canonical = canonical_root.is_ok();
+    let root = canonical_root.unwrap_or_else(|_| dir.to_path_buf());
     collect_cj_files(
         &root,
         &root,
+        dir_canonical,
         &mut discovery,
         &patterns,
         skip_dirs,
@@ -369,15 +374,52 @@ fn scanned_path(root: &Path, path: &Path) -> Option<PathBuf> {
     Some(real)
 }
 
+/// 解析 DirEntry 的真实路径与是否为目录；返回 Some 时第一个元素必为 canonical 路径。
+///
+/// 热路径优化：`dir_canonical` 为真（父目录已是 canonical 且在扫描根内）且 entry 非符号链接时，
+/// `dir.join(entry.file_name())` 本身就是 canonical 真实路径，且相对根的路径段均已通过排除检查，
+/// 无需再调 canonicalize()；`DirEntry::file_type()` 在 macOS/Linux 走 d_type，通常零额外 stat。
+/// 但必须补一次 `fs::metadata(&joined)`（stat）与 `canonicalize()` 的失败跳过语义对齐：
+/// 可列（`r`）但缺 search（`+x`）权限的目录仍能被 `read_dir` 列出条目且 `d_type` 可用，而绝对路径超长时
+/// 深层目录项同样会出现在 `read_dir` 结果里；这两类路径在 `canonicalize()` 下分别因 `EACCES`、`ENAMETOOLONG`
+/// 失败跳过，若直接拼接会把不可达文件误收进扫描结果并改变 `analysis.complete` 与 source 节点数。
+/// 单次 stat 仍避免 canonicalize 逐祖先目录解析的 O(depth) 系统调用；符号链接、`file_type()` 失败或
+/// 父目录未规范化时才回退 `scanned_path` 做 `canonicalize()`，保持链接环（ELOOP）、断链、根外逃逸与
+/// 链接指向排除目录的拒绝行为完全一致。
+fn scanned_child(
+    root: &Path,
+    dir: &Path,
+    path: &Path,
+    entry: &std::fs::DirEntry,
+    dir_canonical: bool,
+) -> Option<(PathBuf, bool)> {
+    if dir_canonical {
+        if let Ok(file_type) = entry.file_type() {
+            if !file_type.is_symlink() {
+                let joined = dir.join(entry.file_name());
+                if std::fs::metadata(&joined).is_err() {
+                    return None;
+                }
+                return Some((joined, file_type.is_dir()));
+            }
+        }
+    }
+    let real = scanned_path(root, path)?;
+    let is_dir = real.is_dir();
+    Some((real, is_dir))
+}
+
 fn collect_cj_files(
     root: &Path,
     dir: &Path,
+    dir_canonical: bool,
     discovery: &mut CjDiscovery,
     injected: &[String],
     skip_dirs: &HashSet<PathBuf>,
     visited: &mut HashSet<PathBuf>,
 ) {
-    if !visited.insert(canonical_key(dir)) {
+    // dir 在递归调用中恒为 canonical；入口未规范化时 canonical_key(dir) 原本也回退为 dir 本身。
+    if !visited.insert(dir.to_path_buf()) {
         return;
     }
     // 测试 hook 先于真实 read_dir：特权环境下真实读取不会失败，靠注入复现。
@@ -423,7 +465,7 @@ fn collect_cj_files(
             continue;
         }
 
-        let Some(path) = scanned_path(root, &path) else {
+        let Some((path, is_dir)) = scanned_child(root, dir, &path, &entry, dir_canonical) else {
             continue;
         };
         // 检查真实路径，防止链接直接指向 consumer 的子目录或单个文件。
@@ -433,8 +475,8 @@ fn collect_cj_files(
         {
             continue;
         }
-        if path.is_dir() {
-            collect_cj_files(root, &path, discovery, injected, skip_dirs, visited);
+        if is_dir {
+            collect_cj_files(root, &path, true, discovery, injected, skip_dirs, visited);
         } else if path.extension().map(|e| e == CJ_EXTENSION).unwrap_or(false) {
             discovery.files.push(path);
         }
@@ -479,9 +521,9 @@ fn push_package(
     let src_path = src_path.canonicalize().unwrap_or(src_path);
     let discovery = discover_source_files_with_skips(&src_path, skip_dirs);
     for file in discovery.files {
-        let key = canonical_key(&file);
-        if seen_files.insert(key.clone()) {
-            source_files.push(key);
+        // discovery.files 已由 collect_cj_files 保证为 canonical 路径，无需逐文件再次 realpath。
+        if seen_files.insert(file.clone()) {
+            source_files.push(file);
         }
     }
     packages.push(CangjiePackageInfo {
@@ -511,11 +553,12 @@ struct ConsumerScan {
 fn scan_consumer_scope(
     root: &Path,
     dir: &Path,
+    dir_canonical: bool,
     out: &mut ConsumerScan,
     visited: &mut HashSet<PathBuf>,
 ) {
-    let key = canonical_key(dir);
-    if !visited.insert(key) {
+    // dir 在递归调用中恒为 canonical，visited 键与 canonical_key(dir) 一致。
+    if !visited.insert(dir.to_path_buf()) {
         return;
     }
     let patterns = test_fail_read_dir_patterns();
@@ -555,11 +598,11 @@ fn scan_consumer_scope(
         if excluded_dir_name(&file_name) {
             continue;
         }
-        let Some(path) = scanned_path(root, &path) else {
+        let Some((path, is_dir)) = scanned_child(root, dir, &path, &entry, dir_canonical) else {
             continue;
         };
-        if path.is_dir() {
-            scan_consumer_scope(root, &path, out, visited);
+        if is_dir {
+            scan_consumer_scope(root, &path, true, out, visited);
         } else if file_name == "cjpm.toml" {
             out.manifests.push(path);
         } else if path.extension().map(|e| e == CJ_EXTENSION).unwrap_or(false) {
@@ -606,7 +649,7 @@ pub fn build_project_model_with_options(
     let mut seen_files: HashSet<PathBuf> = HashSet::new();
     let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
     let mut discovery_errors: Vec<CjDiscoveryError> = Vec::new();
-    visited_dirs.insert(canonical_key(&root));
+    visited_dirs.insert(root.clone());
     let mut pending: Vec<(PathBuf, CangjieManifest)> = vec![(root.clone(), ws.root.clone())];
 
     // Root package
@@ -678,7 +721,14 @@ pub fn build_project_model_with_options(
             errors: Vec::new(),
         };
         let mut scan_visited: HashSet<PathBuf> = HashSet::new();
-        scan_consumer_scope(&scope_dir, &scope_dir, &mut scan, &mut scan_visited);
+        let scope_dir_canonical = scope_dir.canonicalize().is_ok();
+        scan_consumer_scope(
+            &scope_dir,
+            &scope_dir,
+            scope_dir_canonical,
+            &mut scan,
+            &mut scan_visited,
+        );
         scan.manifests.sort();
         scan.manifests.dedup();
         for error in scan.errors {
@@ -694,7 +744,8 @@ pub fn build_project_model_with_options(
                 let Some(manifest_dir) = manifest_path.parent() else {
                     continue;
                 };
-                let manifest_dir = canonical_key(manifest_dir);
+                // scan.manifests 中的路径均已是 canonical，其父目录自然也是 canonical。
+                let manifest_dir = manifest_dir.to_path_buf();
                 manifest_dirs.push(manifest_dir.clone());
                 let manifest = match load_cjpm_manifest(manifest_path) {
                     Ok(manifest) => manifest,
@@ -745,10 +796,10 @@ pub fn build_project_model_with_options(
                 .files
                 .iter()
                 .filter(|file| {
-                    let file_key = canonical_key(file);
+                    // scope_discovery.files 已是 canonical 路径，直接做前缀判断即可。
                     !manifest_dirs
                         .iter()
-                        .any(|manifest_dir| file_key.starts_with(manifest_dir))
+                        .any(|manifest_dir| file.starts_with(manifest_dir))
                 })
                 .collect();
             if !loose.is_empty() {
@@ -757,7 +808,7 @@ pub fn build_project_model_with_options(
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "consumer".to_string());
                 let module_dir = relative_module_dir(&root, &scope_dir);
-                if visited_dirs.insert(canonical_key(&scope_dir)) {
+                if visited_dirs.insert(scope_dir.clone()) {
                     for file in loose {
                         if seen_files.insert(file.clone()) {
                             source_files.push(file.clone());
@@ -800,7 +851,7 @@ pub fn build_project_model_with_options(
     // workspace member、显式 consumer 与 path dependency 共用同一队列。
     let mut processed_manifests: HashSet<PathBuf> = HashSet::new();
     while let Some((manifest_dir, manifest)) = pending.pop() {
-        let manifest_dir = canonical_key(&manifest_dir);
+        // pending 入队项（root、member_abs、manifest_dir、dep_dir）均已是 canonical 路径。
         if !processed_manifests.insert(manifest_dir.clone()) {
             continue;
         }

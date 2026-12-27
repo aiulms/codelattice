@@ -123,6 +123,7 @@ fn macro_names(_: &str) -> Vec<String> {
     feature = "tree-sitter-arkts"
 ))]
 fn parse_native_index(
+    root: &Path,
     file: &str,
     source: &str,
     names: &HashSet<String>,
@@ -144,6 +145,7 @@ fn parse_native_index(
         names,
         reference_names,
         shared_macros,
+        Some(root),
     )?;
     Ok((
         outcome.facts,
@@ -161,6 +163,7 @@ fn parse_native_index(
     feature = "tree-sitter-arkts"
 )))]
 fn parse_native_index(
+    _root: &Path,
     _file: &str,
     _source: &str,
     _names: &HashSet<String>,
@@ -177,6 +180,30 @@ fn parse_native_index(
     String,
 > {
     Err("native parser feature unavailable".into())
+}
+
+#[cfg(all(
+    feature = "tree-sitter-cangjie",
+    feature = "tree-sitter-c",
+    feature = "tree-sitter-cpp",
+    feature = "tree-sitter-objc",
+    feature = "tree-sitter-arkts"
+))]
+fn included_typedef_headers_for_stamp(root: &Path, scan_files: &[String]) -> (Vec<String>, bool) {
+    // 把本地 include 闭包中的头文件内容（含尚不存在的候选路径）一并纳入 native 快照 stamp：
+    // 即使 types.h 不在 bindings.json files 中，创建/编辑/删除 typedef 头也会使旧 FFI 快照 stale。
+    // 闭包触及预算时返回 limited=true，调用方必须阻止确认而不是静默丢弃依赖。
+    crate::native_bindings::collect_local_typedef_headers(root, scan_files)
+}
+#[cfg(not(all(
+    feature = "tree-sitter-cangjie",
+    feature = "tree-sitter-c",
+    feature = "tree-sitter-cpp",
+    feature = "tree-sitter-objc",
+    feature = "tree-sitter-arkts"
+)))]
+fn included_typedef_headers_for_stamp(_: &Path, _: &[String]) -> (Vec<String>, bool) {
+    (Vec::new(), false)
 }
 
 #[cfg(all(
@@ -354,6 +381,13 @@ struct ScanPlan {
 
 // 建索引、缓存复核和基线必须使用同一份候选清单和预算规则。
 fn scan_plan(root: &Path) -> ScanPlan {
+    scan_plan_with_budget(root, None)
+}
+
+fn scan_plan_with_budget(root: &Path, stamp_byte_budget: Option<u64>) -> ScanPlan {
+    // 统一 canonical root，保证以非 canonical 路径调用 native_snapshot_stamp 与 Index 内部自校验结果一致。
+    let root_canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = root_canonical.as_path();
     let manifest_path = root.join("bindings.json");
     let manifest_exists = manifest_path.is_file();
     let mut gaps = Vec::new();
@@ -584,14 +618,56 @@ fn scan_plan(root: &Path) -> ScanPlan {
         }
     });
 
-    let scan_incomplete = budget_truncated || gaps.iter().any(|g| g["blocking"] == true);
+    // typedef/宏解析会读取本地 `#include "..."`/`#import "..."` 头文件；把这些依赖的内容指纹
+    // （含尚不存在的候选路径的 missing 标记）纳入 stamp，保证创建/编辑/删除 typedef 头后旧索引必判 stale。
+    // 一旦依赖闭包或 stamp 字节预算耗尽，标记 scan_incomplete/limited 阻止确认，绝不静默丢弃依赖。
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let (extra_typedef_headers, dep_collect_limited) =
+        included_typedef_headers_for_stamp(&canonical_root, &scan_files);
+    let scan_set: HashSet<&str> = scan_files.iter().map(String::as_str).collect();
+    let extra_only: Vec<String> = extra_typedef_headers
+        .into_iter()
+        .filter(|f| !scan_set.contains(f.as_str()))
+        .collect();
+
+    let max_stamp_bytes = stamp_byte_budget
+        .unwrap_or_else(|| env_u64("CODELATTICE_FFI_MAX_TOTAL_BYTES", DEFAULT_MAX_TOTAL_BYTES));
+    let mut stamp_remaining = max_stamp_bytes;
+    let mut probe_hash = Sha256::new();
+    let scan_stamp_budget = hash_files_into(
+        &canonical_root,
+        &scan_files,
+        &mut stamp_remaining,
+        false,
+        &mut probe_hash,
+    );
+    let dep_stamp_budget = hash_files_into(
+        &canonical_root,
+        &extra_only,
+        &mut stamp_remaining,
+        true,
+        &mut probe_hash,
+    );
+    let dep_stamp_limited = dep_collect_limited || scan_stamp_budget || dep_stamp_budget;
+    if dep_stamp_limited {
+        gaps.push(json!({
+            "kind": "ffiDependencyStampLimited",
+            "reason": "included header dependency stamp exceeded file or byte budget; refusing FFI confirmation",
+            "limitBytes": max_stamp_bytes,
+            "blocking": true,
+        }));
+    }
+
+    let scan_incomplete =
+        budget_truncated || dep_stamp_limited || gaps.iter().any(|g| g["blocking"] == true);
     let mut hash = Sha256::new();
     hash.update([scan_incomplete as u8]);
-    for path in candidates {
+    hash.update([dep_stamp_limited as u8]);
+    for path in &candidates {
         hash.update(path.as_bytes());
         hash.update([0]);
     }
-    for config in [bindings, cjpm] {
+    for config in [&bindings, &cjpm] {
         match config {
             Some(Ok(text)) => {
                 hash.update([1]);
@@ -602,7 +678,22 @@ fn scan_plan(root: &Path) -> ScanPlan {
         }
         hash.update([0]);
     }
-    hash.update(stamp_for(root, &scan_files));
+    // 用与预算探测相同的顺序和剩余字节预算正式写入哈希。
+    let mut remaining_for_hash = max_stamp_bytes;
+    hash_files_into(
+        &canonical_root,
+        &scan_files,
+        &mut remaining_for_hash,
+        false,
+        &mut hash,
+    );
+    hash_files_into(
+        &canonical_root,
+        &extra_only,
+        &mut remaining_for_hash,
+        true,
+        &mut hash,
+    );
     ScanPlan {
         files: scan_files,
         stamp: format!("{:x}", hash.finalize()),
@@ -614,28 +705,96 @@ fn scan_plan(root: &Path) -> ScanPlan {
     }
 }
 
-fn stamp_for(root: &Path, files: &[String]) -> String {
-    let mut hash = Sha256::new();
-    let mut remaining = env_u64("CODELATTICE_FFI_MAX_TOTAL_BYTES", DEFAULT_MAX_TOTAL_BYTES);
+enum StampFileRead {
+    Content(String),
+    Missing,
+    Budget,
+    Error(String),
+}
+
+fn read_for_stamp(root: &Path, file: &str, remaining: &mut u64) -> StampFileRead {
+    let path = root.join(file);
+    let real = match path.canonicalize() {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return StampFileRead::Missing,
+        Err(e) => return StampFileRead::Error(format!("canon: {e}")),
+    };
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if !real.starts_with(&canonical_root) {
+        return StampFileRead::Error("path outside project root".into());
+    }
+    let meta = match real.metadata() {
+        Ok(m) => m,
+        Err(e) => return StampFileRead::Error(format!("meta: {e}")),
+    };
+    if !meta.is_file() {
+        return StampFileRead::Missing;
+    }
+    if meta.len() > *remaining {
+        return StampFileRead::Budget;
+    }
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    if std::fs::File::open(&real)
+        .and_then(|f| f.take(remaining.saturating_add(1)).read_to_end(&mut bytes))
+        .is_err()
+    {
+        return StampFileRead::Error("read failed".into());
+    }
+    if bytes.len() as u64 > *remaining {
+        return StampFileRead::Budget;
+    }
+    *remaining = remaining.saturating_sub(bytes.len() as u64);
+    match String::from_utf8(bytes) {
+        Ok(s) => StampFileRead::Content(s),
+        Err(_) => StampFileRead::Error("not utf-8".into()),
+    }
+}
+
+/// 把文件路径与内容（或缺失/预算标记）写入哈希。返回是否发生预算耗尽（预算耗尽时内容未入指纹，必须阻止确认）。
+fn hash_files_into(
+    root: &Path,
+    files: &[String],
+    remaining: &mut u64,
+    domain: bool,
+    h: &mut Sha256,
+) -> bool {
+    let mut budget_hit = false;
+    h.update([domain as u8]);
+    h.update((files.len() as u64).to_le_bytes());
     for f in files {
-        hash.update(f.as_bytes());
-        hash.update([0]);
-        match read_native(root, f, &mut remaining) {
-            Ok(source) => hash.update(source.as_bytes()),
-            Err(reason) => {
-                hash.update(b"error:");
-                hash.update(reason.as_bytes());
+        h.update((f.len() as u64).to_le_bytes());
+        h.update(f.as_bytes());
+        match read_for_stamp(root, f, remaining) {
+            StampFileRead::Content(source) => {
+                h.update([1u8]);
+                h.update((source.len() as u64).to_le_bytes());
+                h.update(source.as_bytes());
+            }
+            StampFileRead::Missing => {
+                h.update([0u8]);
+            }
+            StampFileRead::Budget => {
+                h.update([3u8]);
+                if let Ok(meta) = std::fs::metadata(root.join(f)) {
+                    h.update(meta.len().to_le_bytes());
+                }
+                budget_hit = true;
+            }
+            StampFileRead::Error(reason) => {
+                h.update([2u8]);
+                h.update(reason.as_bytes());
             }
         }
-        hash.update([0]);
     }
-    format!("{:x}", hash.finalize())
+    budget_hit
 }
 
 fn read_native(root: &Path, file: &str, remaining: &mut u64) -> Result<String, String> {
-    let path = root.join(file);
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let path = canonical_root.join(file);
     let real = path.canonicalize().map_err(|e| e.to_string())?;
-    if !real.starts_with(root) {
+    if !real.starts_with(&canonical_root) {
         return Err("path outside project root".into());
     }
     let meta = real.metadata().map_err(|e| e.to_string())?;
@@ -988,6 +1147,7 @@ impl Index {
             for file in &self.files {
                 match read_native(&self.root, file, &mut remaining) {
                     Ok(source) => match parse_native_index(
+                        &self.root,
                         file,
                         &source,
                         &self.target_names,
@@ -2956,5 +3116,962 @@ mod tests {
             .as_str()
             .unwrap_or("")
             .contains("manifest signature"));
+    }
+
+    #[cfg(all(
+        feature = "tree-sitter-cangjie",
+        feature = "tree-sitter-c",
+        feature = "tree-sitter-cpp",
+        feature = "tree-sitter-objc",
+        feature = "tree-sitter-arkts"
+    ))]
+    fn ffi_typedef_case(
+        files: &[(&str, &str)],
+        cj_name: &str,
+        external: &str,
+        marker: &str,
+        cj_sig: &str,
+        manifest_files: Option<&[&str]>,
+    ) -> (tempfile::TempDir, GraphView, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("native")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        for (rel, content) in files {
+            let path = root.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, content).unwrap();
+        }
+        if let Some(mfiles) = manifest_files {
+            let manifest = json!({
+                "project": ".",
+                "files": mfiles,
+                "bindings": [{
+                    "name": cj_name,
+                    "externalName": external,
+                    "marker": marker,
+                    "header": "native/api.h",
+                    "definition": if marker == "foreign" { json!("native/host.c") } else { json!("src/main.cj") },
+                }]
+            });
+            std::fs::write(root.join("bindings.json"), manifest.to_string()).unwrap();
+        }
+        let extra = json!({ "signature": cj_sig });
+        let node = cj_node("cj-target", cj_name, marker, "src/main.cj", 5, extra);
+        let gv = build_gv(root, vec![node], vec![]);
+        (dir, gv, "cj-target".to_string())
+    }
+
+    #[cfg(all(
+        feature = "tree-sitter-cangjie",
+        feature = "tree-sitter-c",
+        feature = "tree-sitter-cpp",
+        feature = "tree-sitter-objc",
+        feature = "tree-sitter-arkts"
+    ))]
+    #[test]
+    fn ffi_typedef_positive_expansion_and_const_preservation() {
+        // 1) `typedef uint64_t Handle;` 参数与返回匹配 UInt64（显式 manifest）。
+        let (_d, gv, id) = ffi_typedef_case(
+            &[
+                (
+                    "native/api.h",
+                    "#include <stdint.h>\ntypedef uint64_t Handle;\nHandle cj_measure(Handle h);\n",
+                ),
+                (
+                    "native/host.c",
+                    "#include \"api.h\"\nHandle cj_measure(Handle h) { return h; }\n",
+                ),
+            ],
+            "measure",
+            "cj_measure",
+            "foreign",
+            "(h: UInt64): UInt64",
+            Some(&["native/api.h", "native/host.c"]),
+        );
+        let out = gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap());
+        assert_eq!(out["status"], "confirmed", "positive 1: {out:#}");
+
+        // 2) 指针入参 `Handle *outHandle` 匹配 CPointer<UInt64>（automatic 无清单）。
+        let (_d, gv, id) = ffi_typedef_case(
+            &[
+                ("native/api.h", "#include <stdint.h>\ntypedef uint64_t Handle;\nuint32_t cj_poll(Handle *outHandle);\n"),
+                ("native/host.c", "#include \"api.h\"\nuint32_t cj_poll(Handle *outHandle) { *outHandle = 0; return 0; }\n"),
+            ],
+            "cj_poll", "cj_poll", "foreign", "(outHandle: CPointer<UInt64>): UInt32", None,
+        );
+        let out = gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap());
+        assert_eq!(out["status"], "confirmed", "positive 2 (auto): {out:#}");
+
+        // 3) `const Handle *` 保留 const（canonical 为 cptr(u64)），与可变 CPointer<UInt64> 不误判相等。
+        let (_d, gv, id) = ffi_typedef_case(
+            &[
+                ("native/api.h", "typedef uint64_t Handle;\nuint32_t cj_use(const Handle *inHandle);\n"),
+                ("native/host.c", "typedef uint64_t Handle;\nuint32_t cj_use(const Handle *inHandle) { (void)inHandle; return 0; }\n"),
+            ],
+            "useH", "cj_use", "foreign", "(inHandle: CPointer<UInt64>): UInt32", Some(&["native/api.h", "native/host.c"]),
+        );
+        let out = gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap());
+        assert_eq!(
+            out["status"], "unverified",
+            "const must not equal mutable CPointer: {out:#}"
+        );
+        let nf = &out["bindings"][0]["nativeFacts"];
+        assert!(
+            nf.as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["signature"] == "u32(cptr(u64))"),
+            "nativeFacts={nf:#}"
+        );
+
+        // 4) 多跳链式 typedef（A -> B -> C -> uint32_t）匹配 UInt32。
+        let (_d, gv, id) = ffi_typedef_case(
+            &[
+                (
+                    "native/api.h",
+                    "typedef uint32_t A;\ntypedef A B;\ntypedef B C;\nC cj_chain(C x);\n",
+                ),
+                (
+                    "native/host.c",
+                    "#include \"api.h\"\nC cj_chain(C x) { return x; }\n",
+                ),
+            ],
+            "chain",
+            "cj_chain",
+            "foreign",
+            "(x: UInt32): UInt32",
+            Some(&["native/api.h", "native/host.c"]),
+        );
+        assert_eq!(
+            gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap())["status"],
+            "confirmed"
+        );
+
+        // 5) 单层指针 typedef `typedef void *Opaque;` 匹配 `CPointer<Unit>`。
+        let (_d, gv, id) = ffi_typedef_case(
+            &[
+                (
+                    "native/api.h",
+                    "typedef void *Opaque;\nOpaque cj_opaque(Opaque p);\n",
+                ),
+                (
+                    "native/host.c",
+                    "#include \"api.h\"\nOpaque cj_opaque(Opaque p) { return p; }\n",
+                ),
+            ],
+            "opaque",
+            "cj_opaque",
+            "foreign",
+            "(p: CPointer<Unit>): CPointer<Unit>",
+            Some(&["native/api.h", "native/host.c"]),
+        );
+        assert_eq!(
+            gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap())["status"],
+            "confirmed"
+        );
+
+        // 显式分别构造两种固定底层 enum 的声明+定义，避免字符串裁剪歧义。
+        let cases_fixed = [
+            (
+                "typedef enum : int32_t { A = 0 } FixedStatus;\nFixedStatus cj_fixed(FixedStatus s);\n",
+                "typedef enum : int32_t { A = 0 } FixedStatus;\nFixedStatus cj_fixed(FixedStatus s) { return s; }\n",
+                "(s: Int32): Int32",
+            ),
+            (
+                "typedef enum FixedTag : uint32_t { A = 0 } FixedU32;\nFixedU32 cj_fixed(FixedU32 s);\n",
+                "typedef enum FixedTag : uint32_t { A = 0 } FixedU32;\nFixedU32 cj_fixed(FixedU32 s) { return s; }\n",
+                "(s: UInt32): UInt32",
+            ),
+        ];
+        for (decl, def, cjsig) in cases_fixed {
+            let (_d, gv, id) = ffi_typedef_case(
+                &[("native/api.h", decl), ("native/host.c", def)],
+                "fixed",
+                "cj_fixed",
+                "foreign",
+                cjsig,
+                Some(&["native/api.h", "native/host.c"]),
+            );
+            let out = gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap());
+            assert_eq!(
+                out["status"], "confirmed",
+                "fixed enum positive ({cjsig}): {out:#}"
+            );
+        }
+
+        // 7) @C 导出方向：native header 用标量 typedef，Cangjie 用 UInt64，确认 native_to_cj。
+        let (_d, gv, id) = ffi_typedef_case(
+            &[(
+                "native/api.h",
+                "typedef uint64_t Handle;\nuint64_t cj_push(Handle h);\n",
+            )],
+            "cj_push",
+            "cj_push",
+            "@C",
+            "(h: UInt64): UInt64",
+            None,
+        );
+        let out = gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap());
+        assert_eq!(out["status"], "confirmed", "positive @C typedef: {out:#}");
+
+        // 8) VoidAlias -> void 返回匹配 Cangjie Unit 返回。
+        let (_d, gv, id) = ffi_typedef_case(
+            &[
+                (
+                    "native/api.h",
+                    "typedef void VoidAlias;\nVoidAlias cj_reset(void);\n",
+                ),
+                (
+                    "native/host.c",
+                    "#include \"api.h\"\nVoidAlias cj_reset(void) {}\n",
+                ),
+            ],
+            "reset",
+            "cj_reset",
+            "foreign",
+            "(): Unit",
+            Some(&["native/api.h", "native/host.c"]),
+        );
+        assert_eq!(
+            gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap())["status"],
+            "confirmed"
+        );
+    }
+
+    #[cfg(all(
+        feature = "tree-sitter-cangjie",
+        feature = "tree-sitter-c",
+        feature = "tree-sitter-cpp",
+        feature = "tree-sitter-objc",
+        feature = "tree-sitter-arkts"
+    ))]
+    #[test]
+    fn ffi_typedef_local_include_expansion_and_stale_on_included_header_edit() {
+        // types.h 不在 bindings.json files 中，仅被 api.h / host.c 双引号包含：
+        // 初始必须 confirmed；编辑 types.h 后旧快照必须 stale，冷重建后必须 unverified（不服务旧 ABI）。
+        let (dir, gv, id) = ffi_typedef_case(
+            &[
+                ("native/types.h", "#ifndef LOCAL_TYPES_H\n#define LOCAL_TYPES_H\ntypedef uint64_t Handle;\n#endif\n"),
+                ("native/api.h", "#include \"types.h\"\nHandle cj_measure(Handle h);\n"),
+                ("native/host.c", "#include \"types.h\"\nHandle cj_measure(Handle h) { return h; }\n"),
+            ],
+            "measure", "cj_measure", "foreign", "(h: UInt64): UInt64", Some(&["native/api.h", "native/host.c"]),
+        );
+        let target = gv.nodes_by_id.get(&id).unwrap();
+        let before = gv.ffi.evidence_for(&gv, target);
+        assert_eq!(before["status"], "confirmed", "before edit: {before:#}");
+        assert_eq!(before["snapshotCurrent"], true);
+
+        std::fs::write(
+            dir.path().join("native/types.h"),
+            "#ifndef LOCAL_TYPES_H\n#define LOCAL_TYPES_H\ntypedef uint32_t Handle;\n#endif\n",
+        )
+        .unwrap();
+        let stale = gv.ffi.evidence_for(&gv, target);
+        assert_eq!(
+            stale["status"], "stale",
+            "after editing included typedef header: {stale:#}"
+        );
+        assert_eq!(stale["snapshotCurrent"], false);
+        assert_eq!(stale["bindings"][0]["status"], "stale");
+        assert!(stale["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["kind"] == "ffiSnapshotStale"));
+
+        // 冷重建独立证明：不依赖 stale 保护也不会用旧 u64 误确认新 u32。
+        let gv_cold = build_gv(
+            dir.path(),
+            vec![cj_node(
+                "cj-target",
+                "measure",
+                "foreign",
+                "src/main.cj",
+                5,
+                json!({"signature": "(h: UInt64): UInt64"}),
+            )],
+            vec![],
+        );
+        let cold = gv_cold
+            .ffi
+            .evidence_for(&gv_cold, gv_cold.nodes_by_id.get(&id).unwrap());
+        assert_eq!(
+            cold["status"], "unverified",
+            "cold rebuild after typedef change: {cold:#}"
+        );
+
+        // types.h 同时也在 bindings.json files（shared_macros 已含其 guard 宏）时仍透明且可确认。
+        let (_d3, gv3, id3) = ffi_typedef_case(
+            &[
+                ("native/types.h", "#ifndef SHARED_TYPES_H\n#define SHARED_TYPES_H\ntypedef uint64_t Handle;\n#endif\n"),
+                ("native/api.h", "#include \"types.h\"\nHandle cj_shared(Handle h);\n"),
+                ("native/host.c", "#include \"types.h\"\nHandle cj_shared(Handle h) { return h; }\n"),
+            ],
+            "shared", "cj_shared", "foreign", "(h: UInt64): UInt64", Some(&["native/types.h", "native/api.h", "native/host.c"]),
+        );
+        let out3 = gv3
+            .ffi
+            .evidence_for(&gv3, gv3.nodes_by_id.get(&id3).unwrap());
+        assert_eq!(
+            out3["status"], "confirmed",
+            "guard macro already in shared_macros: {out3:#}"
+        );
+
+        // 传递 include（depth 2：api.h -> mid.h -> deep_types.h）编辑最深头同样触发 stale。
+        let (dir2, gv2, id2) = ffi_typedef_case(
+            &[
+                ("native/deep_types.h", "typedef uint16_t DeepT;\n"),
+                ("native/mid.h", "#include \"deep_types.h\"\n"),
+                (
+                    "native/api.h",
+                    "#include \"mid.h\"\nDeepT cj_deep(DeepT v);\n",
+                ),
+                (
+                    "native/host.c",
+                    "#include \"mid.h\"\nDeepT cj_deep(DeepT v) { return v; }\n",
+                ),
+            ],
+            "deep",
+            "cj_deep",
+            "foreign",
+            "(v: UInt16): UInt16",
+            Some(&["native/api.h", "native/host.c"]),
+        );
+        let t2 = gv2.nodes_by_id.get(&id2).unwrap();
+        assert_eq!(gv2.ffi.evidence_for(&gv2, t2)["status"], "confirmed");
+        std::fs::write(
+            dir2.path().join("native/deep_types.h"),
+            "typedef uint32_t DeepT;\n",
+        )
+        .unwrap();
+        assert_eq!(gv2.ffi.evidence_for(&gv2, t2)["status"], "stale");
+    }
+
+    #[cfg(all(
+        feature = "tree-sitter-cangjie",
+        feature = "tree-sitter-c",
+        feature = "tree-sitter-cpp",
+        feature = "tree-sitter-objc",
+        feature = "tree-sitter-arkts"
+    ))]
+    #[test]
+    fn ffi_typedef_unscoped_enum_reason_and_soundness_counterexamples() {
+        // 普通未标定宽 C enum vs Int32：unverified 且 reason 含 c_enum_underlying_type_abi_unknown。
+        for (header, cjsig) in [
+            (
+                "typedef enum { A = 0, B = 1 } Status;\nStatus cj_op(Status s);\n",
+                "(s: Int32): Int32",
+            ),
+            (
+                "typedef enum { A = 0, B = 1 } Status;\nint32_t cj_op(Status s);\n",
+                "(s: Int32): Int32",
+            ),
+            (
+                "typedef enum { A = 0, B = 1 } Status;\nStatus cj_op(int32_t s);\n",
+                "(s: Int32): Int32",
+            ),
+        ] {
+            let def = header.replace(";\n", " { return 0; }\n");
+            // 对返回标量或 enum 的函数体只需存在定义事实（签名不匹配/enum 拒绝已足够 unverified）；
+            // 用独立可解析定义文本避免多余分号。
+            let def_clean = match header {
+                h if h.contains("Status cj_op(Status s);") => {
+                    "typedef enum { A = 0, B = 1 } Status;\nStatus cj_op(Status s) { return s; }\n"
+                }
+                h if h.contains("int32_t cj_op") => {
+                    "typedef enum { A = 0, B = 1 } Status;\nint32_t cj_op(Status s) { return 0; }\n"
+                }
+                _ => {
+                    "typedef enum { A = 0, B = 1 } Status;\nStatus cj_op(int32_t s) { return 0; }\n"
+                }
+            };
+            let _ = def;
+            let (_d, gv, id) = ffi_typedef_case(
+                &[("native/api.h", header), ("native/host.c", def_clean)],
+                "op",
+                "cj_op",
+                "foreign",
+                cjsig,
+                Some(&["native/api.h", "native/host.c"]),
+            );
+            let out = gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap());
+            let binding = &out["bindings"][0];
+            assert_eq!(
+                binding["status"], "unverified",
+                "enum binding must be unverified: {binding:#}"
+            );
+            assert_eq!(out["status"], "unverified");
+            let reason = binding["reason"].as_str().unwrap_or("");
+            assert!(
+                reason.contains("c_enum_underlying_type_abi_unknown"),
+                "reason must surface enum ABI reason, got: {reason}"
+            );
+        }
+
+        // 通用反例组：全部保持 unverified。
+        let neg_cases = [
+            (
+                "double pointer via typedef",
+                "typedef uint32_t *U32Ptr;\nvoid cj_op(U32Ptr *pp);\n",
+                "void cj_op(uint32_t **pp) {}\n",
+                "(pp: CPointer<UInt32>): Unit",
+            ),
+            (
+                "preproc guarded typedef",
+                "#ifdef FOO\ntypedef uint64_t H;\n#endif\nvoid cj_op(H h);\n",
+                "void cj_op(uint64_t h) {}\n",
+                "(h: UInt64): Unit",
+            ),
+            (
+                "conflicting duplicate typedef",
+                "typedef uint32_t H;\ntypedef uint64_t H;\nvoid cj_op(H h);\n",
+                "void cj_op(uint32_t h) {}\n",
+                "(h: UInt64): Unit",
+            ),
+            (
+                "cyclic typedef",
+                "typedef B H;\ntypedef H B;\nvoid cj_op(H h);\n",
+                "void cj_op(uint64_t h) {}\n",
+                "(h: UInt64): Unit",
+            ),
+            (
+                "struct typedef",
+                "typedef struct { uint32_t x; } S;\nvoid cj_op(S s);\n",
+                "void cj_op(S s) {}\n",
+                "(s: UInt32): Unit",
+            ),
+            (
+                "union typedef",
+                "typedef union { uint32_t u; } U;\nvoid cj_op(U u);\n",
+                "void cj_op(U u) {}\n",
+                "(u: UInt32): Unit",
+            ),
+            (
+                "function pointer typedef",
+                "typedef int32_t (*Fn)(int32_t);\nvoid cj_op(Fn cb);\n",
+                "void cj_op(Fn cb) {}\n",
+                "(cb: UInt32): Unit",
+            ),
+            (
+                "const mismatch typedef pointer",
+                "typedef const uint32_t *CP;\nvoid cj_op(CP p);\n",
+                "void cj_op(CP p) {}\n",
+                "(p: CPointer<UInt32>): Unit",
+            ),
+            (
+                "macro expanded typedef",
+                "#define U64M uint64_t\ntypedef U64M H;\nvoid cj_op(H h);\n",
+                "void cj_op(uint64_t h) {}\n",
+                "(h: UInt64): Unit",
+            ),
+        ];
+        for (label, header, def, cjsig) in neg_cases {
+            let (_d, gv, id) = ffi_typedef_case(
+                &[("native/api.h", header), ("native/host.c", def)],
+                "op",
+                "cj_op",
+                "foreign",
+                cjsig,
+                Some(&["native/api.h", "native/host.c"]),
+            );
+            let out = gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap());
+            assert_eq!(
+                out["status"], "unverified",
+                "case [{label}] expected unverified: {out:#}"
+            );
+            assert_eq!(out["bindings"][0]["status"], "unverified", "case [{label}]");
+        }
+
+        // ObjC Block typedef（.m 文件）：unverified。
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            std::fs::create_dir_all(root.join("native")).unwrap();
+            std::fs::write(
+                root.join("native/api.h"),
+                "typedef int (^Block)(int);\nvoid cj_op(Block b);\n",
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("native/host.m"),
+                "typedef int (^Block)(int);\nvoid cj_op(Block b) {}\n",
+            )
+            .unwrap();
+            let node = cj_node(
+                "cj-target",
+                "op",
+                "foreign",
+                "src/main.cj",
+                5,
+                json!({"signature": "(b: UInt32): Unit"}),
+            );
+            let gv = build_gv(root, vec![node], vec![]);
+            let out = gv
+                .ffi
+                .evidence_for(&gv, gv.nodes_by_id.get("cj-target").unwrap());
+            assert_eq!(
+                out["status"], "unverified",
+                "block typedef must be unverified: {out:#}"
+            );
+        }
+
+        // 路径逃逸 include `#include "../../outside.h"`：outside.h 内容若被读取恰好会拼出匹配的 UInt64 签名，
+        // 故 unverified 能直接证明 root 外头文件从未被读取用于 typedef 展开。
+        {
+            let outer = tempfile::tempdir().unwrap();
+            std::fs::write(
+                outer.path().join("outside.h"),
+                "typedef uint64_t EscapeH;\n",
+            )
+            .unwrap();
+            let root = outer.path().join("proj");
+            std::fs::create_dir_all(root.join("native")).unwrap();
+            std::fs::write(
+                root.join("native/api.h"),
+                "#include \"../../outside.h\"\nEscapeH cj_esc(EscapeH x);\n",
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("native/host.c"),
+                "#include \"api.h\"\nEscapeH cj_esc(EscapeH x) { return x; }\n",
+            )
+            .unwrap();
+            let node = cj_node(
+                "cj-target",
+                "esc",
+                "foreign",
+                "src/main.cj",
+                5,
+                json!({"signature": "(x: UInt64): UInt64"}),
+            );
+            let gv = build_gv(&root, vec![node], vec![]);
+            let out = gv
+                .ffi
+                .evidence_for(&gv, gv.nodes_by_id.get("cj-target").unwrap());
+            assert_eq!(
+                out["status"], "unverified",
+                "escaping include must never be verified: {out:#}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ffi_stamp_follows_symlink_before_parent_component() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("native/actual/sub")).unwrap();
+        std::os::unix::fs::symlink("actual/sub", root.join("native/link")).unwrap();
+        std::fs::write(root.join("native/api.h"), "#include \"link/../types.h\"\n").unwrap();
+        std::fs::write(root.join("native/types.h"), "typedef int32_t T;\n").unwrap();
+        let target = root.join("native/actual/types.h");
+        std::fs::write(&target, "typedef uint64_t T;\n").unwrap();
+        std::fs::write(
+            root.join("bindings.json"),
+            r#"{"project":".","files":["native/api.h"],"bindings":[]}"#,
+        )
+        .unwrap();
+        let stamp = native_snapshot_stamp(root);
+        // 清单外的同名文件不应改变快照，真正的依赖必须改变快照。
+        std::fs::write(root.join("native/types.h"), "typedef int16_t T;\n").unwrap();
+        assert_eq!(stamp, native_snapshot_stamp(root));
+        std::fs::write(target, "typedef uint32_t T;\n").unwrap();
+        assert_ne!(stamp, native_snapshot_stamp(root));
+    }
+
+    #[test]
+    fn ffi_reactivated_guard_and_raw_literal_preserve_macro_evidence() {
+        for (header, body, includes) in [
+            (
+                "native/mid.hpp",
+                "const char *s=R\"tag( \" /* )tag\";\n#define PP *x\n",
+                "#include \"mid.hpp\"\n",
+            ),
+            (
+                "native/wrap.h",
+                "#ifndef FOO_H\n#define FOO_H\n#define PP *x\n#endif\n",
+                "#define FOO_H\n#include \"wrap.h\"\n#undef FOO_H\n#include \"wrap.h\"\n",
+            ),
+        ] {
+            let api = format!("{includes}void cj_op(int32_t PP);\n");
+            let (_dir, gv, id) = ffi_typedef_case(
+                &[
+                    (header, body),
+                    ("native/api.h", &api),
+                    (
+                        "native/host.c",
+                        "#include \"api.h\"\nvoid cj_op(int32_t PP) {}\n",
+                    ),
+                ],
+                "op",
+                "cj_op",
+                "foreign",
+                "(x: Int32): Unit",
+                Some(&["native/api.h", "native/host.c"]),
+            );
+            let out = gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap());
+            assert_eq!(out["status"], "unverified", "{header}: {out:#}");
+        }
+    }
+
+    #[test]
+    fn ffi_rework_m5_warm_snapshot_edit_restore_delete_create_stamps() {
+        // 1) 传递 `api.h -> mid.hpp -> #include"types.h"`（零空白 include）：同一 Index 实例上反复查询，
+        //    编辑/删除/恢复/重建创建均正确反映 stamp 新鲜度。
+        let (dir, gv, id) = ffi_typedef_case(
+            &[
+                ("native/types.h", "typedef uint64_t Handle;\n"),
+                (
+                    "native/mid.hpp",
+                    "const char *s=R\"( \" /* )\";\n#include\"types.h\"\n",
+                ),
+                (
+                    "native/api.h",
+                    "#include \"mid.hpp\"\nHandle cj_measure(Handle h);\n",
+                ),
+                (
+                    "native/host.c",
+                    "#include \"api.h\"\nHandle cj_measure(Handle h) { return h; }\n",
+                ),
+            ],
+            "measure",
+            "cj_measure",
+            "foreign",
+            "(h: UInt64): UInt64",
+            Some(&["native/api.h", "native/host.c"]),
+        );
+        let root = dir.path();
+        let target = gv.nodes_by_id.get(&id).unwrap();
+        assert_eq!(gv.ffi.evidence_for(&gv, target)["status"], "confirmed");
+
+        // 编辑
+        std::fs::write(root.join("native/types.h"), "typedef uint32_t Handle;\n").unwrap();
+        let after_edit = gv.ffi.evidence_for(&gv, target);
+        assert_eq!(
+            after_edit["status"], "stale",
+            "warm edit must be stale: {after_edit:#}"
+        );
+        assert_eq!(after_edit["snapshotCurrent"], false);
+        assert_eq!(after_edit["bindings"][0]["status"], "stale");
+
+        // 恢复相同内容：内容寻址 stamp 恢复一致 -> 重新 current & confirmed
+        std::fs::write(root.join("native/types.h"), "typedef uint64_t Handle;\n").unwrap();
+        assert_eq!(gv.ffi.evidence_for(&gv, target)["status"], "confirmed");
+
+        // 删除
+        std::fs::remove_file(root.join("native/types.h")).unwrap();
+        assert_eq!(gv.ffi.evidence_for(&gv, target)["status"], "stale");
+
+        // 再创建（同内容恢复可确认）
+        std::fs::write(root.join("native/types.h"), "typedef uint64_t Handle;\n").unwrap();
+        assert_eq!(gv.ffi.evidence_for(&gv, target)["status"], "confirmed");
+
+        // 2) 构建快照时 types.h 不存在 -> 后续创建 types.h 也使旧快照失效（创建进入 stamp）。
+        let (dir2, gv2, id2) = ffi_typedef_case(
+            &[
+                ("native/mid.h", "#include\"types.h\"\n"),
+                (
+                    "native/api.h",
+                    "#include \"mid.h\"\ntypedef uint64_t Handle;\nHandle cj_measure(Handle h);\n",
+                ),
+                (
+                    "native/host.c",
+                    "#include \"api.h\"\nHandle cj_measure(Handle h) { return h; }\n",
+                ),
+            ],
+            "measure",
+            "cj_measure",
+            "foreign",
+            "(h: UInt64): UInt64",
+            Some(&["native/api.h", "native/host.c"]),
+        );
+        let root2 = dir2.path();
+        // mid.h include 了不存在的 types.h，但 api.h 自己提供了 Handle -> 初始可确认且 stamp 记录 missing types.h。
+        let t2 = gv2.nodes_by_id.get(&id2).unwrap();
+        let before_create = gv2.ffi.evidence_for(&gv2, t2);
+        assert_eq!(
+            before_create["status"], "confirmed",
+            "initial: {before_create:#}"
+        );
+        assert_eq!(before_create["snapshotCurrent"], true);
+        let s_before = native_snapshot_stamp(root2);
+        std::fs::write(root2.join("native/types.h"), "/* now exists */\n").unwrap();
+        let s_after_create = native_snapshot_stamp(root2);
+        assert_ne!(
+            s_before, s_after_create,
+            "creating previously missing header must change stamp"
+        );
+        let after_create = gv2.ffi.evidence_for(&gv2, t2);
+        assert_eq!(
+            after_create["status"], "stale",
+            "creation must mark old snapshot stale: {after_create:#}"
+        );
+        assert_eq!(after_create["snapshotCurrent"], false);
+        std::fs::remove_file(root2.join("native/types.h")).unwrap();
+        assert_ne!(native_snapshot_stamp(root2), s_after_create);
+        assert_eq!(gv2.ffi.evidence_for(&gv2, t2)["status"], "confirmed");
+    }
+
+    #[test]
+    fn ffi_rework_m5_budget_limits_block_confirmation_not_silent_drop() {
+        // 1) 256 个更早头文件耗尽新鲜度闭包预算：Index 必须 limited 且永不确认，编辑末尾 types.h 也不确认。
+        let mut api_includes = String::new();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("native")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("native/types.h"), "typedef uint64_t Handle;\n").unwrap();
+        for i in 0..270 {
+            let rel = format!("native/f{i}.h");
+            std::fs::write(root.join(&rel), format!("typedef uint8_t F{i};\n")).unwrap();
+            api_includes.push_str(&format!("#include \"f{i}.h\"\n"));
+        }
+        api_includes.push_str("#include \"types.h\"\nHandle cj_measure(Handle h);\n");
+        std::fs::write(root.join("native/api.h"), &api_includes).unwrap();
+        std::fs::write(
+            root.join("native/host.c"),
+            "#include \"api.h\"\nHandle cj_measure(Handle h) { return h; }\n",
+        )
+        .unwrap();
+        let manifest = json!({
+            "project": ".",
+            "files": ["native/api.h", "native/host.c"],
+            "bindings": [{
+                "name": "measure", "externalName": "cj_measure", "marker": "foreign",
+                "header": "native/api.h", "definition": "native/host.c"
+            }]
+        });
+        std::fs::write(root.join("bindings.json"), manifest.to_string()).unwrap();
+        let node = cj_node(
+            "cj-target",
+            "measure",
+            "foreign",
+            "src/main.cj",
+            5,
+            json!({"signature": "(h: UInt64): UInt64"}),
+        );
+        let gv = build_gv(root, vec![node], vec![]);
+        let target = gv.nodes_by_id.get("cj-target").unwrap();
+        assert!(
+            gv.ffi.limited,
+            "exceeding 256 dependency files must set Index.limited"
+        );
+        let out = gv.ffi.evidence_for(&gv, target);
+        assert_ne!(
+            out["status"], "confirmed",
+            "budget-limited stamp must not confirm: {out:#}"
+        );
+        assert_eq!(out["bindings"][0]["status"], "unverified");
+
+        // 2) stamp 字节预算耗尽：scan_plan 必须置 scan_incomplete=true 并给出 blocking gap。
+        let (dir2, _gv2, _id2) = ffi_typedef_case(
+            &[
+                (
+                    "native/types.h",
+                    &format!("typedef uint64_t Handle;\n{}\n", "/* pad */ ".repeat(400)),
+                ),
+                ("native/mid.h", "#include\"types.h\"\n"),
+                (
+                    "native/api.h",
+                    "#include \"mid.h\"\nHandle cj_measure(Handle h);\n",
+                ),
+                (
+                    "native/host.c",
+                    "#include \"api.h\"\nHandle cj_measure(Handle h) { return h; }\n",
+                ),
+            ],
+            "measure",
+            "cj_measure",
+            "foreign",
+            "(h: UInt64): UInt64",
+            Some(&["native/api.h", "native/host.c"]),
+        );
+        let r2 = dir2.path();
+        let primary_bytes = ["native/api.h", "native/host.c"]
+            .iter()
+            .map(|f| std::fs::metadata(r2.join(f)).unwrap().len())
+            .sum::<u64>();
+        let small_budget = primary_bytes + 1024; // 主扫描文件够，但装不下 types.h (~4KB)
+        let plan = scan_plan_with_budget(r2, Some(small_budget));
+        assert!(
+            plan.scan_incomplete,
+            "stamp byte budget exhaustion must set scan_incomplete"
+        );
+        assert!(
+            plan.gaps
+                .iter()
+                .any(|g| g["kind"] == "ffiDependencyStampLimited" && g["blocking"] == true),
+            "{:?}",
+            plan.gaps
+        );
+    }
+
+    #[test]
+    fn ffi_rework_all_m1_to_m8_via_ffi_index_evidence() {
+        // #1 宏来自未列入 manifest 的 include 头：void cj_op(P PP) 绝不确认 void(ptr(i32))。
+        let (_d, gv, id) = ffi_typedef_case(
+            &[
+                ("native/types.h", "typedef int32_t *P;\n#define PP *x\n"),
+                ("native/mid.h", "#include\"types.h\"\n"),
+                ("native/api.h", "#include \"mid.h\"\nvoid cj_op(P PP);\n"),
+                ("native/host.c", "#include \"api.h\"\nvoid cj_op(P PP) {}\n"),
+            ],
+            "op",
+            "cj_op",
+            "foreign",
+            "(x: CPointer<Int32>): Unit",
+            Some(&["native/api.h", "native/host.c"]),
+        );
+        let out = gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap());
+        assert_eq!(out["status"], "unverified", "#1 via ffi: {out:#}");
+
+        // #2 本地 enum 遮蔽 int32_t：绝不做内置 i32 确认。
+        let (_d, gv, id) = ffi_typedef_case(
+            &[
+                (
+                    "native/api.h",
+                    "typedef enum {A} int32_t; typedef int32_t T; void cj_op(T x);\n",
+                ),
+                (
+                    "native/host.c",
+                    "typedef enum {A} int32_t; typedef int32_t T; void cj_op(T x) {}\n",
+                ),
+            ],
+            "op",
+            "cj_op",
+            "foreign",
+            "(x: Int32): Unit",
+            Some(&["native/api.h", "native/host.c"]),
+        );
+        assert_eq!(
+            gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap())["status"],
+            "unverified"
+        );
+
+        // #3 `/* feature */ #if 0` inactive enum 不覆盖 #else 普通 enum T。
+        let (_d, gv, id) = ffi_typedef_case(
+            &[
+                ("native/plain.h", "typedef enum {A=0} T;\n"),
+                ("native/api.h", "/* feature */ #if 0\ntypedef enum : int32_t {A=0} T;\n#else\n#include \"plain.h\"\n#endif\nvoid cj_op(T x);\n"),
+                ("native/host.c", "#include \"api.h\"\nvoid cj_op(T x) {}\n"),
+            ],
+            "op", "cj_op", "foreign", "(x: Int32): Unit",
+            Some(&["native/api.h", "native/host.c"]),
+        );
+        assert_eq!(
+            gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap())["status"],
+            "unverified"
+        );
+
+        // #4 FOO_H 已定义：wrap.h 内 #ifndef FOO_H 的 leaf.h 不读取，确认 uint64_t。
+        let (_d, gv, id) = ffi_typedef_case(
+            &[
+                ("native/leaf.h", "typedef int32_t T;\n"),
+                ("native/u64_defs.h", "typedef uint64_t T;\n"),
+                ("native/wrap.h", "#ifndef FOO_H\n#define FOO_H\n#include \"leaf.h\"\n#endif\n"),
+                ("native/api.h", "#define FOO_H\n#ifdef FOO_H\n#include \"u64_defs.h\"\n#endif\n#include \"wrap.h\"\nvoid cj_op(T x);\n"),
+                ("native/host.c", "#include \"api.h\"\nvoid cj_op(T x) {}\n"),
+            ],
+            "op", "cj_op", "foreign", "(x: UInt64): Unit",
+            Some(&["native/api.h", "native/host.c"]),
+        );
+        assert_eq!(
+            gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap())["status"],
+            "confirmed",
+            "#4 must select u64"
+        );
+
+        // #7 enum tag 不同不可去重合并。
+        let (_d, gv, id) = ffi_typedef_case(
+            &[
+                ("native/api.h", "typedef enum A : int32_t {X} T; typedef enum B : int32_t {Y} T; void cj_op(T x);\n"),
+                ("native/host.c", "void cj_op(uint64_t x) {}\n"),
+            ],
+            "op", "cj_op", "foreign", "(x: Int32): Unit",
+            Some(&["native/api.h", "native/host.c"]),
+        );
+        assert_eq!(
+            gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap())["status"],
+            "unverified"
+        );
+
+        // #8 `enum Tag` 与 `T /*value*/` 两种写法都保留 c_enum_underlying_type_abi_unknown reason。
+        for sig_line in ["void cj_op(enum Tag x);", "void cj_op(T /*value*/ x);"] {
+            let header = format!("typedef enum Tag {{A}} T;\n{sig_line}\n");
+            let def = "typedef enum Tag {A} T;\nvoid cj_op(T x) {}\n";
+            let (_d, gv, id) = ffi_typedef_case(
+                &[("native/api.h", header.as_str()), ("native/host.c", def)],
+                "op",
+                "cj_op",
+                "foreign",
+                "(x: Int32): Unit",
+                Some(&["native/api.h", "native/host.c"]),
+            );
+            let out = gv.ffi.evidence_for(&gv, gv.nodes_by_id.get(&id).unwrap());
+            let binding = &out["bindings"][0];
+            assert_eq!(
+                binding["status"], "unverified",
+                "#8 ({sig_line}): {binding:#}"
+            );
+            assert!(
+                binding["reason"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("c_enum_underlying_type_abi_unknown"),
+                "#8 reason ({sig_line}): {binding:#}"
+            );
+        }
+
+        // #6 符号链接 via.h -> actual/entry.h 下 `"types.h"` 取逻辑父目录 types.h（u64），在 FFI Index 中确认。
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            std::fs::create_dir_all(root.join("native/actual")).unwrap();
+            std::fs::create_dir_all(root.join("src")).unwrap();
+            std::fs::write(root.join("native/actual/entry.h"), "#include \"types.h\"\n").unwrap();
+            std::fs::write(root.join("native/actual/types.h"), "typedef int32_t T;\n").unwrap();
+            std::fs::write(root.join("native/types.h"), "typedef uint64_t T;\n").unwrap();
+            std::os::unix::fs::symlink("actual/entry.h", root.join("native/via.h")).unwrap();
+            std::fs::write(
+                root.join("native/api.h"),
+                "#include \"via.h\"\nT cj_op(T x);\n",
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("native/host.c"),
+                "#include \"via.h\"\nT cj_op(T x) { return x; }\n",
+            )
+            .unwrap();
+            let manifest = json!({
+                "project": ".",
+                "files": ["native/api.h", "native/host.c"],
+                "bindings": [{
+                    "name": "op", "externalName": "cj_op", "marker": "foreign",
+                    "header": "native/api.h", "definition": "native/host.c"
+                }]
+            });
+            std::fs::write(root.join("bindings.json"), manifest.to_string()).unwrap();
+            let node = cj_node(
+                "cj-target",
+                "op",
+                "foreign",
+                "src/main.cj",
+                5,
+                json!({"signature": "(x: UInt64): UInt64"}),
+            );
+            let gv = build_gv(root, vec![node], vec![]);
+            let out = gv
+                .ffi
+                .evidence_for(&gv, gv.nodes_by_id.get("cj-target").unwrap());
+            assert_eq!(
+                out["status"], "confirmed",
+                "#6 ffi symlink logical dir: {out:#}"
+            );
+        }
     }
 }

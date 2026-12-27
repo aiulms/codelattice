@@ -98,6 +98,11 @@ impl CacheEntry {
             .iter()
             .map(|(k, (stage, reason))| k.capacity() + stage.capacity() + reason.capacity() + 96)
             .sum::<usize>();
+        bytes += size_of::<Option<String>>()
+            + self
+                .initial_native_stamp
+                .as_ref()
+                .map_or(0, String::capacity);
         bytes = bytes
             + self.scheduler_files.capacity() * size_of::<FileSnapshot>()
             + self
@@ -196,7 +201,7 @@ impl McpCache {
         self.entries.values().map(|e| e.estimated_bytes).sum()
     }
     pub(super) fn memory_bytes(&self) -> usize {
-        self.entries_bytes() + self.scoped_views.bytes()
+        self.entries_bytes() + self.scoped_views.bytes() + self.impact_results.bytes()
     }
     pub(super) fn admit(&mut self, key: CacheKey, mut entry: CacheEntry) {
         entry.reweigh();
@@ -219,8 +224,10 @@ impl McpCache {
                 .0
                 .clone();
             self.entries.remove(&oldest);
-            // 主条目淘汰时同步释放其派生裁剪视图，避免旧图/派生 JSON 继续占住堆内存。
+            // 主条目淘汰时同步释放其派生裁剪视图与 impact 结果缓存，避免旧数据继续占住堆内存。
             self.scoped_views
+                .remove_for_evicted_base(&oldest.root, &oldest.language);
+            self.impact_results
                 .remove_for_evicted_base(&oldest.root, &oldest.language);
             self.total_evictions += 1;
         }
@@ -267,8 +274,12 @@ impl IdleTimer {
             self.touch();
             cache.total_evictions += cache.entries.len() as u64;
             cache.entries.clear();
-            // 空闲清空必须连同派生视图一起释放，否则 scoped_views 内的强 Arc 仍保留图与 JSON。
+            // 空闲清空必须连同派生视图、impact 热结果、边界/匹配辅助缓存与 token 一起释放。
             cache.scoped_views.clear();
+            cache.impact_results.clear();
+            cache.derived_boundaries.clear();
+            cache.unbound_matches.clear();
+            cache.fresh_once = None;
         }
     }
 }

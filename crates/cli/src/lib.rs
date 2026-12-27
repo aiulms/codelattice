@@ -776,6 +776,46 @@ fn conclusion_scope(completeness: &Value) -> &'static str {
     }
 }
 
+/// `"full"` 档位只在结果顶层补齐通用 scopeContract / sourceBoundary 字段（原地修改）。
+/// 抽成独立 helper 供 `filter_analyze_profile` 与 `print_analyze_value` 共用，
+/// 使默认 full 输出可以直接消费已构造好的 `full_value`，不再深拷贝整棵图。
+fn apply_full_profile_scope(value: &mut Value) {
+    // 显式 repository-scope 分析可以保留：完整图覆盖 requested root 下
+    // 所有已发现源码（可能包含嵌套独立项目）。但必须如实声明范围，
+    // 并说明项目级查询另有源码边界，不能把 full 当作“单项目完整结论”。
+    let root = value["root"].as_str().unwrap_or("").to_string();
+    let (scope_contract, boundary) = analyze_scope_contract_with_boundary(&root);
+    let generic_contract = json!({
+        "scope": scope_contract["scope"],
+        "analysisScope": scope_contract["analysisScope"],
+        "queryScope": scope_contract["queryScope"],
+        "projectIdentity": scope_contract["projectIdentity"],
+        "sourceBoundary": scope_contract["sourceBoundary"],
+        "scopeSelectionForProjectQueries": scope_contract["scopeSelection"],
+        "excludedSourcePrefixes": boundary.excluded_prefixes,
+        "note": "Full graph covers all discovered sources under the requested root, including nested independent projects. Project-scoped queries (analyze --profile symbols/modules, codelattice symbols, MCP symbol modes) apply the derived project source boundary."
+    });
+    if let Some(object) = value.as_object_mut() {
+        // Cangjie 分析已在本次结果里携带基于实际项目模型的 scopeContract
+        // （含 unindexedConsumerScopes/indexedPackages）；保留并补充通用边界字段。
+        match object
+            .get_mut("scopeContract")
+            .and_then(Value::as_object_mut)
+        {
+            Some(existing) => {
+                if let Some(generic) = generic_contract.as_object() {
+                    for (key, entry) in generic {
+                        existing.entry(key.clone()).or_insert_with(|| entry.clone());
+                    }
+                }
+            }
+            None => {
+                object.insert("scopeContract".to_string(), generic_contract);
+            }
+        }
+    }
+}
+
 /// 根据 --profile 过滤分析结果
 fn filter_analyze_profile(
     result: &serde_json::Value,
@@ -784,41 +824,8 @@ fn filter_analyze_profile(
 ) -> serde_json::Value {
     match profile {
         "full" => {
-            // 显式 repository-scope 分析可以保留：完整图覆盖 requested root 下
-            // 所有已发现源码（可能包含嵌套独立项目）。但必须如实声明范围，
-            // 并说明项目级查询另有源码边界，不能把 full 当作“单项目完整结论”。
             let mut value = result.clone();
-            let root = result["root"].as_str().unwrap_or("");
-            let (scope_contract, boundary) = analyze_scope_contract_with_boundary(root);
-            let generic_contract = json!({
-                "scope": scope_contract["scope"],
-                "analysisScope": scope_contract["analysisScope"],
-                "queryScope": scope_contract["queryScope"],
-                "projectIdentity": scope_contract["projectIdentity"],
-                "sourceBoundary": scope_contract["sourceBoundary"],
-                "scopeSelectionForProjectQueries": scope_contract["scopeSelection"],
-                "excludedSourcePrefixes": boundary.excluded_prefixes,
-                "note": "Full graph covers all discovered sources under the requested root, including nested independent projects. Project-scoped queries (analyze --profile symbols/modules, codelattice symbols, MCP symbol modes) apply the derived project source boundary."
-            });
-            if let Some(object) = value.as_object_mut() {
-                // Cangjie 分析已在本次结果里携带基于实际项目模型的 scopeContract
-                // （含 unindexedConsumerScopes/indexedPackages）；保留并补充通用边界字段。
-                match object
-                    .get_mut("scopeContract")
-                    .and_then(Value::as_object_mut)
-                {
-                    Some(existing) => {
-                        if let Some(generic) = generic_contract.as_object() {
-                            for (key, entry) in generic {
-                                existing.entry(key.clone()).or_insert_with(|| entry.clone());
-                            }
-                        }
-                    }
-                    None => {
-                        object.insert("scopeContract".to_string(), generic_contract);
-                    }
-                }
-            }
+            apply_full_profile_scope(&mut value);
             value
         }
         "symbols" => {
@@ -1146,10 +1153,35 @@ fn filter_analyze_profile(
     }
 }
 
+/// 将 pretty JSON 流式写入 stdout（输出字节与 `serde_json::to_string_pretty` + `println!` 完全一致，
+/// 含末尾单个 `\n`），避免在堆上先拼出百 MB 级临时 String。
+/// 下游管道提前关闭（BrokenPipe）时安静返回，由调用方继续执行 `--strict` / `quality` 等后置门禁
+/// 退出码检查（此处若 `process::exit(0)` 会把失败门禁的退出码吞成 0）；其余写/序列化失败保留原错误前缀并非零退出。
+fn print_pretty_json_stdout<T: serde::Serialize + ?Sized>(value: &T, err_prefix: &str) {
+    use std::io::Write;
+
+    let stdout = std::io::stdout();
+    let mut writer = std::io::BufWriter::new(stdout.lock());
+    let write_result = serde_json::to_writer_pretty(&mut writer, value)
+        .map_err(|e| (e.io_error_kind(), e.to_string()))
+        .and_then(|()| {
+            writer
+                .write_all(b"\n")
+                .and_then(|()| writer.flush())
+                .map_err(|e| (Some(e.kind()), e.to_string()))
+        });
+    if let Err((kind, message)) = write_result {
+        if kind == Some(std::io::ErrorKind::BrokenPipe) {
+            return;
+        }
+        eprintln!("{err_prefix}{message}");
+        std::process::exit(1);
+    }
+}
+
 /// 序列化分析结果并根据 --profile 过滤输出
-#[allow(clippy::too_many_arguments)]
 fn print_analyze_value(
-    full_value: serde_json::Value,
+    mut full_value: serde_json::Value,
     profile: &str,
     options: AnalyzeProfileOptions,
     format: &str,
@@ -1167,23 +1199,23 @@ fn print_analyze_value(
             env!("CARGO_PKG_VERSION"),
             redact_root,
         );
-        let json = serde_json::to_string_pretty(&snapshot).unwrap_or_else(|e| {
-            eprintln!("错误：webui-snapshot JSON 序列化失败: {e}");
-            std::process::exit(1);
-        });
-        println!("{json}");
+        drop(full_value);
+        print_pretty_json_stdout(&snapshot, "错误：webui-snapshot JSON 序列化失败: ");
         return;
     }
     if redact_root {
         eprintln!("错误：--redact-root 只支持 --format webui-snapshot");
         std::process::exit(1);
     }
+    if profile == "full" {
+        apply_full_profile_scope(&mut full_value);
+        print_pretty_json_stdout(&full_value, "错误：JSON 序列化失败: ");
+        return;
+    }
     let filtered = filter_analyze_profile(&full_value, profile, options);
-    let json = serde_json::to_string_pretty(&filtered).unwrap_or_else(|e| {
-        eprintln!("错误：JSON 序列化失败: {e}");
-        std::process::exit(1);
-    });
-    println!("{json}");
+    // 非 full 档位只输出过滤后的摘要/分页结果；先释放完整图再流式序列化，压缩峰值驻留。
+    drop(full_value);
+    print_pretty_json_stdout(&filtered, "错误：JSON 序列化失败: ");
 }
 
 fn print_analyze_result(
@@ -1235,7 +1267,7 @@ fn symbol_query_execution_failure_payload(
 fn symbol_query_execution_failure(root: &str, language: &str, stage: &str, detail: &str) -> ! {
     eprintln!("错误：符号查询分析失败（{stage}）: {detail}");
     let output = symbol_query_execution_failure_payload(root, language, stage, detail);
-    println!("{}", serde_json::to_string_pretty(&output).unwrap());
+    print_pretty_json_stdout(&output, "错误：JSON 序列化失败: ");
     std::process::exit(1);
 }
 
@@ -1315,7 +1347,7 @@ fn run_symbol_query(
                 "symbols": [],
                 "conclusionScope": "no symbol conclusion was drawn for a workspace root",
             });
-            println!("{}", serde_json::to_string_pretty(&output).unwrap());
+            print_pretty_json_stdout(&output, "错误：JSON 序列化失败: ");
             return;
         }
     }
@@ -1349,7 +1381,7 @@ fn run_symbol_query(
                 "symbols": [],
                 "conclusionScope": "no symbol conclusion was drawn because the requested capability is unsupported",
             });
-            println!("{}", serde_json::to_string_pretty(&output).unwrap());
+            print_pretty_json_stdout(&output, "错误：JSON 序列化失败: ");
             return;
         }
     }
@@ -1519,7 +1551,7 @@ fn run_symbol_query(
         "symbols": symbols_page,
         "conclusionScope": conclusion,
     });
-    println!("{}", serde_json::to_string_pretty(&output).unwrap());
+    print_pretty_json_stdout(&output, "错误：JSON 序列化失败: ");
 }
 
 fn check_root(root: &str) -> Result<&Path, String> {
@@ -3251,8 +3283,6 @@ fn run_cangjie_analysis_inner(
 ) -> Result<
     (
         serde_json::Value,
-        Vec<serde_json::Value>,
-        Vec<serde_json::Value>,
         serde_json::Value,
         Option<serde_json::Value>,
     ),
@@ -3283,6 +3313,7 @@ fn run_cangjie_analysis_inner(
     if std::env::var("CODELATTICE_CJ_REUSE_TRACE").as_deref() == Ok("1") {
         eprintln!("cj-reuse {}", json!(reuse));
     }
+    // 在序列化并释放 graph_output 前，先把失败计数与 scope 元数据提取完毕。
     let failures = |stage: &str| {
         graph_output
             .analysis
@@ -3291,31 +3322,30 @@ fn run_cangjie_analysis_inner(
             .filter(|f| f.stage == stage)
             .count()
     };
+    let read_errors = failures("read");
+    let parse_errors = failures("parse");
+    let symbol_errors = failures("extract");
+    let reference_errors = failures("references");
+    // 范围元数据直接来自本次分析实际使用的项目模型，不重新扫描磁盘。
+    let scope_metadata = Some(cangjie_bridge::cangjie_project_scope_metadata(&project));
+    drop(project);
+    drop(store);
 
     let stage_start = std::time::Instant::now();
     let json_val =
         serde_json::to_value(&graph_output).map_err(|e| format!("Cangjie JSON 序列化失败: {e}"))?;
-
-    let nodes: Vec<serde_json::Value> = json_val
-        .get("nodes")
-        .and_then(|n| n.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    let edges: Vec<serde_json::Value> = json_val
-        .get("edges")
-        .and_then(|e| e.as_array())
-        .cloned()
-        .unwrap_or_default();
+    // 立即释放 Rust 原图（73–108 MiB），nodes/edges 只从 json_val 借用切片，不再克隆两份 Vec<Value>。
+    drop(graph_output);
     let serialization_ms = elapsed_ms(stage_start);
 
+    let (nodes, edges) = graph_node_edge_slices(&json_val);
     let mut trace = language_stage_trace(
         "cangjie",
         root,
         elapsed_ms(total_start),
         discovered,
-        &nodes,
-        &edges,
+        nodes,
+        edges,
         json!({
             "projectModelMs": times[Stage::Project as usize],
             "fileParseMs": times[Stage::Parse as usize],
@@ -3329,10 +3359,10 @@ fn run_cangjie_analysis_inner(
             "fileReuse":reuse,
             "parsedFileCount": reuse.parsed_files,
             "validFileCount":parsed,
-            "readErrorCount": failures("read"),
-            "parseErrorCount": failures("parse"),
-            "symbolErrorCount": failures("extract"),
-            "referenceErrorCount": failures("references"),
+            "readErrorCount": read_errors,
+            "parseErrorCount": parse_errors,
+            "symbolErrorCount": symbol_errors,
+            "referenceErrorCount": reference_errors,
             "diagnosticsExecuted": false
         }),
         vec![
@@ -3346,10 +3376,23 @@ fn run_cangjie_analysis_inner(
     {
         generated_from.insert("diagnosticsExecuted".to_string(), json!(false));
     }
-    // 范围元数据直接来自本次分析实际使用的项目模型，不重新扫描磁盘。
-    let scope_metadata = Some(cangjie_bridge::cangjie_project_scope_metadata(&project));
 
-    Ok((json_val, nodes, edges, trace, scope_metadata))
+    Ok((json_val, trace, scope_metadata))
+}
+
+/// 从 graph JSON 借用 nodes / edges 切片，供 trace / summary / quality 只读统计，零深拷贝。
+fn graph_node_edge_slices(graph: &serde_json::Value) -> (&[Value], &[Value]) {
+    let nodes = graph
+        .get("nodes")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let edges = graph
+        .get("edges")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    (nodes, edges)
 }
 
 #[cfg(feature = "tree-sitter-cangjie")]
@@ -3364,8 +3407,21 @@ fn run_cangjie_analysis_with_trace(
     ),
     String,
 > {
-    run_cangjie_analysis_inner(root)
-        .map(|(graph, nodes, edges, trace, _)| (graph, nodes, edges, trace))
+    // 保留 engine_bridge 既有调用签名；inner 已提前 drop graph_output 且不克隆 nodes/edges，
+    // 仅在此兼容包装层为确需 Vec<Value> 的旧调用方提取一次。
+    run_cangjie_analysis_inner(root).map(|(graph, trace, _)| {
+        let nodes = graph
+            .get("nodes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let edges = graph
+            .get("edges")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        (graph, nodes, edges, trace)
+    })
 }
 
 #[cfg(feature = "tree-sitter-cangjie")]
@@ -3379,23 +3435,27 @@ fn run_cangjie_analysis(
     ),
     String,
 > {
-    run_cangjie_analysis_inner(root).map(|(graph, nodes, edges, _, _)| (graph, nodes, edges))
+    // 保留 workspace_analyze 既有调用签名；CLI analyze/quality/summary 主路径改用 with_scope + 切片借用。
+    run_cangjie_analysis_inner(root).map(|(graph, _, _)| {
+        let nodes = graph
+            .get("nodes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let edges = graph
+            .get("edges")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        (graph, nodes, edges)
+    })
 }
 
 #[cfg(feature = "tree-sitter-cangjie")]
 fn run_cangjie_analysis_with_scope(
     root: &Path,
-) -> Result<
-    (
-        serde_json::Value,
-        Vec<serde_json::Value>,
-        Vec<serde_json::Value>,
-        Option<serde_json::Value>,
-    ),
-    String,
-> {
-    run_cangjie_analysis_inner(root)
-        .map(|(graph, nodes, edges, _, scope)| (graph, nodes, edges, scope))
+) -> Result<(serde_json::Value, Option<serde_json::Value>), String> {
+    run_cangjie_analysis_inner(root).map(|(graph, _, scope)| (graph, scope))
 }
 
 #[cfg(not(feature = "tree-sitter-cangjie"))]
@@ -3430,15 +3490,7 @@ fn run_cangjie_analysis(
 #[cfg(not(feature = "tree-sitter-cangjie"))]
 fn run_cangjie_analysis_with_scope(
     _root: &Path,
-) -> Result<
-    (
-        serde_json::Value,
-        Vec<serde_json::Value>,
-        Vec<serde_json::Value>,
-        Option<serde_json::Value>,
-    ),
-    String,
-> {
+) -> Result<(serde_json::Value, Option<serde_json::Value>), String> {
     Err("Cangjie support is disabled in this dev binary. CodeLattice-Tool installed binary includes Cangjie. For source builds: cargo build --features tree-sitter-cangjie or ALL_LANGUAGE_FEATURES.".to_string())
 }
 
@@ -5495,17 +5547,10 @@ pub fn run() {
                 if include_graph {
                     let graph_output =
                         gitnexus_project_model::output::emit_graph_output(&pm_output);
-                    let json = serde_json::to_string_pretty(&graph_output).unwrap_or_else(|e| {
-                        eprintln!("错误：Graph JSON 序列化失败: {e}");
-                        std::process::exit(1);
-                    });
-                    println!("{json}");
+                    drop(pm_output);
+                    print_pretty_json_stdout(&graph_output, "错误：Graph JSON 序列化失败: ");
                 } else {
-                    let json = serde_json::to_string_pretty(&pm_output).unwrap_or_else(|e| {
-                        eprintln!("错误：JSON 序列化失败: {e}");
-                        std::process::exit(1);
-                    });
-                    println!("{json}");
+                    print_pretty_json_stdout(&pm_output, "错误：JSON 序列化失败: ");
                 }
             }
         },
@@ -5586,11 +5631,7 @@ pub fn run() {
                             obj.remove("edges");
                         }
                     }
-                    let json = serde_json::to_string_pretty(&value).unwrap_or_else(|e| {
-                        eprintln!("错误：JSON 序列化失败: {e}");
-                        std::process::exit(1);
-                    });
-                    println!("{json}");
+                    print_pretty_json_stdout(&value, "错误：JSON 序列化失败: ");
                 }
                 Err(e) => {
                     eprintln!("错误：工作区扫描失败: {e}");
@@ -5639,12 +5680,10 @@ pub fn run() {
                                     std::process::exit(1);
                                 }
                             }
-                            let json =
-                                serde_json::to_string_pretty(&graph_output).unwrap_or_else(|e| {
-                                    eprintln!("错误：Cangjie JSON 序列化失败: {e}");
-                                    std::process::exit(1);
-                                });
-                            println!("{json}");
+                            print_pretty_json_stdout(
+                                &graph_output,
+                                "错误：Cangjie JSON 序列化失败: ",
+                            );
                         }
                         Err(e) => {
                             eprintln!("错误：Cangjie 项目分析失败: {e}");
@@ -5702,12 +5741,7 @@ pub fn run() {
                             root_path,
                             "auto-language-multi-project-root",
                         ) {
-                            let json =
-                                serde_json::to_string_pretty(&workspace).unwrap_or_else(|e| {
-                                    eprintln!("错误：Workspace JSON 序列化失败: {e}");
-                                    std::process::exit(1);
-                                });
-                            println!("{json}");
+                            print_pretty_json_stdout(&workspace, "错误：Workspace JSON 序列化失败: ");
                             return;
                         }
                     }
@@ -5732,12 +5766,7 @@ pub fn run() {
                         };
                         match result {
                             Ok(output) => {
-                                let json =
-                                    serde_json::to_string_pretty(&output).unwrap_or_else(|e| {
-                                        eprintln!("Engine serialization error: {e}");
-                                        std::process::exit(1);
-                                    });
-                                println!("{json}");
+                                print_pretty_json_stdout(&output, "Engine serialization error: ");
                                 return;
                             }
                             Err(e) => {
@@ -5761,10 +5790,7 @@ pub fn run() {
                             Ok(result) => {
                                 let filtered =
                                     filter_analyze_profile(&result, &profile, profile_options);
-                                println!(
-                                    "{}",
-                                    serde_json::to_string_pretty(&filtered).unwrap_or_default()
-                                );
+                                print_pretty_json_stdout(&filtered, "错误：JSON 序列化失败: ");
                                 return;
                             }
                             Err(e) => {
@@ -5809,12 +5835,7 @@ pub fn run() {
                                     eprintln!("错误：Bridge 格式转换失败: {e}");
                                     std::process::exit(1);
                                 });
-                                let json =
-                                    serde_json::to_string_pretty(&bridge).unwrap_or_else(|e| {
-                                        eprintln!("错误：Bridge JSON 序列化失败: {e}");
-                                        std::process::exit(1);
-                                    });
-                                println!("{json}");
+                                print_pretty_json_stdout(&bridge, "错误：Bridge JSON 序列化失败: ");
                             } else {
                                 let summary = build_rust_summary(&json_val, &nodes, &edges);
 
@@ -5855,7 +5876,7 @@ pub fn run() {
                             }
                         }
                         "cangjie" => {
-                            let (mut json_val, nodes, edges, scope_metadata) =
+                            let (mut json_val, scope_metadata) =
                                 match run_cangjie_analysis_with_scope(root_path) {
                                     Ok(v) => v,
                                     Err(e) => {
@@ -5864,8 +5885,10 @@ pub fn run() {
                                     }
                                 };
 
-                            // 计算 quality gates（bridge 和 json 格式都需要用于 --strict）
-                            let quality_gates = compute_cangjie_quality_gates(&nodes, &edges);
+                            // 计算 quality gates（bridge 和 json 格式都需要用于 --strict）；
+                            // nodes/edges 直接借用 json_val 内切片，不额外克隆 Vec<Value>。
+                            let (nodes, edges) = graph_node_edge_slices(&json_val);
+                            let quality_gates = compute_cangjie_quality_gates(nodes, edges);
                             let schema_version = json_val
                                 .get("schemaVersion")
                                 .and_then(|v| v.as_str())
@@ -5875,7 +5898,7 @@ pub fn run() {
                             if is_bridge {
                                 let analyzed_at = now_iso8601();
                                 let root_text = root_path.to_string_lossy();
-                                let bridge = match scope_metadata.clone() {
+                                let bridge = match scope_metadata {
                                     Some(metadata) => {
                                         cangjie_bridge::convert_cangjie_graph_with_metadata(
                                             &json_val,
@@ -5900,14 +5923,11 @@ pub fn run() {
                                     eprintln!("错误：Bridge 格式转换失败: {e}");
                                     std::process::exit(1);
                                 });
-                                let json =
-                                    serde_json::to_string_pretty(&bridge).unwrap_or_else(|e| {
-                                        eprintln!("错误：Bridge JSON 序列化失败: {e}");
-                                        std::process::exit(1);
-                                    });
-                                println!("{json}");
+                                // 源图 Value 树在 bridge 转换后不再使用，序列化前释放。
+                                drop(json_val);
+                                print_pretty_json_stdout(&bridge, "错误：Bridge JSON 序列化失败: ");
                             } else {
-                                let summary = build_cangjie_summary(&nodes, &edges);
+                                let summary = build_cangjie_summary(nodes, edges);
                                 if let Some(metadata) = scope_metadata.clone() {
                                     cangjie_bridge::inject_scope_metadata(
                                         &mut json_val,
@@ -5922,36 +5942,27 @@ pub fn run() {
                                     schema_version,
                                     summary,
                                     quality_gates: quality_gates.clone(),
-                                    graph: json_val,
+                                    // 先占位序列化外层小字段，再把真实 graph 按所有权移入，避免 to_value 深拷贝整棵图。
+                                    graph: Value::Null,
                                     analysis_trace: None,
                                 };
-
-                                if let Some(metadata) = scope_metadata {
-                                    let mut full_value =
-                                        serde_json::to_value(&result).unwrap_or_else(|e| {
-                                            eprintln!("错误：JSON 序列化失败: {e}");
-                                            std::process::exit(1);
-                                        });
-                                    cangjie_bridge::inject_scope_metadata(
-                                        &mut full_value,
-                                        Some(metadata),
-                                    );
-                                    print_analyze_value(
-                                        full_value,
-                                        &profile,
-                                        profile_options,
-                                        &format,
-                                        redact_root,
-                                    );
-                                } else {
-                                    print_analyze_result(
-                                        &result,
-                                        &profile,
-                                        profile_options,
-                                        &format,
-                                        redact_root,
-                                    );
+                                let mut full_value =
+                                    serde_json::to_value(&result).unwrap_or_else(|e| {
+                                        eprintln!("错误：JSON 序列化失败: {e}");
+                                        std::process::exit(1);
+                                    });
+                                drop(result);
+                                if let Some(object) = full_value.as_object_mut() {
+                                    object.insert("graph".to_string(), json_val);
                                 }
+                                cangjie_bridge::inject_scope_metadata(&mut full_value, scope_metadata);
+                                print_analyze_value(
+                                    full_value,
+                                    &profile,
+                                    profile_options,
+                                    &format,
+                                    redact_root,
+                                );
                             }
 
                             // --strict 检查：质量门失败时 exit non-zero
@@ -6008,12 +6019,7 @@ pub fn run() {
                                     eprintln!("错误：Bridge 格式转换失败: {e}");
                                     std::process::exit(1);
                                 });
-                                let json =
-                                    serde_json::to_string_pretty(&bridge).unwrap_or_else(|e| {
-                                        eprintln!("错误：Bridge JSON 序列化失败: {e}");
-                                        std::process::exit(1);
-                                    });
-                                println!("{json}");
+                                print_pretty_json_stdout(&bridge, "错误：Bridge JSON 序列化失败: ");
                             } else {
                                 let summary = build_arkts_summary(&json_val, &nodes, &edges);
                                 let result = LanguageAnalysisResult {
@@ -6089,12 +6095,7 @@ pub fn run() {
                                     eprintln!("错误：Bridge 格式转换失败: {e}");
                                     std::process::exit(1);
                                 });
-                                let json =
-                                    serde_json::to_string_pretty(&bridge).unwrap_or_else(|e| {
-                                        eprintln!("错误：Bridge JSON 序列化失败: {e}");
-                                        std::process::exit(1);
-                                    });
-                                println!("{json}");
+                                print_pretty_json_stdout(&bridge, "错误：Bridge JSON 序列化失败: ");
                             } else {
                                 let summary = build_arkts_summary(&json_val, &nodes, &edges);
                                 let result = LanguageAnalysisResult {
@@ -6170,12 +6171,7 @@ pub fn run() {
                                     eprintln!("错误：Bridge 格式转换失败: {e}");
                                     std::process::exit(1);
                                 });
-                                let json =
-                                    serde_json::to_string_pretty(&bridge).unwrap_or_else(|e| {
-                                        eprintln!("错误：Bridge JSON 序列化失败: {e}");
-                                        std::process::exit(1);
-                                    });
-                                println!("{json}");
+                                print_pretty_json_stdout(&bridge, "错误：Bridge JSON 序列化失败: ");
                             } else {
                                 let summary = build_arkts_summary(&json_val, &nodes, &edges);
                                 let result = LanguageAnalysisResult {
@@ -6249,12 +6245,7 @@ pub fn run() {
                                     eprintln!("错误：Bridge 格式转换失败: {e}");
                                     std::process::exit(1);
                                 });
-                                let json =
-                                    serde_json::to_string_pretty(&bridge).unwrap_or_else(|e| {
-                                        eprintln!("错误：Bridge JSON 序列化失败: {e}");
-                                        std::process::exit(1);
-                                    });
-                                println!("{json}");
+                                print_pretty_json_stdout(&bridge, "错误：Bridge JSON 序列化失败: ");
                             } else {
                                 let summary = build_arkts_summary(&json_val, &nodes, &edges);
                                 let result = LanguageAnalysisResult {
@@ -6328,12 +6319,7 @@ pub fn run() {
                                     eprintln!("错误：Bridge 格式转换失败: {e}");
                                     std::process::exit(1);
                                 });
-                                let json =
-                                    serde_json::to_string_pretty(&bridge).unwrap_or_else(|e| {
-                                        eprintln!("错误：Bridge JSON 序列化失败: {e}");
-                                        std::process::exit(1);
-                                    });
-                                println!("{json}");
+                                print_pretty_json_stdout(&bridge, "错误：Bridge JSON 序列化失败: ");
                             } else {
                                 let summary = build_arkts_summary(&json_val, &nodes, &edges);
                                 let result = LanguageAnalysisResult {
@@ -6472,12 +6458,7 @@ pub fn run() {
                                     eprintln!("错误：Bridge 格式转换失败: {e}");
                                     std::process::exit(1);
                                 });
-                                let json =
-                                    serde_json::to_string_pretty(&bridge).unwrap_or_else(|e| {
-                                        eprintln!("错误：Bridge JSON 序列化失败: {e}");
-                                        std::process::exit(1);
-                                    });
-                                println!("{json}");
+                                print_pretty_json_stdout(&bridge, "错误：Bridge JSON 序列化失败: ");
                             } else {
                                 let summary = build_arkts_summary(&json_val, &nodes, &edges);
                                 let result = LanguageAnalysisResult {
@@ -6551,12 +6532,7 @@ pub fn run() {
                                     eprintln!("错误：Bridge 格式转换失败: {e}");
                                     std::process::exit(1);
                                 });
-                                let json =
-                                    serde_json::to_string_pretty(&bridge).unwrap_or_else(|e| {
-                                        eprintln!("错误：Bridge JSON 序列化失败: {e}");
-                                        std::process::exit(1);
-                                    });
-                                println!("{json}");
+                                print_pretty_json_stdout(&bridge, "错误：Bridge JSON 序列化失败: ");
                             } else {
                                 let summary = build_arkts_summary(&json_val, &nodes, &edges);
                                 let result = LanguageAnalysisResult {
@@ -6656,14 +6632,16 @@ pub fn run() {
                     (gates, overall)
                 }
                 "cangjie" => {
-                    let (_json_val, nodes, edges) = match run_cangjie_analysis(root_path) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            eprintln!("{e}");
-                            std::process::exit(1);
-                        }
-                    };
-                    let gates = compute_cangjie_quality_gates(&nodes, &edges);
+                    let (json_val, _scope_metadata) =
+                        match run_cangjie_analysis_with_scope(root_path) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                eprintln!("{e}");
+                                std::process::exit(1);
+                            }
+                        };
+                    let (nodes, edges) = graph_node_edge_slices(&json_val);
+                    let gates = compute_cangjie_quality_gates(nodes, edges);
                     let all_pass = gates.iter().all(|g| g.passed);
                     let overall = if all_pass { "pass" } else { "fail" };
                     (gates, overall)
@@ -6814,11 +6792,7 @@ pub fn run() {
                 gates,
             };
 
-            let json = serde_json::to_string_pretty(&output).unwrap_or_else(|e| {
-                eprintln!("错误：JSON 序列化失败: {e}");
-                std::process::exit(1);
-            });
-            println!("{json}");
+            print_pretty_json_stdout(&output, "错误：JSON 序列化失败: ");
 
             // exit code: pass → 0, fail → 1
             if overall == "fail" {
@@ -6877,15 +6851,17 @@ pub fn run() {
                     (gs, qs)
                 }
                 "cangjie" => {
-                    let (_json_val, nodes, edges) = match run_cangjie_analysis(root_path) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            eprintln!("{e}");
-                            std::process::exit(1);
-                        }
-                    };
-                    let gs = build_cangjie_summary(&nodes, &edges);
-                    let gates = compute_cangjie_quality_gates(&nodes, &edges);
+                    let (json_val, _scope_metadata) =
+                        match run_cangjie_analysis_with_scope(root_path) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                eprintln!("{e}");
+                                std::process::exit(1);
+                            }
+                        };
+                    let (nodes, edges) = graph_node_edge_slices(&json_val);
+                    let gs = build_cangjie_summary(nodes, edges);
+                    let gates = compute_cangjie_quality_gates(nodes, edges);
                     let total = gates.len() as u32;
                     let passed = gates.iter().filter(|g| g.passed).count() as u32;
                     let failed = total - passed;
@@ -7095,11 +7071,7 @@ pub fn run() {
                 quality_summary,
             };
 
-            let json = serde_json::to_string_pretty(&output).unwrap_or_else(|e| {
-                eprintln!("错误：JSON 序列化失败: {e}");
-                std::process::exit(1);
-            });
-            println!("{json}");
+            print_pretty_json_stdout(&output, "错误：JSON 序列化失败: ");
         }
 
         // ===== CodeLattice-native detect-changes =====
@@ -7169,7 +7141,7 @@ pub fn run() {
                     strict_workspace,
                 },
             ) {
-                Ok(data) => println!("{}", serde_json::to_string_pretty(&data).unwrap()),
+                Ok(data) => print_pretty_json_stdout(&data, "错误：JSON 序列化失败: "),
                 Err(e) => {
                     eprintln!("错误：changed_symbols 审查失败 {e}");
                     std::process::exit(1);
