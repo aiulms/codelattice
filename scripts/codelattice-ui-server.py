@@ -9,6 +9,7 @@
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import http.server
 import json
 import math
@@ -79,7 +80,10 @@ EXPLORE_SYMBOLS_LIMIT = 4000
 ADJ_TOP_PER_DIR = 40
 FLAT_PREFIX_MIN_FILES = 5
 SRC_CONTAINER_DIRS = {"src", "lib", "include"}
-TOP_PKG_DIRS = {"crates", "packages", "apps", "modules", "libs"}
+TOP_PKG_DIRS = {
+    "crates", "packages", "apps", "modules", "libs",
+    "runtime", "labs", "examples", "services", "plugins", "projects", "repos", "components",
+}
 ID_PATH_EXTS = (
     ".rs", ".cj", ".py", ".ts", ".tsx", ".ets", ".js", ".jsx",
     ".c", ".cpp", ".h", ".hpp", ".m", ".mm", ".sh",
@@ -1225,15 +1229,50 @@ def _lang_for_path(fp, default_lang=""):
     return EXT_LANG.get(ext) or default_lang or ""
 
 
-def _namespace_workspace_project_graph(proj_raw, rel_path, proj_root):
-    """按 workspace_analyze.rs 同口径给单项目原始图加项目命名空间与仓库相对路径，避免多项目节点 id/路径冲突。"""
+def _namespace_workspace_project_graph(proj_raw, rel_path, proj_root, ws_root="", known_rel_paths=None):
+    """按 workspace_analyze.rs 同口径给单项目原始图加项目命名空间与仓库相对路径，避免多项目节点 id/路径冲突。
+
+    同时处理跨目录 path-dep（`../...`）：
+    - 若真实路径仍在工作区 `ws_root` 内，归化为工作区相对路径并匹配所属子项目命名空间，消除 `..` 幽灵模块与重复计数；
+    - 若真实路径在工作区外部（如 `../cangjie/runtime/cjgui`），统一收口到共享 `ext` 命名空间，避免被多个子项目重复计数 10 次。
+    """
     rel_clean = "" if rel_path in ("", ".") else str(rel_path).strip().strip("/")
     ns = rel_clean or "root"
     graph_raw = proj_raw.get("graph") if isinstance(proj_raw.get("graph"), dict) else {}
     raw_nodes = graph_raw.get("nodes") if isinstance(graph_raw.get("nodes"), list) else []
     raw_edges = _flatten_raw_edges(graph_raw)
     proj_root_norm = os.path.abspath(str(proj_root))
+    ws_root_real = os.path.realpath(str(ws_root)) if ws_root else ""
+    sorted_known = sorted(
+        {str(p).strip().strip("/") for p in (known_rel_paths or ()) if p and p != "."},
+        key=len, reverse=True,
+    )
 
+    def resolve_repo_rel_and_ns(orig_fp):
+        if not orig_fp:
+            return "", ns
+        if orig_fp == ".":
+            return rel_clean or ".", ns
+        if orig_fp.startswith("../") or orig_fp == "..":
+            abs_fp = os.path.realpath(os.path.join(proj_root_norm, orig_fp))
+            if ws_root_real and (abs_fp == ws_root_real or abs_fp.startswith(ws_root_real + os.sep)):
+                rel_ws = os.path.relpath(abs_fp, ws_root_real).replace("\\", "/")
+                matched_ns = None
+                for kp in sorted_known:
+                    if rel_ws == kp or rel_ws.startswith(kp + "/"):
+                        matched_ns = kp
+                        break
+                if matched_ns is None:
+                    matched_ns = rel_ws.split("/", 1)[0] if "/" in rel_ws else "root"
+                return rel_ws, matched_ns
+            # 工作区外部路径依赖：收口到共享 external/<repo>/... 与统一 ext 命名空间，彻底去重
+            parts = [p for p in abs_fp.replace("\\", "/").split("/") if p]
+            tail = "/".join(parts[-4:]) if len(parts) > 4 else "/".join(parts)
+            return f"external/{tail}" if tail else "external", "ext"
+        repo_rel = f"{rel_clean}/{orig_fp}" if rel_clean else orig_fp
+        return repo_rel, ns
+
+    node_ns_map = {}
     out_nodes = []
     for n in raw_nodes:
         if not isinstance(n, dict):
@@ -1242,24 +1281,22 @@ def _namespace_workspace_project_graph(proj_raw, rel_path, proj_root):
         if not isinstance(nid, str) or not nid:
             continue
         nn = dict(n)
-        nn["id"] = f"{ns}::{nid}"
         props = dict(n.get("properties")) if isinstance(n.get("properties"), dict) else {}
         cat = _raw_rel_node_kind(n)
         orig_fp = _file_path_of(cat, n, props, proj_root_norm)
         if not orig_fp and proj_root_norm and proj_root_norm in nid:
             orig_fp = "."
-        if orig_fp:
-            if orig_fp == ".":
-                repo_rel = rel_clean or "."
-            else:
-                repo_rel = f"{rel_clean}/{orig_fp}" if rel_clean else orig_fp
+        repo_rel, eff_ns = resolve_repo_rel_and_ns(orig_fp)
+        node_ns_map[nid] = eff_ns
+        nn["id"] = f"{eff_ns}::{nid}"
+        if repo_rel:
             props["sourcePath"] = repo_rel
             if "file" in nn and isinstance(nn["file"], str):
                 nn["file"] = repo_rel
         # 命名空间化候选列表，保持和端点 id 一致
         if isinstance(props.get("possibleCallerIds"), list):
             props["possibleCallerIds"] = [
-                f"{ns}::{x}" if isinstance(x, str) else x for x in props["possibleCallerIds"]
+                f"{node_ns_map.get(x, ns)}::{x}" if isinstance(x, str) else x for x in props["possibleCallerIds"]
             ]
         if isinstance(props.get("unresolvedCalls"), list):
             new_gaps = []
@@ -1268,7 +1305,7 @@ def _namespace_workspace_project_graph(proj_raw, rel_path, proj_root):
                     gg = dict(g)
                     if isinstance(gg.get("candidateIds"), list):
                         gg["candidateIds"] = [
-                            f"{ns}::{x}" if isinstance(x, str) else x for x in gg["candidateIds"]
+                            f"{node_ns_map.get(x, ns)}::{x}" if isinstance(x, str) else x for x in gg["candidateIds"]
                         ]
                     new_gaps.append(gg)
                 else:
@@ -1285,7 +1322,7 @@ def _namespace_workspace_project_graph(proj_raw, rel_path, proj_root):
         for key in ("source", "target", "sourceId", "targetId", "from", "to"):
             val = ee.get(key)
             if isinstance(val, str) and val:
-                ee[key] = f"{ns}::{val}"
+                ee[key] = f"{node_ns_map.get(val, ns)}::{val}"
         out_edges.append(ee)
 
     return out_nodes, out_edges
@@ -2137,6 +2174,7 @@ class ObservatoryApp:
                 "_cancel_event": threading.Event(),
                 "_publish_lock": threading.Lock(),
                 "_proc": None,
+                "_procs": set(),
                 "_reaped": False,
                 "_stderr_tail": [],
                 "_tmp_paths": [tmp_path, distill_tmp, adj_tmp],
@@ -2220,6 +2258,7 @@ class ObservatoryApp:
             )
             with self.jobs_lock:
                 job["_proc"] = proc
+                job.setdefault("_procs", set()).add(proc)
                 job["_reaped"] = False
                 already_cancelled = job["_cancel_event"].is_set()
             if already_cancelled:
@@ -2267,17 +2306,19 @@ class ObservatoryApp:
                 with self.jobs_lock:
                     if job.get("_proc") is proc:
                         job["_proc"] = None
+                    if isinstance(job.get("_procs"), set):
+                        job["_procs"].discard(proc)
 
     def _run_workspace_full_collect(self, job, bin_path, root, tmp_path, deadline):
-        """工作区全量采集：inspect 发现全部可分析子项目 → 逐项目 analyze --format json 合并未截断全图。
+        """工作区全量采集：inspect 发现全部可分析子项目 → 按层级并行 analyze --format json 合并未截断全图。
 
-        返回 (merged_raw_dict, langs_list, extra_limitations, timed_out)；若 inspect 不可用或无有效项目返回 (None, [], [], False) 以便回退。
+        - 浅层父项目优先运行，用其真实 analyzedFiles / 节点文件实路径标记已覆盖目录，自动跳过嵌套重复分析；
+        - 同层级互不嵌套的兄弟子项目并发（最多 4 路），将几十个库的工作区耗时缩短 3–4 倍；
+        - 返回 (merged_raw_dict, langs_list, extra_limitations, timed_out)；若 inspect 不可用或无有效项目返回 (None, [], [], False) 以便回退。
         """
         inspect_tmp = tmp_path + ".inspect"
-        proj_tmp = tmp_path + ".proj"
-        for p in (inspect_tmp, proj_tmp):
-            if p not in job["_tmp_paths"]:
-                job["_tmp_paths"].append(p)
+        if inspect_tmp not in job["_tmp_paths"]:
+            job["_tmp_paths"].append(inspect_tmp)
 
         job["progress"] = "正在盘点工作区全部子项目…"
         inspect_cmd = nice_prefix() + [bin_path, "inspect", "--root", root, "--format", "json"]
@@ -2309,69 +2350,150 @@ class ObservatoryApp:
                 if key in seen_cand:
                     continue
                 seen_cand.add(key)
-                candidates.append(key)
+                sf_cnt = int(row.get("sourceFileCount") or 0)
+                depth = 0 if rel_path in ("", ".") else len([s for s in rel_path.strip("/").split("/") if s])
+                candidates.append((depth, rel_path, lang, sf_cnt))
 
         if not candidates:
             return None, [], [], False
+
+        # 按目录深度分组：先跑浅层父项目，再跑深层子项目，既能精确去重嵌套成员，又能对同层兄弟仓库 4 路并发
+        by_depth = {}
+        for depth, rel_path, lang, sf_cnt in candidates:
+            by_depth.setdefault(depth, []).append((rel_path, lang, sf_cnt))
 
         merged_nodes = []
         merged_edges = []
         seen_langs = set()
         failure_notes = []
-        covered_cj_dirs = set()
+        covered_dirs_by_lang = {}   # lang -> set of realpath dirs covered by parent analyzed files
+        covered_files_by_lang = {}  # lang -> set of realpath source files already analyzed
         merged_count = 0
         total = len(candidates)
+        done_cnt = 0
+        progress_lock = threading.Lock()
 
-        for idx, (rel_path, lang) in enumerate(candidates, 1):
+        def is_already_covered(proj_real, lang):
+            cdirs = covered_dirs_by_lang.get(lang)
+            if cdirs and proj_real in cdirs:
+                return True
+            cfiles = covered_files_by_lang.get(lang)
+            if cfiles:
+                pref = proj_real + os.sep
+                for fp in cfiles:
+                    if fp.startswith(pref):
+                        return True
+            return False
+
+        def record_coverage(proj_raw, proj_real, lang):
+            cdirs = covered_dirs_by_lang.setdefault(lang, set())
+            cfiles = covered_files_by_lang.setdefault(lang, set())
+            cdirs.add(proj_real)
+            analyzed_files = ((proj_raw.get("analysis") or {}).get("analyzedFiles") or [])
+            file_paths = []
+            if isinstance(analyzed_files, list) and analyzed_files:
+                file_paths.extend(af for af in analyzed_files if isinstance(af, str) and af)
+            else:
+                g = proj_raw.get("graph") if isinstance(proj_raw.get("graph"), dict) else {}
+                for n in (g.get("nodes") or []):
+                    if isinstance(n, dict) and _raw_rel_node_kind(n) in ("file", "symbol"):
+                        props = n.get("properties") if isinstance(n.get("properties"), dict) else {}
+                        fp = _file_path_of(_raw_rel_node_kind(n), n, props, proj_real)
+                        if fp and not fp.startswith(".."):
+                            file_paths.append(fp)
+            for af in file_paths:
+                abs_af = os.path.realpath(af if os.path.isabs(af) else os.path.join(proj_real, af))
+                cfiles.add(abs_af)
+                cur = os.path.dirname(abs_af)
+                while cur and cur.startswith(proj_real) and len(cur) >= len(proj_real):
+                    cdirs.add(cur)
+                    nxt = os.path.dirname(cur)
+                    if nxt == cur:
+                        break
+                    cur = nxt
+
+        def run_one(item_idx, rel_path, lang):
+            if job["_cancel_event"].is_set():
+                return ("cancelled", rel_path, lang, None, None)
+            if time.monotonic() >= deadline:
+                return ("timeout", rel_path, lang, None, None)
+            proj_root = root if rel_path in ("", ".") else os.path.join(root, rel_path)
+            if not os.path.isdir(proj_root):
+                return ("skip", rel_path, lang, None, None)
+            proj_real = os.path.realpath(proj_root)
+            proj_tmp = f"{tmp_path}.p{item_idx}"
+            with self.jobs_lock:
+                job["_tmp_paths"].append(proj_tmp)
+            proj_cmd = nice_prefix() + [
+                bin_path, "analyze", "--root", proj_root, "--language", lang,
+                "--format", "json", "--profile", "full",
+            ]
+            proj_deadline = min(deadline, time.monotonic() + 120.0)
+            p_rc, p_to = self._spawn_and_wait(job, proj_cmd, proj_tmp, proj_deadline)
+            if job["_cancel_event"].is_set():
+                safe_unlink(proj_tmp)
+                return ("cancelled", rel_path, lang, None, None)
+            if p_to:
+                safe_unlink(proj_tmp)
+                return ("timeout_global" if time.monotonic() >= deadline else "timeout_one", rel_path, lang, None, None)
+            proj_raw = self._read_valid_snapshot(proj_tmp) if p_rc == 0 else None
+            safe_unlink(proj_tmp)
+            if p_rc != 0 or not is_raw_full_graph(proj_raw):
+                return ("fail", rel_path, lang, p_rc, None)
+            return ("ok", rel_path, lang, proj_raw, proj_real)
+
+        known_rel_paths = [rp for _d, rp, _lg, _sf in candidates]
+        seq_id = 0
+        for depth in sorted(by_depth.keys()):
             if job["_cancel_event"].is_set():
                 return None, [], [], False
             if time.monotonic() >= deadline:
                 return None, [], [], True
 
-            proj_root = root if rel_path in ("", ".") else os.path.join(root, rel_path)
-            if not os.path.isdir(proj_root):
-                continue
-            proj_real = os.path.realpath(proj_root)
-            if lang == "cangjie" and proj_real in covered_cj_dirs:
-                continue
+            level_items = []
+            for rel_path, lang, _sf_cnt in by_depth[depth]:
+                proj_root = root if rel_path in ("", ".") else os.path.join(root, rel_path)
+                if not os.path.isdir(proj_root):
+                    done_cnt += 1
+                    continue
+                proj_real = os.path.realpath(proj_root)
+                if is_already_covered(proj_real, lang):
+                    done_cnt += 1
+                    continue
+                seq_id += 1
+                level_items.append((seq_id, rel_path, lang))
 
-            job["progress"] = f"工作区分析 ({idx}/{total}): {rel_path} ({lang})…"
-            proj_cmd = nice_prefix() + [
-                bin_path, "analyze", "--root", proj_root, "--language", lang,
-                "--format", "json", "--profile", "full",
-            ]
-            # 单个子项目设软上限（最多 120s），避免个别超大/异常仓库拖死整个工作区
-            proj_deadline = min(deadline, time.monotonic() + 120.0)
-            p_rc, p_to = self._spawn_and_wait(job, proj_cmd, proj_tmp, proj_deadline)
-            if job["_cancel_event"].is_set():
-                return None, [], [], False
-            if p_to and time.monotonic() >= deadline:
-                return None, [], [], True
-            if p_to:
-                failure_notes.append(f"跳过超时子项目 {lang} @ {rel_path}（>120s）")
+            if not level_items:
                 continue
 
-            proj_raw = self._read_valid_snapshot(proj_tmp) if p_rc == 0 else None
-            if p_rc != 0 or not is_raw_full_graph(proj_raw):
-                failure_notes.append(f"跳过子项目 {lang} @ {rel_path}（rc={p_rc}）")
-                continue
-
-            # 若为完整仓颉工作区父项目，标记其已分析子目录，防止子目录重复分析
-            if lang == "cangjie":
-                analyzed_files = ((proj_raw.get("analysis") or {}).get("analyzedFiles") or [])
-                if isinstance(analyzed_files, list) and analyzed_files:
-                    for af in analyzed_files:
-                        if isinstance(af, str) and "/" in af:
-                            top_sub = af.split("/", 1)[0]
-                            sub_abs = os.path.realpath(os.path.join(proj_root, top_sub))
-                            if sub_abs != proj_real and os.path.isdir(sub_abs):
-                                covered_cj_dirs.add(sub_abs)
-
-            ns_nodes, ns_edges = _namespace_workspace_project_graph(proj_raw, rel_path, proj_root)
-            merged_nodes.extend(ns_nodes)
-            merged_edges.extend(ns_edges)
-            seen_langs.add(lang)
-            merged_count += 1
+            workers = min(4, len(level_items))
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = [ex.submit(run_one, sid_i, rp, lg) for sid_i, rp, lg in level_items]
+                for fut in as_completed(futs):
+                    status_tag, rel_path, lang, payload, proj_real = fut.result()
+                    with progress_lock:
+                        done_cnt += 1
+                        job["progress"] = f"工作区分析 ({done_cnt}/{total}): {rel_path} ({lang})…"
+                    if status_tag == "cancelled":
+                        return None, [], [], False
+                    if status_tag in ("timeout", "timeout_global"):
+                        return None, [], [], True
+                    if status_tag == "timeout_one":
+                        failure_notes.append(f"跳过超时子项目 {lang} @ {rel_path}（>120s）")
+                        continue
+                    if status_tag == "fail":
+                        failure_notes.append(f"跳过子项目 {lang} @ {rel_path}（rc={payload}）")
+                        continue
+                    if status_tag == "ok" and payload is not None:
+                        record_coverage(payload, proj_real, lang)
+                        proj_root = root if rel_path in ("", ".") else os.path.join(root, rel_path)
+                        ns_nodes, ns_edges = _namespace_workspace_project_graph(
+                            payload, rel_path, proj_root, ws_root=root, known_rel_paths=known_rel_paths
+                        )
+                        merged_nodes.extend(ns_nodes)
+                        merged_edges.extend(ns_edges)
+                        seen_langs.add(lang)
+                        merged_count += 1
 
         if merged_count == 0:
             return None, [], failure_notes, False
@@ -2436,12 +2558,44 @@ class ObservatoryApp:
                     job["error"] = f"分析超时（超过 {int(timeout_sec)} 秒未完成）/ analysis timed out"
                 return
 
-            # 单仓优先走 --format json 全图蒸馏
+            # 单仓优先走 --format json 全图蒸馏；若 --language auto 命中多语言工作区盘点包（无 graph 字段），自动升级为工作区全图蒸馏
             if not job.get("workspace"):
                 peek = self._read_valid_snapshot(tmp_path) if rc == 0 else None
+                is_auto_ws_inventory = (
+                    isinstance(peek, dict)
+                    and "analyzedProjects" in peek
+                    and "graph" not in peek
+                )
                 if rc == 0 and is_raw_full_graph(peek):
                     use_distill = True
                     raw_data = peek
+                elif rc == 0 and is_auto_ws_inventory:
+                    job["progress"] = "检测到多语言工作区，自动切换全工作区分析…"
+                    bin_path = job.get("_bin_path") or self.bin_path
+                    ws_raw, ws_langs_found, ws_notes, timed_out = self._run_workspace_full_collect(
+                        job, bin_path, job["root"], tmp_path, deadline
+                    )
+                    if job["_cancel_event"].is_set() and not timed_out:
+                        with job["_publish_lock"]:
+                            job["status"] = "cancelled"
+                            job["error"] = None
+                        return
+                    if timed_out:
+                        with job["_publish_lock"]:
+                            job["status"] = "failed"
+                            job["error"] = f"分析超时（超过 {int(timeout_sec)} 秒未完成）/ analysis timed out"
+                        return
+                    if ws_raw is not None:
+                        job["workspace"] = True
+                        use_distill = True
+                        raw_data = ws_raw
+                        ws_langs = ws_langs_found
+                        ws_limitations = ws_notes
+                    else:
+                        with job["_publish_lock"]:
+                            job["status"] = "failed"
+                            job["error"] = "检测到多语言目录，但未找到可分析的子项目 / no analyzable subprojects found"
+                        return
                 elif fallback_cmd is not None:
                     # 二进制拒绝 --format json 或返回非全图格式时自动回退 webui-snapshot
                     sys.stderr.write(
@@ -2622,11 +2776,15 @@ class ObservatoryApp:
                 job["status"] = "cancelled"
                 job["error"] = None
             proc = job.get("_proc")
+            procs = list(job.get("_procs") or ())
+            if proc is not None and proc not in procs:
+                procs.append(proc)
 
         if not already_done:
-            if proc is not None:
-                terminate_process(proc)
-                job["_reaped"] = True
+            for p in procs:
+                if p is not None:
+                    terminate_process(p)
+                    job["_reaped"] = True
             # 同步清理临时文件，保证 cancel 响应返回时无 .tmp.* 残留
             for p in list(job.get("_tmp_paths", [])):
                 safe_unlink(p)
