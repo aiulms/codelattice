@@ -207,6 +207,27 @@ export function createApiClient(baseUrl = '') {
     }
   }
 
+  /**
+   * 后端全量快照搜索（GET /api/snapshot/<id>/search?q=...&limit=...）：
+   * 覆盖多项目工作区与大仓库 `.adj.json` 中的全部真实符号与文件，不受前端 3,200 节点星环抽样限制。
+   */
+  async function searchSnapshot(snapshotId, q, opts = {}) {
+    if (!snapshotId || !q || !String(q).trim()) return null;
+    const limit = opts.limit || 20;
+    const path = `/api/snapshot/${encodeURIComponent(snapshotId)}/search?q=${encodeURIComponent(String(q).trim())}&limit=${limit}`;
+    const timeoutMs = opts.timeoutMs || 4000;
+    const canFetchHttp = typeof window === 'undefined' || location.protocol === 'http:' || location.protocol === 'https:';
+    if (!canFetchHttp) return null;
+    try {
+      const data = await request(path, { timeoutMs, signal: opts.signal });
+      if (opts.meta) opts.meta.status = 200;
+      return (data && typeof data === 'object') ? data : null;
+    } catch (err) {
+      if (opts.meta) opts.meta.status = (err && err.status) || 0;
+      return null;
+    }
+  }
+
   function analyze({ root, language = 'auto', workspace = false, redactRoot = false }) {
     return request('/api/analyze', {
       method: 'POST',
@@ -280,6 +301,7 @@ export function createApiClient(baseUrl = '') {
     listSnapshots,
     getSnapshot,
     fetchNeighbors,
+    searchSnapshot,
     analyze,
     getJob,
     cancelJob,

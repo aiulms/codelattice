@@ -11,7 +11,7 @@
  */
 
 import { createApiClient, ApiError, readLocalSnapshotFile, extractSnapshotPayload, fetchSnapshotFromUrl, loadCheckedMap, saveCheckedMap } from './api.js';
-import { buildSnapshotModel, buildStarPlan, getSymbolAnalysis, applyDetectChanges, computeOneLiner, escapeHtml, shortFileWithLine, mergeRemoteHop2 } from './snapshot-adapter.js';
+import { buildSnapshotModel, buildStarPlan, getSymbolAnalysis, applyDetectChanges, computeOneLiner, escapeHtml, shortFileWithLine, mergeRemoteHop2, ensureRemoteNodeRegistered, hydrateRemoteHop1 } from './snapshot-adapter.js';
 import { TorusCanvas } from './torus-canvas.js';
 import { FlowView } from './flow-view.js';
 
@@ -51,6 +51,10 @@ const state = {
   fsPath: '',
   searchMatches: [],
   searchSel: 0,
+  searchAbort: null,
+  searchTimer: 0,
+  searchReqSeq: 0,
+  searchRemoteTotal: 0,
   loaded: false,
   drawerOpen: false,
   flyIn: null,
@@ -277,6 +281,7 @@ function loadSnapshotObject(rawSnapshot, extraMeta = {}, opts = {}) {
 
   state.checkedStorageKey = `cl-obs-checked:${model.meta.id || ''}:${model.meta.root || ''}:${model.meta.createdAt || ''}`;
   state.checkedMap = loadCheckedMap(state.checkedStorageKey);
+  state.searchRemoteTotal = 0;
 
   const starPlan = buildStarPlan(model, null);
   torus.setData(model, starPlan);
@@ -388,13 +393,40 @@ function focusTarget(targetRef, opts = {}) {
 
 function applyRemoteNeighborsToAnalysis(analysis, remoteData) {
   if (!analysis || !state.model || !remoteData) return 0;
-  const added = mergeRemoteHop2(analysis, state.model, remoteData, state.detectChanges, state.checkedMap);
-  if (added > 0) {
-    torus.setHop2Chords(analysis.hop2Chords);
+  // 先补全 1-hop（解决全仓搜索命中 3,200 主图外符号时原本 0 条本地边的问题）
+  const hop1Added = hydrateRemoteHop1(state.model, analysis.focal.id, remoteData);
+  let targetAnalysis = analysis;
+  if (hop1Added > 0) {
+    const refreshed = getSymbolAnalysis(state.model, analysis.focal.id, state.detectChanges, state.checkedMap);
+    if (refreshed) {
+      refreshed._remoteMerged = true;
+      state.analysis = refreshed;
+      targetAnalysis = refreshed;
+    }
+  }
+  const hop2Added = mergeRemoteHop2(targetAnalysis, state.model, remoteData, state.detectChanges, state.checkedMap);
+  if (hop1Added > 0) {
+    torus.setFocus({
+      focalNode: targetAnalysis.focal,
+      chords: targetAnalysis.chords,
+      hop2Chords: targetAnalysis.hop2Chords || [],
+      boundaryAlert: targetAnalysis.boundaryAlert,
+      riskLevel: targetAnalysis.riskLevel,
+      animateCamera: false
+    });
+    flow.update(targetAnalysis);
+    flow.setFilter(state.filter);
+    renderHud();
+    renderRightPanel();
+    renderFilterUi();
+    renderTabsAndList();
+    updateDrawerToggleBadge();
+  } else if (hop2Added > 0) {
+    torus.setHop2Chords(targetAnalysis.hop2Chords);
     renderMetricsAndBars();
     renderHud();
   }
-  return added;
+  return hop1Added + hop2Added;
 }
 
 async function maybeEnrichNeighborsFromServer(analysis) {
@@ -1444,7 +1476,7 @@ function computeSearchMatches(rawQuery) {
   return out;
 }
 
-function renderSearchDrop(query) {
+function renderSearchDrop(query, opts = {}) {
   const drop = $('searchDrop');
   const ms = state.searchMatches;
   if (!state.model) {
@@ -1452,18 +1484,24 @@ function renderSearchDrop(query) {
     drop.classList.add('open');
     return;
   }
+  const totalScope = Math.max(state.model.searchCatalog.length, state.searchRemoteTotal || 0, state.model.meta?.symbolCount || 0);
   if (!ms.length) {
-    drop.innerHTML = `<div class="sd-head">搜索全部 ${state.model.searchCatalog.length} 个真实符号与文件</div><div class="sd-empty">没有找到匹配「${escapeHtml(query)}」的符号或文件路径，试试函数名片段、模块名或目录前缀。</div>`;
+    const statusHint = opts.loading ? '正在检索全仓索引…' : `没有找到匹配「${escapeHtml(query)}」的符号或文件路径，试试函数名片段、模块名或目录前缀。`;
+    drop.innerHTML = `<div class="sd-head">搜索全部 ${totalScope} 个真实符号与文件</div><div class="sd-empty">${statusHint}</div>`;
     drop.classList.add('open');
     return;
   }
   const kindTag = (m) => m.type === 'file' ? '文件' : (m.kindLabel || '符号');
-  let html = `<div class="sd-head">全量搜索 · 命中前 ${ms.length} 项 · ↑↓ 选择，回车聚焦</div>`;
+  const scopeLabel = state.searchRemoteTotal > state.model.searchCatalog.length
+    ? `全仓索引（${state.searchRemoteTotal} 项）`
+    : '全量搜索';
+  let html = `<div class="sd-head">${scopeLabel} · 命中前 ${ms.length} 项 · ↑↓ 选择，回车聚焦</div>`;
   ms.forEach((m, i) => {
     const loc = m.file ? (m.line ? `${m.file}:${m.line}` : m.file) : '外部符号';
+    const srcTag = m.inGraph ? '' : (m.fromSidecar ? ' · 全仓索引' : ' · explore');
     html += `<button type="button" class="sd-item ${i === state.searchSel ? 'sel' : ''}" data-sidx="${i}" title="${escapeHtml(m.name)} · ${escapeHtml(loc)}">
       <div class="sd-sym">${escapeHtml(m.name.length > 44 ? m.name.slice(0, 44) + '…' : m.name)}</div>
-      <div class="sd-meta"><span>${escapeHtml(kindTag(m))}${m.inGraph ? '' : ' · explore'}</span><span class="sd-file">${escapeHtml(loc)}</span></div>
+      <div class="sd-meta"><span>${escapeHtml(kindTag(m))}${srcTag}</span><span class="sd-file">${escapeHtml(loc)}</span></div>
     </button>`;
   });
   drop.innerHTML = html;
@@ -1476,16 +1514,68 @@ function renderSearchDrop(query) {
   });
 }
 
+function mergeSearchHits(localHits, remoteItems) {
+  const out = [];
+  const seen = new Set();
+  const pushOne = (it) => {
+    const k = `${it.type}:${it.name}|${it.file || ''}|${it.line || 0}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(it);
+  };
+  for (const h of localHits) pushOne(h);
+  for (const r of (remoteItems || [])) {
+    if (!r || !r.id) continue;
+    pushOne({
+      id: r.id,
+      type: r.type === 'file' ? 'file' : 'symbol',
+      name: r.name || r.id,
+      file: r.file || '',
+      line: r.line || 0,
+      kindLabel: r.type === 'file' ? '文件' : '符号',
+      inGraph: !!(state.model && state.model.nodesById.has(r.id)),
+      fromSidecar: true
+    });
+    if (out.length >= 16) break;
+  }
+  return out.slice(0, 16);
+}
+
 function runSearch(q) {
   const query = String(q || '').trim();
+  clearTimeout(state.searchTimer);
+  if (state.searchAbort) { try { state.searchAbort.abort(); } catch (e) {} state.searchAbort = null; }
   if (!query) {
     state.searchMatches = [];
     $('searchDrop').classList.remove('open');
     return;
   }
-  state.searchMatches = computeSearchMatches(query);
+  const localHits = computeSearchMatches(query);
+  state.searchMatches = localHits;
   state.searchSel = 0;
-  renderSearchDrop(query);
+
+  const sid = state.currentSnapshotId || (state.model?.meta?.id);
+  const canRemote = !!(state.serverOnline && sid && !String(sid).startsWith('local:'));
+  renderSearchDrop(query, { loading: canRemote && !localHits.length });
+
+  if (!canRemote) return;
+  const seq = ++state.searchReqSeq;
+  state.searchTimer = setTimeout(async () => {
+    const ctrl = new AbortController();
+    state.searchAbort = ctrl;
+    const data = await api.searchSnapshot(sid, query, { limit: 20, signal: ctrl.signal });
+    if (ctrl.signal.aborted || seq !== state.searchReqSeq || $('searchInput').value.trim() !== query) return;
+    if (data && Array.isArray(data.items)) {
+      if (typeof data.totalIndexed === 'number' && data.totalIndexed > 0) {
+        state.searchRemoteTotal = data.totalIndexed;
+      }
+      state.searchMatches = mergeSearchHits(localHits, data.items);
+      state.searchSel = Math.min(state.searchSel, Math.max(0, state.searchMatches.length - 1));
+      renderSearchDrop(query, { loading: false });
+    } else if (!localHits.length) {
+      renderSearchDrop(query, { loading: false });
+    }
+  }, 110);
 }
 
 function chooseSearchResult(i) {
@@ -1495,6 +1585,17 @@ function chooseSearchResult(i) {
   $('searchInput').value = '';
   $('searchInput').blur();
   if (state.view !== 0) setView(0);
+
+  // 若该符号/文件来自服务端全仓 sidecar 检索、尚未注册进 3,200 主图节点表，先登记再聚焦并自动拉取 /neighbors
+  if (state.model && m.id && !state.model.nodesById.has(m.id)) {
+    ensureRemoteNodeRegistered(state.model, {
+      id: m.id,
+      label: m.name,
+      file: m.file || '',
+      line: m.line || 0,
+      kind: m.type === 'file' ? 'file' : 'symbol'
+    }, m.id);
+  }
 
   if (m.type === 'file') {
     focusTarget({ id: m.id, kind: 'file', file: m.file });

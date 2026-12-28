@@ -734,7 +734,12 @@ export function buildSnapshotModel(rawSnapshot, metaOverride = {}) {
     const tail = rawBuckets.slice(6);
     const tailKeys = new Set(tail.map(b => b.key));
     const otherCount = starEligible.reduce((acc, n) => acc + (tailKeys.has(n.bucketKey) ? 1 : 0), 0);
-    otherBucket = { key: '__other_modules__', label: '其他模块', count: otherCount, colorIdx: 6 };
+    otherBucket = {
+      key: '__other_modules__',
+      label: tail.length > 1 ? `其他 ${tail.length} 个模块` : '其他模块',
+      count: otherCount,
+      colorIdx: 6
+    };
     for (const n of starEligible) {
       if (tailKeys.has(n.bucketKey)) n.bucketKey = otherBucket.key;
     }
@@ -1500,7 +1505,7 @@ function normalizeRemoteEdge(e, idx) {
 }
 
 /** 将服务端 /neighbors 返回的真实节点档案注册进 nodesById（仅服务端真实返回的节点，绝不凭空造符号） */
-function ensureRemoteNodeRegistered(model, rawNode, fallbackId) {
+export function ensureRemoteNodeRegistered(model, rawNode, fallbackId) {
   const id = String((rawNode && rawNode.id) || fallbackId || '');
   if (!id) return null;
   const existing = model.nodesById.get(id);
@@ -1523,13 +1528,56 @@ function ensureRemoteNodeRegistered(model, rawNode, fallbackId) {
   const b = deriveRawBucket(rec, { modules: [], multiLang: (model.meta.languages || []).length > 1 });
   rec.bucketKey = b.key; rec.bucketLabel = b.label; rec.moduleKey = b.key;
   let bi = null;
-  const sec = model.sectors.find(s => s.key === b.key || (file && s.key && file.startsWith(s.key + '/')));
+  const sec = model.sectors.find(s => s.key === b.key || (file && s.key && file.startsWith(s.key + '/')))
+    || model.sectors.find(s => s.key === '__other_modules__')
+    || model.sectors[0];
   bi = sec ? sec.index : 0;
   rec.sectorIndex = bi;
   rec.sectorId = model.sectors[bi] ? model.sectors[bi].id : '';
   rec.sectorLabel = model.sectors[bi] ? model.sectors[bi].label : b.label;
   model.nodesById.set(id, rec);
   return rec;
+}
+
+/**
+ * 将服务端 /neighbors 返回的 1-hop 节点与边注入内存图模型：
+ * 当用户从全仓 /search 命中一颗原本不在 3,200 主图里的符号时，通过此函数补齐它的真实 1-hop 调用关系，
+ * 使星环 1-hop 光束、调用流向视图与右侧详情面板都能完整点亮。
+ */
+export function hydrateRemoteHop1(model, focalId, remoteData) {
+  if (!model || !focalId || !remoteData || typeof remoteData !== 'object') return 0;
+  const hop1 = remoteData.hop1;
+  if (!hop1 || typeof hop1 !== 'object') return 0;
+  const h1Nodes = Array.isArray(hop1.nodes) ? hop1.nodes : [];
+  const h1Edges = Array.isArray(hop1.edges) ? hop1.edges : [];
+  for (const n of h1Nodes) ensureRemoteNodeRegistered(model, n, n && n.id);
+
+  let added = 0;
+  const existingKeys = new Set();
+  for (const e of (model.inEdges.get(focalId) || [])) {
+    existingKeys.add(`${e.source}|${e.target}|${e.kind}`);
+  }
+  for (const e of (model.outEdges.get(focalId) || [])) {
+    existingKeys.add(`${e.source}|${e.target}|${e.kind}`);
+  }
+
+  let seq = (model.edges ? model.edges.length : 0) + 100000;
+  for (const rawE of h1Edges) {
+    const e = normalizeRemoteEdge(rawE, seq++);
+    if (!e || e.source === e.target) continue;
+    if (e.source !== focalId && e.target !== focalId) continue;
+    const k = `${e.source}|${e.target}|${e.kind}`;
+    if (existingKeys.has(k)) continue;
+    if (!model.nodesById.has(e.source) || !model.nodesById.has(e.target)) continue;
+    existingKeys.add(k);
+    if (!model.outEdges.has(e.source)) model.outEdges.set(e.source, []);
+    if (!model.inEdges.has(e.target)) model.inEdges.set(e.target, []);
+    model.outEdges.get(e.source).push(e);
+    model.inEdges.get(e.target).push(e);
+    if (Array.isArray(model.edges)) model.edges.push(e);
+    added++;
+  }
+  return added;
 }
 
 /**

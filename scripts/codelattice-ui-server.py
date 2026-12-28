@@ -505,8 +505,13 @@ def _waterfill_quotas(items, total, floor_fn, weight_fn):
     quota = {k: min(len(items[k]), floor_fn(k, items[k])) for k in keys}
     assigned = sum(quota.values())
     if assigned > total:
-        quota = {k: 0 for k in keys}
-        assigned = 0
+        # 多项目大工作区模块极多时按比例缩放保底配额，而不是直接归零
+        scale = total / float(assigned) if assigned > 0 else 0.0
+        quota = {k: min(len(items[k]), max(1, int(quota[k] * scale))) for k in keys}
+        assigned = sum(quota.values())
+        if assigned > total:
+            quota = {k: 0 for k in keys}
+            assigned = 0
     while assigned < total:
         open_keys = [k for k in keys if quota[k] < len(items[k])]
         if not open_keys:
@@ -517,7 +522,7 @@ def _waterfill_quotas(items, total, floor_fn, weight_fn):
         for k in open_keys:
             if assigned + gave >= total:
                 break
-            cap_left = len(items[k]) - quota[k] - gave
+            cap_left = len(items[k]) - quota[k]
             add = min(cap_left, int(rem * max(weight_fn(k, items[k]), 1e-6) / w_sum))
             if add > 0:
                 quota[k] += add
@@ -580,11 +585,13 @@ def _distilled_graph_node(nid, info, default_lang):
     return gn
 
 
-def distill_full_graph(raw, root="", language="auto", redact_root=False):
+def distill_full_graph(raw, root="", language="auto", redact_root=False,
+                       languages=None, workspace_mode=False, extra_limitations=None):
     """将 `analyze --format json --profile full` 的完整未截断图蒸馏为标准 webui.snapshot.v1。
 
     返回 `(snapshot_dict, adj_dict_or_None)`；snapshot 内 graph 做模块分层抽样（<=3200 节点），
     而 summary / moduleGraph / insights / explore 计数均基于全量未截断仓库实算。
+    多项目工作区模式下按项目/模块公平分配配额，并强制产出全量 `.adj.json` 索引支撑全仓搜索。
     """
     graph_raw = raw.get("graph") if isinstance(raw.get("graph"), dict) else {}
     raw_nodes = graph_raw.get("nodes") if isinstance(graph_raw.get("nodes"), list) else []
@@ -781,9 +788,11 @@ def distill_full_graph(raw, root="", language="auto", redact_root=False):
         mod_syms = {}
         for sid, r in sym_recs.items():
             mod_syms.setdefault(r["m"] or "(unknown)", []).append(sid)
+        # 多项目工作区模块较多时自动下调单模块保底上限，保证几十个子库每个都能公平分到星环配额
+        mod_floor_cap = min(40, max(2, sym_budget // max(1, len(mod_syms))))
         quotas = _waterfill_quotas(
             mod_syms, sym_budget,
-            floor_fn=lambda m, lst: min(len(lst), 40),
+            floor_fn=lambda m, lst: min(len(lst), mod_floor_cap),
             weight_fn=lambda m, lst: math.sqrt(len(lst)),
         )
 
@@ -1107,11 +1116,23 @@ def distill_full_graph(raw, root="", language="auto", redact_root=False):
     }
 
     root_out = "<redacted-root>" if redact_root else (root or raw.get("root") or "")
+    out_langs = []
+    if isinstance(languages, (list, tuple, set)):
+        out_langs = [str(x) for x in languages if x and str(x) != "auto"]
+    if not out_langs and out_lang and out_lang not in ("auto", "workspace"):
+        out_langs = [out_lang]
+    lim_notes = [
+        "All results derived from static source analysis via CodeLattice CLI (--format json full graph distilled).",
+        "Call edges are heuristic; not compiler/runtime proof.",
+    ]
+    if extra_limitations:
+        lim_notes.extend([str(x) for x in extra_limitations if x])
     snapshot = {
         "schemaVersion": "webui.snapshot.v1",
         "generatedAt": generated_at,
         "language": out_lang,
-        "languages": [out_lang] if out_lang and out_lang != "auto" else [],
+        "languages": out_langs,
+        "workspaceMode": bool(workspace_mode),
         "root": root_out,
         "rootLabel": (os.path.basename(root.rstrip("/\\")) or root) if root else (raw.get("rootLabel") or ""),
         "summary": summary,
@@ -1135,15 +1156,12 @@ def distill_full_graph(raw, root="", language="auto", redact_root=False):
             "externalUsageVerified": False,
             "projectCodeExecuted": False,
             "runtimeVerified": False,
-            "notes": [
-                "All results derived from static source analysis via CodeLattice CLI (--format json full graph distilled).",
-                "Call edges are heuristic; not compiler/runtime proof.",
-            ],
+            "notes": lim_notes,
         },
         "generatedFrom": {
             "tool": "CodeLattice",
             "snapshotSchema": "webui.snapshot.v1",
-            "generationMethod": "cli-format-json-full-distilled",
+            "generationMethod": "cli-workspace-json-full-distilled" if workspace_mode else "cli-format-json-full-distilled",
             "staticAnalysis": True,
             "runtimeVerified": False,
         },
@@ -1151,9 +1169,9 @@ def distill_full_graph(raw, root="", language="auto", redact_root=False):
     if redact_root and root:
         snapshot = json.loads(json.dumps(snapshot, ensure_ascii=False).replace(root, "<redacted-root>"))
 
-    # 7. 大型截断仓库：全量邻接 sidecar（覆盖全部真实符号与文件节点，含未进 3,200 主图的节点）
+    # 7. 大型截断仓库或工作区模式：全量邻接与搜索 sidecar（覆盖全部真实符号与文件节点，含未进 3,200 主图的节点）
     adj = None
-    if true_symbol_count > MAX_GRAPH_NODES or is_truncated:
+    if workspace_mode or true_symbol_count > MAX_GRAPH_NODES or is_truncated:
         in_lists = {}
         out_lists = {}
         for (s, t, ek), (conf, reason) in unique_edges.items():
@@ -1205,6 +1223,175 @@ def distill_full_graph(raw, root="", language="auto", redact_root=False):
 def _lang_for_path(fp, default_lang=""):
     ext = os.path.splitext(str(fp or ""))[1].lower()
     return EXT_LANG.get(ext) or default_lang or ""
+
+
+def _namespace_workspace_project_graph(proj_raw, rel_path, proj_root):
+    """按 workspace_analyze.rs 同口径给单项目原始图加项目命名空间与仓库相对路径，避免多项目节点 id/路径冲突。"""
+    rel_clean = "" if rel_path in ("", ".") else str(rel_path).strip().strip("/")
+    ns = rel_clean or "root"
+    graph_raw = proj_raw.get("graph") if isinstance(proj_raw.get("graph"), dict) else {}
+    raw_nodes = graph_raw.get("nodes") if isinstance(graph_raw.get("nodes"), list) else []
+    raw_edges = _flatten_raw_edges(graph_raw)
+    proj_root_norm = os.path.abspath(str(proj_root))
+
+    out_nodes = []
+    for n in raw_nodes:
+        if not isinstance(n, dict):
+            continue
+        nid = n.get("id")
+        if not isinstance(nid, str) or not nid:
+            continue
+        nn = dict(n)
+        nn["id"] = f"{ns}::{nid}"
+        props = dict(n.get("properties")) if isinstance(n.get("properties"), dict) else {}
+        cat = _raw_rel_node_kind(n)
+        orig_fp = _file_path_of(cat, n, props, proj_root_norm)
+        if not orig_fp and proj_root_norm and proj_root_norm in nid:
+            orig_fp = "."
+        if orig_fp:
+            if orig_fp == ".":
+                repo_rel = rel_clean or "."
+            else:
+                repo_rel = f"{rel_clean}/{orig_fp}" if rel_clean else orig_fp
+            props["sourcePath"] = repo_rel
+            if "file" in nn and isinstance(nn["file"], str):
+                nn["file"] = repo_rel
+        # 命名空间化候选列表，保持和端点 id 一致
+        if isinstance(props.get("possibleCallerIds"), list):
+            props["possibleCallerIds"] = [
+                f"{ns}::{x}" if isinstance(x, str) else x for x in props["possibleCallerIds"]
+            ]
+        if isinstance(props.get("unresolvedCalls"), list):
+            new_gaps = []
+            for g in props["unresolvedCalls"]:
+                if isinstance(g, dict):
+                    gg = dict(g)
+                    if isinstance(gg.get("candidateIds"), list):
+                        gg["candidateIds"] = [
+                            f"{ns}::{x}" if isinstance(x, str) else x for x in gg["candidateIds"]
+                        ]
+                    new_gaps.append(gg)
+                else:
+                    new_gaps.append(g)
+            props["unresolvedCalls"] = new_gaps
+        nn["properties"] = props
+        out_nodes.append(nn)
+
+    out_edges = []
+    for e in raw_edges:
+        if not isinstance(e, dict):
+            continue
+        ee = dict(e)
+        for key in ("source", "target", "sourceId", "targetId", "from", "to"):
+            val = ee.get(key)
+            if isinstance(val, str) and val:
+                ee[key] = f"{ns}::{val}"
+        out_edges.append(ee)
+
+    return out_nodes, out_edges
+
+
+def _search_full_index(adj, data, raw_query, limit=24):
+    """在全量 `.adj.json` sidecar（回退快照 explore+graph）上做即时子串检索，覆盖多项目工作区全部符号与文件。"""
+    q = str(raw_query or "").strip().lower()
+    if not q:
+        return {"items": [], "totalIndexed": len(adj) if isinstance(adj, dict) else 0, "source": "sidecar" if isinstance(adj, dict) else "snapshot"}
+
+    scored = []
+    total_indexed = 0
+    source = "snapshot"
+
+    if isinstance(adj, dict) and adj:
+        source = "sidecar"
+        total_indexed = len(adj)
+        for nid, r in adj.items():
+            if not isinstance(r, dict):
+                continue
+            label = str(r.get("label") or nid)
+            fp = str(r.get("file") or "")
+            kind = "file" if r.get("kind") == "file" else "symbol"
+            name_lc = label.lower()
+            file_lc = fp.lower()
+            score = -1
+            if name_lc == q:
+                score = 120
+            elif name_lc.startswith(q):
+                score = 84
+            elif q in name_lc:
+                score = 56
+            elif q in file_lc:
+                score = 30
+            if score >= 0:
+                in_deg = len(r.get("in") or ())
+                out_deg = len(r.get("out") or ())
+                deg_bonus = min(in_deg + out_deg, 25) * 0.4
+                kind_bonus = 4 if kind == "symbol" else 0
+                scored.append((-(score + deg_bonus + kind_bonus), len(label), nid, {
+                    "id": nid,
+                    "name": label,
+                    "file": fp,
+                    "line": int(r.get("line") or 0),
+                    "type": kind,
+                    "inDegree": in_deg,
+                    "outDegree": out_deg,
+                }))
+    else:
+        seen = set()
+        g_nodes = ((data.get("graph") or {}).get("nodes") or []) if isinstance(data, dict) else []
+        e_syms = ((data.get("explore") or {}).get("symbols") or []) if isinstance(data, dict) else []
+        candidates = []
+        for n in g_nodes:
+            if not isinstance(n, dict) or not n.get("id"):
+                continue
+            nid = str(n["id"])
+            if nid in seen:
+                continue
+            seen.add(nid)
+            candidates.append((nid, str(n.get("label") or n.get("name") or nid), str(n.get("file") or ""), int(n.get("line") or 0), "file" if n.get("kind") == "file" else "symbol"))
+        for s in e_syms:
+            if not isinstance(s, dict) or not s.get("id"):
+                continue
+            nid = str(s["id"])
+            if nid in seen:
+                continue
+            seen.add(nid)
+            candidates.append((nid, str(s.get("name") or nid), str(s.get("file") or ""), int(s.get("line") or 0), "symbol"))
+        total_indexed = len(candidates)
+        for nid, label, fp, line, kind in candidates:
+            name_lc = label.lower()
+            file_lc = fp.lower()
+            score = -1
+            if name_lc == q:
+                score = 120
+            elif name_lc.startswith(q):
+                score = 84
+            elif q in name_lc:
+                score = 56
+            elif q in file_lc:
+                score = 30
+            if score >= 0:
+                scored.append((-score, len(label), nid, {
+                    "id": nid,
+                    "name": label,
+                    "file": fp,
+                    "line": line,
+                    "type": kind,
+                    "inDegree": 0,
+                    "outDegree": 0,
+                }))
+
+    scored.sort(key=lambda x: (x[0], x[1], x[2]))
+    items = []
+    dedup = set()
+    for _, _, _, item in scored:
+        dk = (item["type"], item["name"], item["file"], item["line"])
+        if dk in dedup:
+            continue
+        dedup.add(dk)
+        items.append(item)
+        if len(items) >= limit:
+            break
+    return {"items": items, "totalIndexed": total_indexed, "source": source}
 
 
 def _neighbors_from_adj(adj, node_id):
@@ -1804,6 +1991,31 @@ class ObservatoryApp:
         result["nodeId"] = node_id
         return ok(result), 200
 
+    def search_snapshot(self, sid, query):
+        """GET /api/snapshot/<id>/search?q=<query>&limit=24：搜索全量 `.adj.json` 索引（覆盖多项目工作区全部符号）。"""
+        if not is_valid_id(sid) or sid == "index":
+            return err(
+                "无效的 snapshot id / invalid snapshot id",
+                "snapshot id 仅允许字母、数字、`.`、`_`、`-`",
+            ), 400
+        q_raw = query.get("q", [""])[0] if isinstance(query, dict) else ""
+        if not isinstance(q_raw, str) or "\x00" in q_raw or len(q_raw) > 256:
+            return err("无效的搜索关键词 / invalid query parameter q", ""), 400
+        limit_raw = query.get("limit", ["24"])[0] if isinstance(query, dict) else "24"
+        try:
+            limit = min(max(int(limit_raw), 1), 60)
+        except (TypeError, ValueError):
+            limit = 24
+
+        data, info, status = self.find_snapshot(sid)
+        if data is None:
+            return err(info.get("error", "snapshot not found"), info.get("hint", "")), status
+
+        adj = self._load_adj_sidecar(sid, info)
+        result = _search_full_index(adj, data, q_raw, limit=limit)
+        result["query"] = q_raw.strip()
+        return ok(result), 200
+
     def _update_index_entry(self, entry):
         """原子更新 observatory 目录下的 index.json（保持 legacy 兼容的 list 结构）。"""
         with self.index_lock:
@@ -1888,8 +2100,10 @@ class ObservatoryApp:
 
             fallback_cmd = None
             if workspace:
-                # workspace 模式保持 analyze-workspace --format webui-snapshot 原契约
+                # workspace 模式优先走 inspect + 逐项目 analyze --format json 全量蒸馏（突破 webui-snapshot 150 节点截断）；
+                # 仅在 inspect 不可用或全失败时回退原 analyze-workspace --format webui-snapshot 契约。
                 cli_args = ["analyze-workspace", "--root", root, "--format", "webui-snapshot"]
+                fallback_cmd = nice_prefix() + [bin_path] + cli_args
             else:
                 # 主路径：未截断全图 --format json --profile full
                 # 注意 --redact-root 仅 webui-snapshot 支持（json 下 CLI 会报错），脱敏改在蒸馏后 Python 侧完成
@@ -1927,6 +2141,7 @@ class ObservatoryApp:
                 "_stderr_tail": [],
                 "_tmp_paths": [tmp_path, distill_tmp, adj_tmp],
                 "_sid": snap_id,
+                "_bin_path": bin_path,
             }
             self.jobs[job_id] = job
 
@@ -2053,12 +2268,161 @@ class ObservatoryApp:
                     if job.get("_proc") is proc:
                         job["_proc"] = None
 
+    def _run_workspace_full_collect(self, job, bin_path, root, tmp_path, deadline):
+        """工作区全量采集：inspect 发现全部可分析子项目 → 逐项目 analyze --format json 合并未截断全图。
+
+        返回 (merged_raw_dict, langs_list, extra_limitations, timed_out)；若 inspect 不可用或无有效项目返回 (None, [], [], False) 以便回退。
+        """
+        inspect_tmp = tmp_path + ".inspect"
+        proj_tmp = tmp_path + ".proj"
+        for p in (inspect_tmp, proj_tmp):
+            if p not in job["_tmp_paths"]:
+                job["_tmp_paths"].append(p)
+
+        job["progress"] = "正在盘点工作区全部子项目…"
+        inspect_cmd = nice_prefix() + [bin_path, "inspect", "--root", root, "--format", "json"]
+        rc, timed_out = self._spawn_and_wait(job, inspect_cmd, inspect_tmp, min(deadline, time.monotonic() + 45.0))
+        if job["_cancel_event"].is_set() or timed_out:
+            return None, [], [], timed_out
+        if rc != 0:
+            return None, [], [], False
+
+        insp = self._read_valid_snapshot(inspect_tmp)
+        if not isinstance(insp, dict):
+            return None, [], [], False
+
+        # 与 workspace_analyze.rs 保持一致：projects ∪ sourceOnlyAreas 中 analyzable == True 的候选行
+        candidates = []
+        seen_cand = set()
+        for bucket in ("projects", "sourceOnlyAreas"):
+            rows = insp.get(bucket)
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict) or not row.get("analyzable"):
+                    continue
+                lang = str(row.get("language") or "").strip().lower()
+                if not lang or lang == "auto" or lang not in ANALYZE_LANGUAGES:
+                    continue
+                rel_path = str(row.get("relativePath") or ".").strip() or "."
+                key = (rel_path, lang)
+                if key in seen_cand:
+                    continue
+                seen_cand.add(key)
+                candidates.append(key)
+
+        if not candidates:
+            return None, [], [], False
+
+        merged_nodes = []
+        merged_edges = []
+        seen_langs = set()
+        failure_notes = []
+        covered_cj_dirs = set()
+        merged_count = 0
+        total = len(candidates)
+
+        for idx, (rel_path, lang) in enumerate(candidates, 1):
+            if job["_cancel_event"].is_set():
+                return None, [], [], False
+            if time.monotonic() >= deadline:
+                return None, [], [], True
+
+            proj_root = root if rel_path in ("", ".") else os.path.join(root, rel_path)
+            if not os.path.isdir(proj_root):
+                continue
+            proj_real = os.path.realpath(proj_root)
+            if lang == "cangjie" and proj_real in covered_cj_dirs:
+                continue
+
+            job["progress"] = f"工作区分析 ({idx}/{total}): {rel_path} ({lang})…"
+            proj_cmd = nice_prefix() + [
+                bin_path, "analyze", "--root", proj_root, "--language", lang,
+                "--format", "json", "--profile", "full",
+            ]
+            # 单个子项目设软上限（最多 120s），避免个别超大/异常仓库拖死整个工作区
+            proj_deadline = min(deadline, time.monotonic() + 120.0)
+            p_rc, p_to = self._spawn_and_wait(job, proj_cmd, proj_tmp, proj_deadline)
+            if job["_cancel_event"].is_set():
+                return None, [], [], False
+            if p_to and time.monotonic() >= deadline:
+                return None, [], [], True
+            if p_to:
+                failure_notes.append(f"跳过超时子项目 {lang} @ {rel_path}（>120s）")
+                continue
+
+            proj_raw = self._read_valid_snapshot(proj_tmp) if p_rc == 0 else None
+            if p_rc != 0 or not is_raw_full_graph(proj_raw):
+                failure_notes.append(f"跳过子项目 {lang} @ {rel_path}（rc={p_rc}）")
+                continue
+
+            # 若为完整仓颉工作区父项目，标记其已分析子目录，防止子目录重复分析
+            if lang == "cangjie":
+                analyzed_files = ((proj_raw.get("analysis") or {}).get("analyzedFiles") or [])
+                if isinstance(analyzed_files, list) and analyzed_files:
+                    for af in analyzed_files:
+                        if isinstance(af, str) and "/" in af:
+                            top_sub = af.split("/", 1)[0]
+                            sub_abs = os.path.realpath(os.path.join(proj_root, top_sub))
+                            if sub_abs != proj_real and os.path.isdir(sub_abs):
+                                covered_cj_dirs.add(sub_abs)
+
+            ns_nodes, ns_edges = _namespace_workspace_project_graph(proj_raw, rel_path, proj_root)
+            merged_nodes.extend(ns_nodes)
+            merged_edges.extend(ns_edges)
+            seen_langs.add(lang)
+            merged_count += 1
+
+        if merged_count == 0:
+            return None, [], failure_notes, False
+
+        merged_raw = {
+            "root": root,
+            "rootLabel": os.path.basename(root.rstrip("/\\")) or root,
+            "language": sorted(seen_langs)[0] if len(seen_langs) == 1 else "workspace",
+            "analyzedAt": now_iso(),
+            "graph": {"nodes": merged_nodes, "edges": merged_edges},
+        }
+        return merged_raw, sorted(seen_langs), failure_notes, False
+
     def _run_analyze_job(self, job, cmd, tmp_path, final_path, timeout_sec,
                          fallback_cmd=None, distill_tmp=None, adj_tmp=None):
         timed_out = False
         deadline = job["startMonotonic"] + timeout_sec
         try:
-            rc, timed_out = self._spawn_and_wait(job, cmd, tmp_path, deadline)
+            use_distill = False
+            raw_data = None
+            ws_langs = None
+            ws_limitations = None
+            rc = 0
+
+            if job.get("workspace"):
+                # 工作区优先走 inspect + 逐项目全图蒸馏（覆盖全部子项目，突破 150 节点上限）
+                bin_path = job.get("_bin_path") or self.bin_path
+                ws_raw, ws_langs_found, ws_notes, timed_out = self._run_workspace_full_collect(
+                    job, bin_path, job["root"], tmp_path, deadline
+                )
+                if job["_cancel_event"].is_set() and not timed_out:
+                    with job["_publish_lock"]:
+                        job["status"] = "cancelled"
+                        job["error"] = None
+                    return
+                if timed_out:
+                    with job["_publish_lock"]:
+                        job["status"] = "failed"
+                        job["error"] = f"分析超时（超过 {int(timeout_sec)} 秒未完成）/ analysis timed out"
+                    return
+                if ws_raw is not None:
+                    use_distill = True
+                    raw_data = ws_raw
+                    ws_langs = ws_langs_found
+                    ws_limitations = ws_notes
+                else:
+                    # inspect 不可用或未命中全图时自动回退原 analyze-workspace --format webui-snapshot
+                    job["progress"] = "回退 analyze-workspace --format webui-snapshot…"
+                    rc, timed_out = self._spawn_and_wait(job, cmd, tmp_path, deadline)
+            else:
+                rc, timed_out = self._spawn_and_wait(job, cmd, tmp_path, deadline)
 
             if job["_cancel_event"].is_set() and not timed_out:
                 with job["_publish_lock"]:
@@ -2072,9 +2436,7 @@ class ObservatoryApp:
                     job["error"] = f"分析超时（超过 {int(timeout_sec)} 秒未完成）/ analysis timed out"
                 return
 
-            # workspace 直接发布 webui-snapshot；单仓优先走 --format json 全图蒸馏
-            use_distill = False
-            raw_data = None
+            # 单仓优先走 --format json 全图蒸馏
             if not job.get("workspace"):
                 peek = self._read_valid_snapshot(tmp_path) if rc == 0 else None
                 if rc == 0 and is_raw_full_graph(peek):
@@ -2098,7 +2460,7 @@ class ObservatoryApp:
                             job["error"] = f"分析超时（超过 {int(timeout_sec)} 秒未完成）/ analysis timed out"
                         return
 
-            if rc != 0:
+            if not use_distill and rc != 0:
                 with job["_publish_lock"]:
                     tail_text = "\n".join(job["_stderr_tail"][-8:]).strip() or "(无 stderr 输出)"
                     job["status"] = "failed"
@@ -2127,8 +2489,12 @@ class ObservatoryApp:
                 if use_distill:
                     job["progress"] = "正在蒸馏全量调用图为 webui.snapshot.v1…"
                     distilled, adj = distill_full_graph(
-                        raw_data, root=job["root"], language=job["language"],
+                        raw_data, root=job["root"],
+                        language=("workspace" if job.get("workspace") else job["language"]),
                         redact_root=bool(job.get("redactRoot")),
+                        languages=ws_langs,
+                        workspace_mode=bool(job.get("workspace")),
+                        extra_limitations=ws_limitations,
                     )
                     raw_data = None
                     # 先原子落邻接 sidecar，再原子发布主快照，保证快照可见时 sidecar 已就绪
@@ -2688,6 +3054,17 @@ class ObservatoryHandler(http.server.SimpleHTTPRequestHandler):
             return
         if path == "/api/snapshots":
             self._send_json(ok(self.app.list_snapshots()), 200)
+            return
+        if path.startswith("/api/snapshot/") and path.endswith("/search"):
+            sid = path[len("/api/snapshot/"):-len("/search")]
+            if not sid or "/" in sid or "\\" in sid or not is_valid_id(sid) or sid == "index":
+                self._send_json(
+                    err("无效的 snapshot id / invalid snapshot id", "snapshot id 仅允许字母、数字、`.`、`_`、`-`"),
+                    400,
+                )
+                return
+            payload, status = self.app.search_snapshot(sid, query)
+            self._send_json(payload, status)
             return
         if path.startswith("/api/snapshot/") and path.endswith("/neighbors"):
             sid = path[len("/api/snapshot/"):-len("/neighbors")]

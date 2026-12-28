@@ -908,6 +908,63 @@ class ObservatoryServerTests(unittest.TestCase):
         self.assertTrue(srv.is_raw_full_graph(rust_raw))
         self.assertFalse(srv.is_raw_full_graph(snap))
 
+    # ── 12. multi-project workspace full distill + fair quotas + /search ──
+
+    def test_12_workspace_full_distill_and_full_search(self):
+        srv = load_server_module()
+        # A) 35 个不同大小的子项目（含 2 个超大库 + 33 个小库）水位配额绝不能饿死小库
+        items = {f"big_{i}": [f"b{i}_{j}" for j in range(5000)] for i in range(2)}
+        for i in range(33):
+            items[f"small_{i:02d}"] = [f"s{i}_{j}" for j in range(12)]
+        quotas = srv._waterfill_quotas(
+            items, 3000,
+            floor_fn=lambda m, lst: min(len(lst), min(40, max(2, 3000 // len(items)))),
+            weight_fn=lambda m, lst: len(lst) ** 0.5,
+        )
+        self.assertLessEqual(sum(quotas.values()), 3000)
+        for i in range(33):
+            self.assertEqual(quotas[f"small_{i:02d}"], 12, f"小库 small_{i:02d} 不应被大库挤掉")
+
+        # B) 真实多项目工作区 fixtures/dev-queries（含多个仓颉子项目 + native C）走工作区全图蒸馏 + /search
+        ws_root = REPO_ROOT / "fixtures" / "dev-queries"
+        st, _, body = self.api("POST", "/api/analyze", {
+            "root": str(ws_root), "language": "auto", "workspace": True,
+        })
+        self.assertEqual(st, 202, body)
+        job_id = body["data"]["jobId"]
+        deadline = time.monotonic() + 60.0
+        final_job = None
+        while time.monotonic() < deadline:
+            _, _, jbody = self.api("GET", f"/api/jobs/{job_id}")
+            jd = jbody["data"]
+            if jd["status"] in ("completed", "failed", "cancelled"):
+                final_job = jd
+                break
+            time.sleep(0.25)
+        self.assertIsNotNone(final_job)
+        self.assertEqual(final_job["status"], "completed", final_job)
+        sid = final_job["snapshotId"]
+
+        st, _, sbody = self.api("GET", f"/api/snapshot/{sid}")
+        self.assertEqual(st, 200)
+        snap = sbody["data"]
+        self.assertTrue(snap.get("workspaceMode"))
+        self.assertEqual(snap["generatedFrom"]["generationMethod"], "cli-workspace-json-full-distilled")
+        mod_ids = {m["id"] for m in snap["moduleGraph"]["modules"]}
+        # 必须覆盖多个子项目（不能只剩 1-2 个）
+        self.assertGreaterEqual(len(mod_ids), 3, f"工作区模块覆盖不足: {mod_ids}")
+        adj_file = self.snapshot_dir / f"{sid}.adj.json"
+        self.assertTrue(adj_file.is_file(), "工作区快照必须产出全量 .adj.json 搜索/邻居 sidecar")
+
+        # C) 全仓 /search 端点能跨子项目精准搜到符号与文件
+        st, _, qbody = self.api("GET", f"/api/snapshot/{sid}/search?q=measure&limit=10")
+        self.assertEqual(st, 200, qbody)
+        qdata = qbody["data"]
+        self.assertEqual(qdata["source"], "sidecar")
+        self.assertGreater(qdata["totalIndexed"], 0)
+        names = [it["name"] for it in qdata["items"]]
+        self.assertTrue(any("measure" in n.lower() for n in names), f"未在全仓索引中搜到 measure: {names}")
+
 
 def main():
     loader = unittest.TestLoader()
