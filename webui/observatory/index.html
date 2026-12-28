@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<title>CodeLattice 代码图谱观测舱</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./styles.css">
+<script type="module" src="./app.js"></script>
+</head>
+<body>
+<div id="app">
+  <!-- 浮动半透明全屏 HUD 顶栏（无实色底边，渐变透明融入深空舞台） -->
+  <header class="topbar">
+    <div class="brand-zone">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <ellipse cx="12" cy="12" rx="10" ry="4.6" stroke="#38bdf8" stroke-width="1.6" transform="rotate(-24 12 12)"/>
+        <ellipse cx="12" cy="12" rx="10" ry="4.6" stroke="#ff5a24" stroke-width="1.3" stroke-dasharray="3 2" transform="rotate(38 12 12)"/>
+        <circle cx="12" cy="12" r="2.6" fill="#ffffff"/>
+      </svg>
+      <span class="brand-name">CodeLattice</span>
+      <span class="topbar-sep" aria-hidden="true"></span>
+
+      <div class="repo-pop-wrap" id="repoPopWrap">
+        <button class="repo-chip" id="repoChip" type="button" aria-haspopup="true" aria-expanded="false" title="切换项目 / 快照库 / 分析新目录 / 加载本地 JSON">
+          <span class="dot" id="repoDot"></span>
+          <span class="repo-chip-text" id="repoChipLabel">选择快照</span>
+          <span class="chip-caret">▾</span>
+        </button>
+
+        <!-- 项目与快照切换浮层 -->
+        <div class="project-popover" id="projectPopover" role="dialog" aria-label="项目与快照">
+          <div class="pp-head">
+            <span class="pp-title">项目与快照</span>
+            <span class="pp-status" id="ppServerStatus">检测服务中…</span>
+          </div>
+
+          <div class="pp-section">
+            <div class="pp-sec-label">分析本地目录</div>
+            <div class="pp-path-row">
+              <input id="analyzePathInput" class="pp-input" type="text" spellcheck="false" autocomplete="off" placeholder="输入或粘贴项目绝对路径…" aria-label="项目目录路径">
+              <button id="btnPickDir" class="pp-btn" type="button" title="调用系统文件夹选择器">选择文件夹</button>
+            </div>
+
+            <div class="fs-browser" id="fsBrowser" style="display:none;">
+              <div class="fs-bar">
+                <button id="btnFsUp" class="pp-link" type="button">↑ 上一级</button>
+                <span class="fs-path" id="fsCurrentPath" title=""></span>
+                <button id="btnFsUse" class="pp-link" type="button">用此目录</button>
+              </div>
+              <div class="fs-list" id="fsList"></div>
+            </div>
+
+            <div class="pp-form-grid">
+              <label class="pp-field">
+                <span class="pp-lbl">语言</span>
+                <select id="analyzeLangSelect" class="pp-select" aria-label="分析语言">
+                  <option value="auto">auto · 自动识别</option>
+                  <option value="rust">rust</option>
+                  <option value="cangjie">cangjie</option>
+                  <option value="typescript">typescript</option>
+                  <option value="javascript">javascript</option>
+                  <option value="arkts">arkts</option>
+                  <option value="c">c</option>
+                  <option value="cpp">cpp</option>
+                  <option value="python">python</option>
+                  <option value="shell">shell</option>
+                  <option value="objc">objc</option>
+                </select>
+              </label>
+              <div class="pp-field">
+                <span class="pp-lbl">模式</span>
+                <div class="seg-toggle" id="wsModeToggle" role="group" aria-label="分析模式">
+                  <button class="seg-btn active" id="btnModeSingle" type="button" data-ws="0">单项目</button>
+                  <button class="seg-btn" id="btnModeWs" type="button" data-ws="1">多语言工作区</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="pp-actions-row">
+              <button id="btnStartAnalyze" class="pp-btn-primary" type="button">开始分析</button>
+              <button id="btnBrowseFallback" class="pp-link" type="button" title="通过接口列出目录，手动逐级浏览选择">目录浏览</button>
+            </div>
+
+            <div class="analysis-progress" id="analysisProgress" style="display:none;">
+              <div class="ap-top">
+                <span class="ap-status" id="apStatusText">正在提交分析任务…</span>
+                <button id="btnCancelJob" class="ap-cancel" type="button">取消</button>
+              </div>
+              <div class="ap-track"><div class="ap-fill" id="apProgressFill"></div></div>
+              <div class="ap-meta" id="apProgressMeta" title=""></div>
+            </div>
+          </div>
+
+          <div class="pp-section">
+            <div class="pp-sec-head">
+              <span class="pp-sec-label">快照库</span>
+              <button id="btnRefreshSnapshots" class="pp-link" type="button">刷新列表</button>
+            </div>
+            <div class="pp-snap-list" id="snapshotList"></div>
+          </div>
+
+          <div class="pp-section pp-local-sec">
+            <div class="pp-local-row">
+              <button id="btnLoadLocalJson" class="pp-btn-wide" type="button">加载本地 JSON</button>
+              <span class="pp-local-hint">也可直接拖入 .json 快照文件</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <span class="backend-badge" id="backendBadge" style="display:none;">本地模式</span>
+    </div>
+
+    <nav class="view-switch" aria-label="主视图切换">
+      <button id="btnViewTorus" class="view-btn active" type="button" aria-selected="true" title="快捷键 Tab：切换视图">全景星环</button>
+      <button id="btnViewFlow" class="view-btn" type="button" aria-selected="false" title="快捷键 Tab：切换视图">调用流向<span class="tab-hint">Tab</span></button>
+    </nav>
+
+    <div class="right-zone">
+      <div class="scenario-switch" id="quickSwitch">
+        <div class="sc-pill" id="scPill">
+          <button class="sc-current" id="btnQuickMenu" type="button" aria-haspopup="menu" aria-expanded="false" title="热点与 Git 变更符号快速切换（数字键 1–5 直达前 5 个）">
+            <span id="quickCurrent">热点 / 变更</span><span class="caret">▾</span>
+          </button>
+        </div>
+        <div class="sc-arrows">
+          <button class="sc-arrow" id="btnPrevHot" type="button" title="上一个热点 / 变更符号">‹</button>
+          <button class="sc-arrow" id="btnNextHot" type="button" title="下一个热点 / 变更符号">›</button>
+        </div>
+        <div class="sc-menu quick-menu" id="quickMenu" role="menu"></div>
+      </div>
+
+      <button id="btnDetectChanges" class="dc-btn" type="button" title="运行真实 detect-changes 检查当前项目未提交的 Git 改动">查本地改动</button>
+      <span class="topbar-sep" aria-hidden="true"></span>
+
+      <div class="search-wrap">
+        <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.5" stroke="#859bb5" stroke-width="1.4"/>
+          <path d="M10.5 10.5L14 14" stroke="#859bb5" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>
+        <input id="searchInput" class="search-box" type="text" autocomplete="off" spellcheck="false" placeholder="搜索符号…" aria-label="搜索符号或文件">
+        <div id="searchDrop" class="search-drop" role="listbox"></div>
+      </div>
+
+      <span class="topbar-sep" aria-hidden="true"></span>
+      <button id="btnToggleDrawer" class="drawer-toggle-btn" type="button" aria-expanded="false" aria-controls="sidePanel" title="展开/收起右侧详情面板（快捷键 I，Esc 收起）">
+        <span class="dt-label">详情</span><span class="dt-key">I</span>
+        <span class="drawer-cnt" id="drawerPendingCount" style="display:none;">0</span>
+        <span class="drawer-dot" id="drawerPendingDot" style="display:none;"></span>
+      </button>
+    </div>
+  </header>
+
+  <!-- 全屏工作区：100vw × 100vh 沉浸星环舞台 + 浮动毛玻璃详情抽屉 -->
+  <main class="main-split">
+    <section class="stage" id="stage">
+      <canvas id="torusCanvas" aria-label="三维模块星环与真实调用光束"></canvas>
+
+      <div class="canvas-pill" id="torusControls">
+        <button id="btnResetView" type="button">重置视角</button>
+        <span class="cp-dot" aria-hidden="true">·</span>
+        <button id="btnAutoSpin" type="button">缓转: 开</button>
+      </div>
+
+      <button class="flyin-pill" id="flyinPill" type="button" title="点击或按 Esc 返回全景星环" style="display:none;">
+        <span class="flyin-pill-dot"></span>
+        <span class="flyin-pill-text" id="flyinPillText">聚焦区域：— · 按 Esc 返回全景</span>
+      </button>
+
+      <div id="roadsignLayer"></div>
+      <div class="canvas-tip" id="canvasTip"></div>
+
+      <div class="tactical-card focal-capsule" id="tacticalCard">
+        <div class="hud-l1">
+          <span class="hud-sym" id="tcSym">—</span>
+          <span class="hud-stats" id="tcStats"></span>
+          <span class="risk-badge risk-green" id="tcRisk">—</span>
+        </div>
+        <div class="hud-l2">
+          <span class="hud-file" id="tcFile" title="">—</span>
+          <span class="hud-actions">
+            <button class="hud-link hud-detail-btn" id="btnOpenDetail" type="button" title="展开右侧详情面板（I）">展开详情 →</button>
+            <button class="hud-link" id="btnOpenFlow" type="button" title="切换到调用流向视图（Tab）">流向 →</button>
+          </span>
+        </div>
+      </div>
+
+      <div class="legend-bar" id="legendBar">
+        <span class="lg-item"><i class="lg-swatch"></i>高置信调用</span>
+        <span class="lg-item"><i class="lg-swatch dash"></i>低置信待核对</span>
+        <span class="lg-item"><i class="lg-swatch cyan" id="lgBoundarySwatch"></i><span id="lgBoundaryLabel">跨模块与测试</span></span>
+      </div>
+
+      <!-- 视图 2：调用流向 -->
+      <div class="flow-view" id="flowView">
+        <div class="flow-stage" id="flowStage">
+          <svg id="flowSvg" aria-hidden="true"></svg>
+          <div class="flow-cols" id="flowCols">
+            <div class="flow-col">
+              <div class="fc-head"><div class="fc-title" id="flowLeftTitle">上游 · 谁调了它</div></div>
+              <div class="caller-list" id="flowCallers"></div>
+            </div>
+            <div class="flow-col center-col">
+              <div class="fc-head"><div class="fc-title">当前选中符号</div></div>
+              <div class="hero-slot" id="flowHeroCol"></div>
+            </div>
+            <div class="flow-col">
+              <div class="fc-head"><div class="fc-title" id="flowRightTitle">下游 · 依赖与测试</div></div>
+              <div class="right-sections" id="flowRightSecs"></div>
+            </div>
+          </div>
+          <button class="flow-retarget" id="btnFlowRetarget" type="button"></button>
+        </div>
+      </div>
+
+      <!-- 零快照 / 未加载空态（仅在没有任何可用快照时显示） -->
+      <div class="welcome-state" id="welcomeState">
+        <div class="ws-inner">
+          <svg class="ws-mark" width="64" height="64" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <ellipse cx="32" cy="32" rx="26" ry="11" stroke="#38bdf8" stroke-width="1.6" stroke-opacity="0.8" transform="rotate(-22 32 32)"/>
+            <ellipse cx="32" cy="32" rx="26" ry="11" stroke="#ff5a24" stroke-width="1.3" stroke-opacity="0.7" stroke-dasharray="4 3" transform="rotate(34 32 32)"/>
+            <ellipse cx="32" cy="32" rx="17" ry="6" stroke="#2dd4bf" stroke-width="1.1" stroke-opacity="0.45"/>
+            <circle cx="32" cy="32" r="3.2" fill="#ffffff"/>
+            <circle cx="14" cy="24" r="2" fill="#ff5a24"/>
+            <circle cx="50" cy="38" r="2" fill="#2dd4bf"/>
+          </svg>
+          <h1 class="ws-title">CodeLattice 观测舱</h1>
+          <p class="ws-desc">基于真实静态调用图的三维星环与改动影响分析。选择本地项目开始分析，或加载已有快照 JSON。</p>
+          <div class="ws-actions">
+            <button id="btnWelcomePick" class="ws-btn-primary" type="button">选择项目文件夹开始分析</button>
+            <button id="btnWelcomeJson" class="ws-btn" type="button">加载本地快照 JSON</button>
+          </div>
+          <div class="ws-status" id="wsStatusLine">正在检测本地观测服务…</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 浮动暗色毛玻璃详情抽屉（默认收起，348px 悬浮于舞台右侧，不再焊接为实体侧墙） -->
+    <aside class="side-panel" id="sidePanel" aria-label="符号影响分析面板" aria-hidden="true">
+      <div class="sp-head-bar">
+        <span class="sp-head-title">符号详情</span>
+        <span class="sp-head-keys">I / Esc 收起</span>
+        <button id="btnCloseDrawer" class="sp-close" type="button" title="收起详情面板（Esc / I）" aria-label="收起详情面板">×</button>
+      </div>
+      <div class="sp-summary">
+        <div class="sp-tag" id="spTag">未加载快照</div>
+        <div class="sp-title-row">
+          <div class="sp-sym" id="spSym">—</div>
+          <span class="risk-badge risk-green" id="spRiskBadge">—</span>
+        </div>
+        <div class="sp-oneliner" id="spOneLiner">选择左侧星点、搜索符号或加载快照以查看真实调用影响。</div>
+        <div class="hop2-line" id="spHop2Line" style="display:none;" title="从当前焦点的直接上下游再向外一跳的真实间接波及节点">
+          <span class="hop2-dot"></span><span>2 跳间接波及</span><strong id="spHop2Count">0</strong>
+        </div>
+      </div>
+
+      <!-- detect-changes 真实汇总条（仅在运行后出现） -->
+      <div class="git-strip" id="gitStrip" style="display:none;" title=""></div>
+
+      <div class="metric-row">
+        <div class="mtile" title="焦点与直接上下游节点共同涉及的去重源文件数"><div class="mtile-num" id="mFiles">0</div><div class="mtile-lbl">波及文件</div></div>
+        <div class="mtile" title="kind 为 calls、置信度 >= 0.80 且原因干净的真实调用边数"><div class="mtile-num" id="mConf">0</div><div class="mtile-lbl">高置信</div></div>
+        <div class="mtile" title="低置信（<0.80）或启发式/歧义原因且尚未勾选核对的边数"><div class="mtile-num" id="mReview" style="color:#fbbf24;">0</div><div class="mtile-lbl">待核对</div></div>
+        <div class="mtile" title="直接上下游边中连接到的真实测试符号/文件节点去重数"><div class="mtile-num" id="mTests" style="color:#7dd3fc;">0</div><div class="mtile-lbl">关联测试</div></div>
+      </div>
+
+      <div class="filter-sec">
+        <div class="sp-sec-label">
+          <span>影响分类</span>
+          <button class="reset-filter" id="btnResetFilter" type="button">全部显示</button>
+        </div>
+        <div class="bars-wrap">
+          <button class="ebar" type="button" data-cat="confirmed" id="ebarConfirmed" title="高置信直接调用（纯白实线光束）">
+            <div class="ebar-top"><span class="ebar-lbl">高置信调用</span><span class="ebar-val" id="evVal1" style="color:#d7e8ff;">0</span></div>
+            <div class="ebar-track"><div class="ebar-fill" id="evFill1" style="background:linear-gradient(90deg,#bfe2ff,#ffffff);width:0%;"></div></div>
+          </button>
+          <button class="ebar" type="button" data-cat="candidate" id="ebarCandidate" title="低置信或启发式/歧义调用（琥珀虚线，核对后转翠绿）">
+            <div class="ebar-top"><span class="ebar-lbl">低置信待核对</span><span class="ebar-val" id="evVal2" style="color:#fbbf24;">0 待确认</span></div>
+            <div class="ebar-track"><div class="ebar-fill" id="evFill2" style="background:linear-gradient(90deg,#f59e0b,#fbbf24);width:0%;"></div></div>
+          </button>
+          <button class="ebar" type="button" data-cat="boundary" id="ebarBoundary" title="跨模块 / 跨语言 FFI / 测试 / 类型关联边界（青/红实线）">
+            <div class="ebar-top"><span class="ebar-lbl">跨模块与测试</span><span class="ebar-val" id="evVal3" style="color:#2dd4bf;">0</span></div>
+            <div class="ebar-track"><div class="ebar-fill" id="evFill3" style="background:linear-gradient(90deg,#0ea5e9,#2dd4bf);width:0%;"></div></div>
+          </button>
+        </div>
+      </div>
+
+      <div class="checklist-sec">
+        <div class="cl-tabs" id="clTabs" role="tablist">
+          <button class="cl-tab active" type="button" role="tab" data-tab="review" id="tabReview">待核对 (0)</button>
+          <button class="cl-tab" type="button" role="tab" data-tab="in" id="tabIn">上游调用 (0)</button>
+          <button class="cl-tab" type="button" role="tab" data-tab="out" id="tabOut">下游与测试 (0)</button>
+        </div>
+        <div class="git-box" id="gitBox" style="display:none;"></div>
+        <div class="cl-list" id="clList"></div>
+      </div>
+
+      <div class="sp-footer" id="spFooter">静态分析结果，非编译器/运行时证明</div>
+    </aside>
+  </main>
+</div>
+
+<!-- 隐藏的原生本地 JSON 文件选择器（欢迎页与浮层共用） -->
+<input id="localJsonInput" type="file" accept=".json,application/json" style="display:none;">
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<div class="drop-overlay" id="dropOverlay">
+  <div class="drop-card">
+    <div class="drop-title">松开鼠标加载本地快照 JSON</div>
+    <div class="drop-sub">支持 webui.snapshot.v1 原始快照文件，全程离线解析</div>
+  </div>
+</div>
+</body>
+</html>
