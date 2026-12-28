@@ -6,7 +6,7 @@
 
 > The Chinese [README](../README.md) is the authoritative project introduction. This English guide mirrors the current capabilities for external users and integrators.
 
-![CodeLattice Web Observatory — 3D module star-ring visualizing confirmed calls, candidates to review, and 2-hop cross-module impact](assets/observatory-hero.gif)
+![CodeLattice Web Observatory — 3D module star-ring visualizing confirmed calls, candidates to review, and 2-hop cross-module impact](assets/observatory-hero-5s.gif)
 
 CodeLattice is a Rust-based, read-only local static analysis engine that turns multi-language repositories into deterministic, auditable code graphs. Through a compact **6-tool MCP facade**, local AI assistants (Codex, Claude Code / Desktop, OpenCode, Antigravity, etc.) can inspect symbol impact, compare before/after edits, and locate regression tests without flooding context windows. You can also run CLI quality gates (`--strict`) or explore graphs in the browser WebUI and Tauri desktop workbench.
 
