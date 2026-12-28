@@ -632,16 +632,25 @@ impl McpSession {
     }
 
     fn start_with_toolset(toolset: &str) -> Self {
+        Self::start_with_toolset_and_env(toolset, &[])
+    }
+
+    fn start_with_toolset_and_env(toolset: &str, envs: &[(&str, &str)]) -> Self {
         let bin = cli_binary();
         let mut cmd = Command::new(bin);
         cmd.arg("mcp")
             .env("CODELATTICE_MCP_TOOLSET", toolset)
             .env("CODELATTICE_CACHE", "off")
+            .env_remove("CODELATTICE_DENIED_PATHS")
+            .env_remove("CODELATTICE_ALLOWED_SUBPATHS")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // McpSession 不读取 stderr；若用 pipe，长任务日志会填满缓冲并
             // 阻塞 server，形成测试侧死锁。
             .stderr(Stdio::null());
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
         let mut child = cmd.spawn().expect("Failed to start MCP server");
 
         let stdin = child.stdin.take().expect("Failed to get stdin");
@@ -2802,11 +2811,36 @@ fn mcp_smoke_rust_only() {
 
 #[test]
 fn mcp_path_denied_live_repo() {
-    let mut session = McpSession::start();
+    let dir = tempfile::tempdir().expect("create temp deny-list fixture");
+    let denied_root = dir.path().join("protected-repo");
+    let blocked_sub = denied_root.join("blocked-sub");
+    let allowed_sub = denied_root.join("allowed-sub");
+    std::fs::create_dir_all(blocked_sub.join("src")).unwrap();
+    std::fs::create_dir_all(allowed_sub.join("src")).unwrap();
+    for sub in [&blocked_sub, &allowed_sub] {
+        std::fs::write(
+            sub.join("Cargo.toml"),
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(sub.join("src/main.rs"), "fn main() {}\n").unwrap();
+    }
+
+    let denied_str = denied_root.to_string_lossy().to_string();
+    let blocked_str = blocked_sub.to_string_lossy().to_string();
+    let allowed_str = allowed_sub.to_string_lossy().to_string();
+
+    // 1. 配置 CODELATTICE_DENIED_PATHS 与豁免子路径：拒绝根目录与普通子目录，放行豁免子目录
+    let mut session = McpSession::start_with_toolset_and_env(
+        "full",
+        &[
+            ("CODELATTICE_DENIED_PATHS", &denied_str),
+            ("CODELATTICE_ALLOWED_SUBPATHS", &allowed_str),
+        ],
+    );
     session.initialize();
     session.send_notification_initialized();
 
-    // Try to analyze the live cangjie repo (should be denied)
     session.send(&serde_json::json!({
         "jsonrpc": "2.0",
         "id": 50,
@@ -2814,22 +2848,89 @@ fn mcp_path_denied_live_repo() {
         "params": {
             "name": "codelattice_analyze",
             "arguments": {
-                "root": "/Users/jiangxuanyang/Desktop/cangjie",
+                "root": denied_str,
                 "language": "rust"
             }
         }
     }));
-
     let resp = session.recv();
     assert_eq!(resp["id"], 50);
-
-    // Should be an error
-    let is_error = resp["result"]["isError"].as_bool().unwrap_or(false);
-    assert!(is_error, "live repo path should be denied");
-
-    let content_text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
-    let error_data: serde_json::Value = serde_json::from_str(content_text).unwrap_or_default();
+    assert!(
+        resp["result"]["isError"].as_bool().unwrap_or(false),
+        "env-configured denied root should be denied"
+    );
+    let error_data: serde_json::Value =
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap_or(""))
+            .unwrap_or_default();
     assert_eq!(error_data["error"], "path_denied");
+
+    session.send(&serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 51,
+        "method": "tools/call",
+        "params": {
+            "name": "codelattice_analyze",
+            "arguments": {
+                "root": blocked_str,
+                "language": "rust"
+            }
+        }
+    }));
+    let resp_sub = session.recv();
+    assert_eq!(resp_sub["id"], 51);
+    assert!(
+        resp_sub["result"]["isError"].as_bool().unwrap_or(false),
+        "non-exempt subpath under denied root should be denied"
+    );
+    let sub_err: serde_json::Value = serde_json::from_str(
+        resp_sub["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or(""),
+    )
+    .unwrap_or_default();
+    assert_eq!(sub_err["error"], "path_denied");
+
+    session.send(&serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 52,
+        "method": "tools/call",
+        "params": {
+            "name": "codelattice_analyze",
+            "arguments": {
+                "root": allowed_str,
+                "language": "rust"
+            }
+        }
+    }));
+    let resp_allowed = session.recv();
+    assert_eq!(resp_allowed["id"], 52);
+    assert!(
+        !resp_allowed["result"]["isError"].as_bool().unwrap_or(false),
+        "exempted subpath should succeed, got: {resp_allowed}"
+    );
+
+    // 2. 默认未配置 CODELATTICE_DENIED_PATHS 时，不硬编码拦截任何目录
+    let mut default_session = McpSession::start();
+    default_session.initialize();
+    default_session.send_notification_initialized();
+    default_session.send(&serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 53,
+        "method": "tools/call",
+        "params": {
+            "name": "codelattice_analyze",
+            "arguments": {
+                "root": blocked_sub.to_string_lossy().to_string(),
+                "language": "rust"
+            }
+        }
+    }));
+    let resp_default = default_session.recv();
+    assert_eq!(resp_default["id"], 53);
+    assert!(
+        !resp_default["result"]["isError"].as_bool().unwrap_or(false),
+        "default session without CODELATTICE_DENIED_PATHS should not deny local repos, got: {resp_default}"
+    );
 }
 
 #[test]

@@ -190,12 +190,27 @@ pub enum Freshness {
 // Path Safety
 // ============================================================
 
-/// Paths that are explicitly denied for MCP access (live repos).
-/// Subpaths in ALLOWED_DENIED_SUBPATHS are exempted from denial (read-only analysis).
-const DENIED_PATHS: &[&str] = &["/Users/jiangxuanyang/Desktop/cangjie"];
+/// 读取由环境变量按需配置的路径列表（Unix 用 `:`、Windows 用 `;` 分隔）。
+/// 默认为空，不再硬编码任何开发者本机路径，避免拦截正常项目或泄露本机目录。
+fn env_path_list(var: &str) -> Vec<PathBuf> {
+    std::env::var_os(var)
+        .map(|raw| {
+            std::env::split_paths(&raw)
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
-/// Subpaths under denied directories that are explicitly allowed for read-only MCP analysis.
-const ALLOWED_DENIED_SUBPATHS: &[&str] = &["/Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui"];
+/// 通过 `CODELATTICE_DENIED_PATHS` 按需配置的 MCP 拒绝访问目录列表（默认空）。
+fn denied_paths() -> Vec<PathBuf> {
+    env_path_list("CODELATTICE_DENIED_PATHS")
+}
+
+/// 通过 `CODELATTICE_ALLOWED_SUBPATHS` 配置的拒绝目录豁免子路径列表（默认空）。
+fn allowed_denied_subpaths() -> Vec<PathBuf> {
+    env_path_list("CODELATTICE_ALLOWED_SUBPATHS")
+}
 
 /// Validate that an output path is within /tmp (or a system temp dir).
 fn validate_output_path(output_path: &str) -> Result<PathBuf, Value> {
@@ -232,12 +247,13 @@ fn validate_root_path(root: &str) -> Result<PathBuf, Value> {
         ));
     }
 
-    // Check deny list — but allow exempted subpaths
-    for denied in DENIED_PATHS {
-        // First check if path is in the allow list (exempt from denial)
+    // Check optional env-configured deny list — while allowing explicitly exempted subpaths
+    let denied_list = denied_paths();
+    let allowed_list = allowed_denied_subpaths();
+    for denied in &denied_list {
         let mut is_allowed = false;
-        for allowed in ALLOWED_DENIED_SUBPATHS {
-            let allowed_canonical = PathBuf::from(allowed).canonicalize().ok();
+        for allowed in &allowed_list {
+            let allowed_canonical = allowed.canonicalize().ok();
             if let Some(ac) = allowed_canonical {
                 if canonical == ac || canonical.starts_with(&ac) {
                     is_allowed = true;
@@ -245,9 +261,10 @@ fn validate_root_path(root: &str) -> Result<PathBuf, Value> {
                 }
             }
             // String-prefix fallback for allow list
-            let allowed_with_sep = format!("{}/", allowed.trim_end_matches('/'));
+            let allowed_str = allowed.to_string_lossy();
+            let allowed_with_sep = format!("{}/", allowed_str.trim_end_matches('/'));
             let canonical_str = canonical.to_string_lossy();
-            if canonical_str.starts_with(&allowed_with_sep) || canonical_str == *allowed {
+            if canonical_str.starts_with(&allowed_with_sep) || canonical_str == allowed_str {
                 is_allowed = true;
                 break;
             }
@@ -256,29 +273,30 @@ fn validate_root_path(root: &str) -> Result<PathBuf, Value> {
             continue;
         }
 
-        let denied_canonical = PathBuf::from(denied).canonicalize().ok();
+        let denied_str = denied.to_string_lossy();
+        let denied_canonical = denied.canonicalize().ok();
         if let Some(dc) = denied_canonical {
             if canonical == dc {
                 return Err(mcp_error(
                     "path_denied",
-                    &format!("Path is on deny list (live repo): {denied}"),
+                    &format!("Path is on deny list (live repo): {denied_str}"),
                 ));
             }
             // Check if canonical path is a descendant of denied directory
             if canonical.starts_with(&dc) {
                 return Err(mcp_error(
                     "path_denied",
-                    &format!("Path is under denied directory: {denied}"),
+                    &format!("Path is under denied directory: {denied_str}"),
                 ));
             }
         }
         // String-prefix fallback: ensure the match ends at a path component boundary
-        let denied_with_sep = format!("{}/", denied.trim_end_matches('/'));
+        let denied_with_sep = format!("{}/", denied_str.trim_end_matches('/'));
         let canonical_str = canonical.to_string_lossy();
-        if canonical_str.starts_with(&denied_with_sep) || canonical_str == *denied {
+        if canonical_str.starts_with(&denied_with_sep) || canonical_str == denied_str {
             return Err(mcp_error(
                 "path_denied",
-                &format!("Path is under denied directory: {denied}"),
+                &format!("Path is under denied directory: {denied_str}"),
             ));
         }
     }
@@ -287,16 +305,17 @@ fn validate_root_path(root: &str) -> Result<PathBuf, Value> {
 }
 
 fn root_is_under_denied_path(canonical: &Path) -> bool {
-    for denied in DENIED_PATHS {
-        let denied_canonical = PathBuf::from(denied).canonicalize().ok();
+    for denied in &denied_paths() {
+        let denied_canonical = denied.canonicalize().ok();
         if let Some(dc) = denied_canonical {
             if canonical == dc || canonical.starts_with(&dc) {
                 return true;
             }
         }
-        let denied_with_sep = format!("{}/", denied.trim_end_matches('/'));
+        let denied_str = denied.to_string_lossy();
+        let denied_with_sep = format!("{}/", denied_str.trim_end_matches('/'));
         let canonical_str = canonical.to_string_lossy();
-        if canonical_str.starts_with(&denied_with_sep) || canonical_str == *denied {
+        if canonical_str.starts_with(&denied_with_sep) || canonical_str == denied_str {
             return true;
         }
     }
