@@ -228,6 +228,59 @@ export function createApiClient(baseUrl = '') {
     }
   }
 
+  /**
+   * 严格 envelope 请求（source / audit 使用）：复用 Worker 内 fetch 避免预期 4xx（如旧快照 409）污染页面 Console，
+   * 同时把服务端 error / hint / status 原样以 ApiError 抛出供界面受控展示。Worker 不可用时回退主线程 request。
+   */
+  async function requestStrict(path, opts = {}) {
+    const timeoutMs = opts.timeoutMs || 10000;
+    const signal = opts.signal;
+    const canWorker = typeof Worker !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+      && typeof location !== 'undefined' && (location.protocol === 'http:' || location.protocol === 'https:');
+    if (!canWorker) return request(path, { timeoutMs, signal });
+
+    const targetUrl = new URL(cleanBase + path, location.href).href;
+    const out = await workerFetchJson(targetUrl, timeoutMs, signal);
+    if (signal && signal.aborted) throw new ApiError('请求已取消', { code: 'aborted' });
+    const j = out && out.json;
+    const isEnvelope = j && typeof j === 'object' && typeof j.success === 'boolean';
+    if (!out || out.status === 0 || (!isEnvelope && (!out.ok || !j || typeof j !== 'object'))) {
+      // Worker 网络异常或超时：回退主线程标准请求，以复用其超时与离线判定
+      return request(path, { timeoutMs, signal });
+    }
+    if (!out.ok || (isEnvelope && j.success === false)) {
+      const msg = (isEnvelope && j.error) || (j && j.error) || `请求失败（HTTP ${out.status}）`;
+      throw new ApiError(String(msg), {
+        status: out.status,
+        hint: isEnvelope ? (j.hint || '') : '',
+        data: isEnvelope ? j.data : null
+      });
+    }
+    return isEnvelope ? j.data : j;
+  }
+
+  function getSource(snapshotId, params = {}, opts = {}) {
+    const file = params.file || '';
+    const line = params.line != null ? params.line : 1;
+    const context = params.context != null ? params.context : 7;
+    const path = `/api/snapshot/${encodeURIComponent(snapshotId)}/source?file=${encodeURIComponent(file)}&line=${encodeURIComponent(line)}&context=${encodeURIComponent(context)}`;
+    return requestStrict(path, { timeoutMs: opts.timeoutMs || 10000, signal: opts.signal });
+  }
+
+  function auditSnapshot(snapshotId, opts = {}) {
+    const path = `/api/snapshot/${encodeURIComponent(snapshotId)}/audit`;
+    return requestStrict(path, { timeoutMs: opts.timeoutMs || 20000, signal: opts.signal });
+  }
+
+  function getPath(snapshotId, params = {}, opts = {}) {
+    const q = new URLSearchParams();
+    if (params.from != null) q.set('from', String(params.from));
+    if (params.to != null && params.to !== '') q.set('to', String(params.to));
+    q.set('maxDepth', String(params.maxDepth != null ? params.maxDepth : 6));
+    const path = `/api/snapshot/${encodeURIComponent(snapshotId)}/path?${q.toString()}`;
+    return requestStrict(path, { timeoutMs: opts.timeoutMs || 15000, signal: opts.signal });
+  }
+
   function analyze({ root, language = 'auto', workspace = false, redactRoot = false }) {
     return request('/api/analyze', {
       method: 'POST',
@@ -247,10 +300,12 @@ export function createApiClient(baseUrl = '') {
     });
   }
 
-  function detectChanges({ root, language = 'auto', scope = 'all' }) {
+  function detectChanges({ root, language = 'auto', scope = 'all', snapshotId } = {}) {
+    const body = { root, language, scope };
+    if (snapshotId) body.snapshotId = snapshotId;
     return request('/api/detect-changes', {
       method: 'POST',
-      body: { root, language, scope },
+      body,
       timeoutMs: 120000
     });
   }
@@ -302,6 +357,9 @@ export function createApiClient(baseUrl = '') {
     getSnapshot,
     fetchNeighbors,
     searchSnapshot,
+    getSource,
+    auditSnapshot,
+    getPath,
     analyze,
     getJob,
     cancelJob,

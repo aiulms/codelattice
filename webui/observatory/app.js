@@ -11,12 +11,13 @@
  */
 
 import { createApiClient, ApiError, readLocalSnapshotFile, extractSnapshotPayload, fetchSnapshotFromUrl, loadCheckedMap, saveCheckedMap } from './api.js';
-import { buildSnapshotModel, buildStarPlan, getSymbolAnalysis, applyDetectChanges, computeOneLiner, escapeHtml, shortFileWithLine, mergeRemoteHop2, ensureRemoteNodeRegistered, hydrateRemoteHop1 } from './snapshot-adapter.js';
+import { buildSnapshotModel, buildStarPlan, getSymbolAnalysis, applyDetectChanges, computeOneLiner, escapeHtml, shortFileWithLine, mergeRemoteHop2, ensureRemoteNodeRegistered, hydrateRemoteHop1, stableCheckKey, isTestPath, classifyRelation } from './snapshot-adapter.js';
 import { TorusCanvas } from './torus-canvas.js';
 import { FlowView } from './flow-view.js';
 
 const $ = (id) => document.getElementById(id);
 const api = createApiClient('');
+const DEFAULT_SEARCH_PLACEHOLDER = '搜索符号…';
 
 const DEFAULT_LANGS = ['auto', 'rust', 'cangjie', 'typescript', 'javascript', 'arkts', 'c', 'cpp', 'python', 'shell', 'objc'];
 const CAT_NAMES = {
@@ -61,7 +62,20 @@ const state = {
   neighborsCache: new Map(),
   neighborsDisabled: false,
   neighborsAbort: null,
-  neighborsReqSeq: 0
+  neighborsReqSeq: 0,
+  drawerMode: 'symbol',
+  auditResult: null,
+  auditLoading: false,
+  auditError: '',
+  auditSeq: 0,
+  auditAbort: null,
+  spotlight: null,
+  focalSourceOpen: false,
+  pathFromId: null,
+  pathChain: null,
+  pathSeq: 0,
+  pathAbort: null,
+  dcSeq: 0
 };
 
 /* ==================== 通用提示 ==================== */
@@ -128,6 +142,28 @@ function setDrawerOpen(open, opts = {}) {
     renderRightPanel();
     renderTabsAndList();
   }
+  syncDrawerModeUi();
+}
+
+function syncDrawerModeUi() {
+  const isAudit = state.drawerMode === 'audit' && !!state.model;
+  const isImpact = state.drawerMode === 'impact' && !!(state.detectChanges && state.detectChanges.impact);
+  if (state.drawerMode === 'impact' && !isImpact) state.drawerMode = 'symbol';
+  const panel = $('sidePanel');
+  panel.classList.toggle('audit-mode', isAudit);
+  panel.classList.toggle('impact-mode', isImpact);
+  const headTitle = panel.querySelector('.sp-head-title');
+  if (headTitle) headTitle.textContent = isAudit ? '架构体检' : (isImpact ? '提交前冲击波' : '符号详情');
+  const auditNav = $('btnViewAudit');
+  if (auditNav) {
+    const activeAudit = isAudit && state.drawerOpen;
+    auditNav.classList.toggle('active', activeAudit);
+    auditNav.setAttribute('aria-pressed', activeAudit ? 'true' : 'false');
+  }
+  $('auditPanel').style.display = isAudit ? 'flex' : 'none';
+  $('impactPanel').style.display = isImpact ? 'block' : 'none';
+  if (isAudit) renderAuditPanel();
+  if (isImpact) renderImpactPanel();
 }
 
 function syncFlyInPill(info) {
@@ -209,12 +245,18 @@ const flow = new FlowView({
   },
   onShowMore: (tabKey) => {
     state.activeTab = tabKey === 'in' ? 'in' : 'out';
+    state.drawerMode = 'symbol';
     renderTabsAndList();
     setDrawerOpen(true, { silent: true });
     const sec = $('sidePanel');
     sec.style.boxShadow = 'inset 2px 0 0 rgba(56,189,248,0.7), 0 24px 60px rgba(0,0,0,0.55)';
     setTimeout(() => { sec.style.boxShadow = ''; }, 700);
     showToast(tabKey === 'in' ? '右侧「上游调用」已列出全部上游项' : '右侧「下游与测试」已列出全部下游项');
+  },
+  onPathAction: (op) => {
+    if (op === 'choose-target') startPathTargetPick();
+    else if (op === 'trace-entry') runTraceFromCurrent();
+    else if (op === 'clear-path') clearPathChain();
   }
 });
 
@@ -273,6 +315,24 @@ function loadSnapshotObject(rawSnapshot, extraMeta = {}, opts = {}) {
   state.expandedRow = null;
   state.neighborsCache = new Map();
   state.neighborsDisabled = false;
+  state.auditResult = null;
+  state.auditLoading = false;
+  state.auditError = '';
+  state.spotlight = null;
+  state.drawerMode = 'symbol';
+  state.auditSeq += 1;
+  state.pathSeq += 1;
+  state.dcSeq += 1;
+  state.pathFromId = null;
+  state.pathChain = null;
+  if (state.pathAbort) { try { state.pathAbort.abort(); } catch (e) {} state.pathAbort = null; }
+  $('searchInput').placeholder = DEFAULT_SEARCH_PLACEHOLDER;
+  flow.setPicking(false);
+  flow.setPath(null);
+  if (state.auditAbort) { try { state.auditAbort.abort(); } catch (e) {} state.auditAbort = null; }
+  torus.clearSpotlight();
+  resetFocalSourceBox();
+  syncDrawerModeUi();
   if (state.neighborsAbort) { try { state.neighborsAbort.abort(); } catch (e) {} state.neighborsAbort = null; }
   torus.exitFlyIn(false);
   state.flyIn = null;
@@ -307,6 +367,8 @@ function loadSnapshotObject(rawSnapshot, extraMeta = {}, opts = {}) {
   $('backendBadge').style.display = state.serverOnline ? 'none' : 'inline-block';
 
   $('btnDetectChanges').classList.remove('has-git');
+  $('btnDetectChanges').disabled = false;
+  $('btnDetectChanges').textContent = '查本地改动';
   updateDrawerToggleBadge();
   $('gitStrip').style.display = 'none';
   $('gitBox').style.display = 'none';
@@ -362,6 +424,11 @@ function focusTarget(targetRef, opts = {}) {
   }
 
   state.analysis = analysis;
+  if (!options.keepSpotlight) clearSpotlightState();
+  if (!options.keepPath) clearPathStateOnly();
+  state.drawerMode = 'symbol';
+  resetFocalSourceBox();
+  syncDrawerModeUi();
   if (!options.keepFilter) state.filter = 'all';
   if (!options.keepTab) state.activeTab = 'review';
   state.expandedRow = null;
@@ -391,8 +458,9 @@ function focusTarget(targetRef, opts = {}) {
   maybeEnrichNeighborsFromServer(analysis);
 }
 
-function applyRemoteNeighborsToAnalysis(analysis, remoteData) {
+function applyRemoteNeighborsToAnalysis(analysis, remoteData, opts = {}) {
   if (!analysis || !state.model || !remoteData) return 0;
+  const skipTorus = !!opts.skipTorus;
   // 先补全 1-hop（解决全仓搜索命中 3,200 主图外符号时原本 0 条本地边的问题）
   const hop1Added = hydrateRemoteHop1(state.model, analysis.focal.id, remoteData);
   let targetAnalysis = analysis;
@@ -406,14 +474,16 @@ function applyRemoteNeighborsToAnalysis(analysis, remoteData) {
   }
   const hop2Added = mergeRemoteHop2(targetAnalysis, state.model, remoteData, state.detectChanges, state.checkedMap);
   if (hop1Added > 0) {
-    torus.setFocus({
-      focalNode: targetAnalysis.focal,
-      chords: targetAnalysis.chords,
-      hop2Chords: targetAnalysis.hop2Chords || [],
-      boundaryAlert: targetAnalysis.boundaryAlert,
-      riskLevel: targetAnalysis.riskLevel,
-      animateCamera: false
-    });
+    if (!skipTorus) {
+      torus.setFocus({
+        focalNode: targetAnalysis.focal,
+        chords: targetAnalysis.chords,
+        hop2Chords: targetAnalysis.hop2Chords || [],
+        boundaryAlert: targetAnalysis.boundaryAlert,
+        riskLevel: targetAnalysis.riskLevel,
+        animateCamera: false
+      });
+    }
     flow.update(targetAnalysis);
     flow.setFilter(state.filter);
     renderHud();
@@ -422,7 +492,7 @@ function applyRemoteNeighborsToAnalysis(analysis, remoteData) {
     renderTabsAndList();
     updateDrawerToggleBadge();
   } else if (hop2Added > 0) {
-    torus.setHop2Chords(targetAnalysis.hop2Chords);
+    if (!skipTorus) torus.setHop2Chords(targetAnalysis.hop2Chords);
     renderMetricsAndBars();
     renderHud();
   }
@@ -440,7 +510,7 @@ async function maybeEnrichNeighborsFromServer(analysis) {
     const cached = state.neighborsCache.get(key);
     if (cached && !analysis._remoteMerged) {
       analysis._remoteMerged = true;
-      applyRemoteNeighborsToAnalysis(analysis, cached);
+      applyRemoteNeighborsToAnalysis(analysis, cached, { skipTorus: !!state.spotlight });
     }
     return;
   }
@@ -452,13 +522,13 @@ async function maybeEnrichNeighborsFromServer(analysis) {
   const meta = {};
   const data = await api.fetchNeighbors(sid, focalId, { signal: ctrl.signal, timeoutMs: 4500, meta });
   // 响应回来时若用户已切到别的焦点或换了快照，只写缓存、不改动当前画面
-  const stale = ctrl.signal.aborted || seq !== state.neighborsReqSeq || state.currentSnapshotId !== sid;
+  const stale = ctrl.signal.aborted || seq !== state.neighborsReqSeq || state.currentSnapshotId !== sid || (state.spotlight && torus.focalNode && torus.focalNode.id !== focalId);
   if (data) {
     if (state.neighborsCache.size > 120) state.neighborsCache.clear();
     state.neighborsCache.set(key, data);
     if (!stale && state.analysis === analysis) {
       analysis._remoteMerged = true;
-      applyRemoteNeighborsToAnalysis(analysis, data);
+      applyRemoteNeighborsToAnalysis(analysis, data, { skipTorus: !!state.spotlight });
     }
     return;
   }
@@ -488,7 +558,21 @@ function renderHud() {
 
   const m = a.metrics;
   const hop2 = m.hop2Count || 0;
-  $('tcStats').innerHTML = `<span class="st-sep">·</span><span class="st-ok">${m.confirmed} 高置信</span><span class="st-sep">·</span><span class="${m.review > 0 ? 'st-rev' : 'st-ok'}">${m.review} 待核对</span>${hop2 > 0 ? `<span class="st-sep">·</span><span class="st-hop">2跳波及 ${hop2}</span>` : ''}`;
+  // 计算爆炸半径（当前焦点 + 1 跳 + 2 跳波及的去重本地模块数），>= 2 个模块直接亮在主舞台 HUD
+  const touchedMods = new Set();
+  const addMod = (nd) => {
+    if (!nd || nd.isExternal) return;
+    const mk = nd.sectorLabel || nd.moduleKey || '';
+    if (mk && mk !== '外部与标准库') touchedMods.add(mk);
+  };
+  addMod(f);
+  for (const it of (a.allItems || [])) addMod(state.model?.nodesById.get(it.otherId));
+  for (const it of (a.hop2Items || [])) addMod(state.model?.nodesById.get(it.otherId));
+  const blastMods = touchedMods.size;
+  const blastHtml = blastMods >= 2
+    ? `<span class="st-sep">·</span><span class="st-blast${blastMods >= 4 ? ' is-high' : ''}">波及 ${blastMods} 模块</span>`
+    : '';
+  $('tcStats').innerHTML = `<span class="st-sep">·</span><span class="st-ok">${m.confirmed} 高置信</span><span class="st-sep">·</span><span class="${m.review > 0 ? 'st-rev' : 'st-ok'}">${m.review} 待核对</span>${hop2 > 0 ? `<span class="st-sep">·</span><span class="st-hop">2跳波及 ${hop2}</span>` : ''}${blastHtml}`;
 
   $('tcFile').textContent = shortPathForHud(f.file, f.line);
   $('tcFile').title = shortPathForHud(f.file, f.line);
@@ -522,6 +606,7 @@ function renderRightPanelEmpty(msg) {
   $('gitStrip').style.display = 'none';
   $('gitBox').style.display = 'none';
   $('spHop2Line').style.display = 'none';
+  resetFocalSourceBox();
   updateDrawerToggleBadge();
   updateFooter();
 }
@@ -558,6 +643,10 @@ function renderRightPanel() {
   rb.className = 'risk-badge ' + a.badge.cls;
 
   $('spOneLiner').textContent = a.oneLiner;
+  const fPos = f.file ? shortPathForHud(f.file, f.line) : '';
+  $('spSrcPos').textContent = fPos;
+  $('spSrcPos').title = fPos ? `${f.file}${f.line ? ':' + f.line : ''}` : '';
+  $('btnViewFocalSource').style.display = f.file ? '' : 'none';
   renderMetricsAndBars();
   renderGitBlocks();
   updateFooter();
@@ -606,9 +695,10 @@ function renderGitBlocks() {
   }
   const riskColor = (dc.risk === 'high' || dc.risk === 'critical') ? '#ff8fa0' : (dc.risk === 'medium' ? '#fcd34d' : '#6ee7b7');
   const clean = dc.changedFileCount === 0 && dc.changedSymbolCount === 0 && !dc.changedFiles.length;
-  strip.innerHTML = clean
+  const summaryHtml = clean
     ? `<span class="gs-risk" style="color:#6ee7b7;">Git 工作区干净</span><span style="color:var(--muted);">0 个未提交改动</span>`
     : `<span class="gs-risk" style="color:${riskColor};">Git ${escapeHtml(dc.riskLabel)}</span><span>${dc.changedFileCount} 改动文件 · ${dc.changedSymbolCount} 变更符号</span>`;
+  strip.innerHTML = `<span class="gs-summary">${summaryHtml}</span><button type="button" class="sp-link-btn gs-copy-evidence" id="btnCopyEvidence" title="复制紧凑 Markdown 证据包给 AI（自动排除已核对项，不含源码正文与绝对路径）">复制证据包</button>`;
   strip.title = `root: ${dc.raw?.root || (state.model && state.model.meta.root) || ''}\n风险原因：${(dc.riskReasons || []).slice(0, 4).join('；') || '—'}`;
   strip.style.display = 'flex';
 }
@@ -702,6 +792,7 @@ function buildCrowHtml(item, tabKind) {
     <div class="crow-detail"><div>
       <div class="crow-reason" title="${escapeHtml(tipReason)}">${escapeHtml(reasonText)}</div>
       <div class="crow-raw" title="${escapeHtml(tipReason)}">${escapeHtml(rawLine)}</div>
+      <div class="crow-src" data-crow-src="1"></div>
     </div></div>
   </div>`;
 }
@@ -757,9 +848,21 @@ function toggleReviewCheck(itemKey) {
   const next = !item.reviewed;
   if (next) state.checkedMap[itemKey] = true;
   else delete state.checkedMap[itemKey];
+  // 同步稳定 [source,target,kind] 键，保证冲击波未核对清单与证据包使用同一份核对状态
+  if (item.stableKey) {
+    if (next) state.checkedMap[item.stableKey] = true;
+    else delete state.checkedMap[item.stableKey];
+  }
   saveCheckedMap(state.checkedStorageKey, state.checkedMap);
 
   item.reviewed = next;
+  for (const it of state.analysis.allItems) {
+    if (it.stableKey && it.stableKey === item.stableKey) {
+      it.reviewed = next;
+      torus.setReviewedForItem(it.key, next);
+      flow.markReviewed(it.key, next);
+    }
+  }
   state.analysis.pendingItems = state.analysis.reviewItems.filter(i => !i.reviewed);
   state.analysis.metrics.review = state.analysis.pendingItems.length;
   state.analysis.oneLiner = computeOneLiner(state.analysis);
@@ -785,6 +888,7 @@ function toggleReviewCheck(itemKey) {
     const rs = row.querySelector('.crow-reason');
     if (rs) rs.textContent = next ? `${item.reasonZh}（已核对）` : item.reasonZh;
   }
+  if (state.drawerMode === 'impact') renderImpactPanel();
 }
 
 function bindChecklistEvents() {
@@ -796,12 +900,16 @@ function bindChecklistEvents() {
       toggleReviewCheck(checkBtn.dataset.check);
       return;
     }
+    // 源码区内部点击不触发折叠；复制/跳转按钮自身亦 stopPropagation
+    if (e.target.closest('.src-box')) return;
     const row = e.target.closest('.crow');
     if (!row) return;
     const key = row.dataset.key;
     const item = findAnalysisItem(key);
-    state.expandedRow = state.expandedRow === key ? null : key;
+    const wasExpanded = state.expandedRow === key;
+    state.expandedRow = wasExpanded ? null : key;
     list.querySelectorAll('.crow').forEach(r => r.classList.toggle('expanded', r.dataset.key === state.expandedRow));
+    if (!wasExpanded && item) loadCrowSource(row, item);
     if (item) {
       if (state.view !== 0) setView(0);
       torus.pulseForItem(item.key, item.otherId);
@@ -810,7 +918,7 @@ function bindChecklistEvents() {
     }
   });
   list.addEventListener('dblclick', (e) => {
-    if (e.target.closest('[data-check]')) return;
+    if (e.target.closest('[data-check], .src-box')) return;
     const row = e.target.closest('.crow');
     if (!row) return;
     const otherId = row.dataset.other;
@@ -819,6 +927,188 @@ function bindChecklistEvents() {
       showToast(`已切换焦点到关联符号`);
     }
   });
+}
+
+/* ==================== 源码透视（原生 pre + 行号 + 目标行淡蓝高亮，textContent 防 XSS） ==================== */
+async function copyTextToClipboard(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (e) { /* 回退 execCommand */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const okCopy = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return okCopy;
+  } catch (e) {
+    return false;
+  }
+}
+
+function createSourceView(data, noteLabel) {
+  const box = document.createElement('div');
+  box.className = 'src-box';
+  box.dataset.file = data.file || '';
+  box.dataset.line = String(data.line || 0);
+  box.dataset.startLine = String(data.startLine || 0);
+
+  const head = document.createElement('div');
+  head.className = 'src-head';
+  const fileSpan = document.createElement('span');
+  fileSpan.className = 'src-file';
+  const posText = `${data.file}:${data.line}`;
+  fileSpan.textContent = noteLabel ? `${noteLabel} · ${posText}` : posText;
+  fileSpan.title = posText;
+
+  const ops = document.createElement('span');
+  ops.className = 'src-ops';
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'src-op src-copy-btn';
+  copyBtn.textContent = '复制位置';
+  copyBtn.textContent = '⧉ 复制位置';
+  copyBtn.title = `复制相对位置 ${posText}`;
+  copyBtn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    await copyTextToClipboard(posText);
+    box.dataset.copied = posText;
+    copyBtn.textContent = '✓ 已复制';
+    showToast(`已复制位置：${posText}`);
+    setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = '⧉ 复制位置'; }, 1200);
+  });
+  const openLink = document.createElement('a');
+  openLink.className = 'src-op src-vscode-link';
+  openLink.href = data.editorUrl || '#';
+  openLink.target = '_blank';
+  openLink.rel = 'noopener noreferrer';
+  openLink.textContent = '↗ VS Code';
+  openLink.title = data.editorUrl || '';
+  openLink.addEventListener('click', (e) => {
+    e.stopPropagation();
+  });
+  ops.appendChild(copyBtn);
+  ops.appendChild(openLink);
+  head.appendChild(fileSpan);
+  head.appendChild(ops);
+
+  const pre = document.createElement('pre');
+  pre.className = 'src-pre';
+  const lines = Array.isArray(data.lines) ? data.lines : [];
+  const targetLine = Number(data.line);
+  const startLine = Number(data.startLine) || 1;
+  lines.forEach((lnText, idx) => {
+    const lineNo = startLine + idx;
+    const rowSpan = document.createElement('span');
+    rowSpan.className = 'src-line' + (lineNo === targetLine ? ' is-target' : '');
+    rowSpan.dataset.lineno = String(lineNo);
+    const lnSpan = document.createElement('span');
+    lnSpan.className = 'src-ln';
+    lnSpan.textContent = String(lineNo);
+    const txtSpan = document.createElement('span');
+    txtSpan.className = 'src-text';
+    txtSpan.textContent = lnText == null ? '' : String(lnText);
+    rowSpan.appendChild(lnSpan);
+    rowSpan.appendChild(txtSpan);
+    pre.appendChild(rowSpan);
+  });
+
+  box.appendChild(head);
+  box.appendChild(pre);
+  return box;
+}
+
+function renderSourceMessage(container, msg) {
+  container.innerHTML = '';
+  const div = document.createElement('div');
+  div.className = 'src-msg';
+  div.textContent = msg;
+  container.appendChild(div);
+}
+
+async function fetchSourceInto(container, file, line, context, noteLabel, stillValid) {
+  if (!container || !file) return;
+  const token = (container._srcToken = {});
+  const isCurrent = () => container._srcToken === token && container.isConnected && (!stillValid || stillValid());
+  renderSourceMessage(container, '读取源码中…');
+
+  const sid = state.currentSnapshotId || (state.model && state.model.meta && state.model.meta.id);
+  if (!state.serverOnline || !sid || String(sid).startsWith('local:')) {
+    if (isCurrent()) renderSourceMessage(container, '源码透视需连接本地观测服务（离线本地 JSON 模式不读取文件系统）。');
+    return;
+  }
+
+  try {
+    const data = await api.getSource(sid, { file, line: line > 0 ? line : 1, context }, { timeoutMs: 10000 });
+    if (!isCurrent()) return;
+    if (!data || !Array.isArray(data.lines)) {
+      renderSourceMessage(container, '源码响应格式无效');
+      return;
+    }
+    container.innerHTML = '';
+    container.appendChild(createSourceView(data, noteLabel));
+  } catch (err) {
+    if (!isCurrent() || (err && err.code === 'aborted')) return;
+    const msg = ((err && err.message) || '读取失败') + (err && err.hint ? `（${err.hint}）` : '');
+    renderSourceMessage(container, `源码暂不可读：${msg}`);
+  }
+}
+
+function loadCrowSource(row, item) {
+  if (!row || !item) return;
+  const srcBox = row.querySelector('[data-crow-src]');
+  if (!srcBox) return;
+  if (!item.file) {
+    renderSourceMessage(srcBox, '该关联符号无本地源文件位置（可能为外部 / 标准库符号）。');
+    return;
+  }
+  const key = row.dataset.key;
+  // item.line 是关联符号的定义行，标注「定义位置」避免误解为调用发生行
+  fetchSourceInto(srcBox, item.file, item.line || 1, 7, '定义位置',
+    () => row.classList.contains('expanded') && state.expandedRow === key);
+}
+
+function resetFocalSourceBox() {
+  state.focalSourceOpen = false;
+  const box = $('spInlineSourceBox');
+  if (box) { box.style.display = 'none'; box.innerHTML = ''; box._srcToken = {}; }
+  const btn = $('btnViewFocalSource');
+  if (btn) {
+    btn.textContent = '‹/› 查看源码';
+    btn.classList.remove('active');
+  }
+  const a = state.analysis;
+  const f = a ? a.focal : null;
+  if (btn && state.model) btn.style.display = f && f.file ? '' : 'none';
+}
+
+function toggleFocalSource() {
+  const a = state.analysis;
+  const f = a ? a.focal : null;
+  if (!f || !f.file) {
+    showToast('当前焦点没有本地源文件位置，无法透视源码', 'warn');
+    return;
+  }
+  const box = $('spInlineSourceBox');
+  const btn = $('btnViewFocalSource');
+  if (state.focalSourceOpen) {
+    resetFocalSourceBox();
+    return;
+  }
+  state.focalSourceOpen = true;
+  btn.textContent = '‹/› 收起源码';
+  btn.classList.add('active');
+  box.style.display = 'block';
+  const focalId = f.id;
+  fetchSourceInto(box, f.file, f.line || 1, 7, '焦点定义位置',
+    () => state.focalSourceOpen && !!state.analysis && state.analysis.focal.id === focalId);
 }
 
 /* ==================== 热点 / 变更快速切换器 ==================== */
@@ -893,8 +1183,21 @@ function buildQuickList() {
 function renderQuickMenu() {
   const menu = $('quickMenu');
   const m = state.model;
+  // 首行固定为「架构体检」无框下拉项，不新增任何顶栏按钮盒
+  const auditHeadHtml = `<button type="button" class="sc-menu-item qm-audit-item" id="qmAuditItem" role="menuitem" title="基于全量真实 CALLS 边检测模块互调、高扇入枢纽、边界聚集与疑似孤岛">
+      <span class="qmi-left"><span class="qmi-name">架构体检</span></span><span class="qmi-right">全量 CALLS</span>
+    </button><div class="qm-sep"></div>`;
+  const bindAuditEntry = () => {
+    const ab = $('qmAuditItem');
+    if (ab) ab.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeQuickMenu();
+      runAudit();
+    });
+  };
   if (!m) {
-    menu.innerHTML = '<div class="qm-head">请先加载快照</div>';
+    menu.innerHTML = auditHeadHtml + '<div class="qm-head">请先加载快照</div>';
+    bindAuditEntry();
     return;
   }
   const dc = state.detectChanges;
@@ -923,7 +1226,8 @@ function renderQuickMenu() {
     html += `<div class="qm-foot"><button type="button" class="pp-link" id="qmRunDc">运行 detect-changes 查本地 Git 改动 →</button></div>`;
   }
 
-  menu.innerHTML = html;
+  menu.innerHTML = auditHeadHtml + html;
+  bindAuditEntry();
   menu.querySelectorAll('[data-qid]').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -982,6 +1286,654 @@ function closeQuickMenu() {
   $('btnQuickMenu').setAttribute('aria-expanded', 'false');
 }
 
+/* ==================== 一键架构体检（/audit -> 右抽屉 4 类问题 -> 星环 setSpotlight） ==================== */
+function clearSpotlightState() {
+  const had = !!state.spotlight;
+  state.spotlight = null;
+  torus.clearSpotlight();
+  if (had && state.drawerMode === 'impact') {
+    state.drawerMode = 'symbol';
+    syncDrawerModeUi();
+  } else if (had && state.drawerMode === 'audit' && $('sidePanel').classList.contains('audit-mode')) {
+    renderAuditPanel();
+  }
+}
+
+async function runAudit() {
+  if (!state.model) {
+    showToast('请先加载项目快照，再执行架构体检', 'warn');
+    return;
+  }
+  const sid = state.currentSnapshotId || (state.model.meta && state.model.meta.id);
+  if (!state.serverOnline || !sid || String(sid).startsWith('local:')) {
+    showToast('架构体检需要连接本地观测服务并加载服务端快照（离线 JSON 不伪造全仓体检）', 'warn');
+    return;
+  }
+
+  state.drawerMode = 'audit';
+  setDrawerOpen(true, { silent: true });
+  syncDrawerModeUi();
+
+  if (state.auditAbort) { try { state.auditAbort.abort(); } catch (e) {} }
+  const ctrl = new AbortController();
+  state.auditAbort = ctrl;
+  const seq = ++state.auditSeq;
+  state.auditLoading = true;
+  state.auditError = '';
+  renderAuditPanel();
+
+  try {
+    const data = await api.auditSnapshot(sid, { signal: ctrl.signal, timeoutMs: 20000 });
+    if (ctrl.signal.aborted || seq !== state.auditSeq || state.currentSnapshotId !== sid) return;
+    state.auditResult = (data && typeof data === 'object') ? data : null;
+    state.auditLoading = false;
+    state.auditError = '';
+    // 把证据端点真实节点登记进内存 model，确保 3,200 主图外的符号也能在星环拥有真实实体星
+    if (state.model && state.auditResult && Array.isArray(state.auditResult.nodes)) {
+      for (const n of state.auditResult.nodes) {
+        if (n && n.id) ensureRemoteNodeRegistered(state.model, n, n.id);
+      }
+    }
+    renderAuditPanel();
+  } catch (err) {
+    if (ctrl.signal.aborted || seq !== state.auditSeq || state.currentSnapshotId !== sid) return;
+    state.auditLoading = false;
+    state.auditError = ((err && err.message) || '体检请求失败') + (err && err.hint ? `（${err.hint}）` : '');
+    renderAuditPanel();
+    showToast(state.auditError, 'warn');
+  }
+}
+
+function renderAuditPanel() {
+  const box = $('auditPanel');
+  if (!box || state.drawerMode !== 'audit') return;
+  const spotKey = state.spotlight ? state.spotlight.key : '';
+
+  let html = `<div class="au-topbar">
+    <span class="au-scope">全量 CALLS 边实算 · 点击条目星环聚光</span>
+    <span class="au-top-ops">${state.spotlight ? '<button type="button" class="au-link au-clear-spot" id="auClearSpot">清除聚光</button>' : ''}</span>
+  </div>`;
+
+  const d = state.auditResult;
+  if (!d && state.auditLoading) {
+    box.innerHTML = html + '<div class="au-empty">正在基于全量调用索引计算 4 类架构线索…</div>';
+    return;
+  }
+  if (!d && state.auditError) {
+    const rootPath = state.model && state.model.meta ? state.model.meta.root : '';
+    const canReanalyze = state.serverOnline && rootPath && !String(rootPath).startsWith('<') && /callsTail|旧版|截断/i.test(state.auditError);
+    const reBtn = canReanalyze
+      ? '<button type="button" class="sp-action-chip" id="auReanalyzeBtn" title="重新分析当前项目以升级完整调用索引与依赖权重">↻ 一键重新分析升级</button>'
+      : '';
+    box.innerHTML = html + `<div class="au-error">${escapeHtml(state.auditError)}</div>
+      <div style="padding:2px 6px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">${reBtn}<button type="button" class="au-link" id="auRetryBtn">重试体检</button></div>`;
+    return;
+  }
+  if (!d) {
+    box.innerHTML = html + '<div class="au-empty">尚未生成体检结果。</div>';
+    return;
+  }
+
+  const labelById = new Map();
+  for (const n of (d.nodes || [])) {
+    if (n && n.id) labelById.set(n.id, n.label || n.name || n.id);
+  }
+  const groups = [
+    { key: 'cycles', title: '模块互调', tag: '双向调用', hint: '模块 A→B 与 B→A 真实 CALLS 均大于 0（已排除 imports / related）', dot: 'amber', items: Array.isArray(d.cycles) ? d.cycles : [] },
+    { key: 'hubs', title: '高扇入枢纽', tag: '核心依赖', hint: '去重外部调用模块数 ≥ 4（同模块多符号只计一次）', dot: 'blue', items: Array.isArray(d.hubs) ? d.hubs : [] },
+    { key: 'risks', title: '边界聚集', tag: '边界 / 待核对', hint: '按调用方模块统计 FFI、已知跨语言、低置信及启发式调用', dot: 'cyan', items: Array.isArray(d.risks) ? d.risks : [] },
+    { key: 'islands', title: '疑似孤岛', tag: '静态线索，非死代码证明', hint: '静态线索，非死代码证明（含本地符号且外部模块 CALLS 入边为 0）', dot: 'muted', items: Array.isArray(d.islands) ? d.islands : [] }
+  ];
+  // 四组按问题数量降序排列（同数量保持固定顺序）
+  groups.forEach((g, i) => { g._ord = i; });
+  groups.sort((a, b) => (b.items.length - a.items.length) || (a._ord - b._ord));
+
+  if (state.auditLoading) html += '<div class="au-more">正在后台刷新最新体检结果…</div>';
+  else if (state.auditError) html += `<div class="au-more" style="color:#fcd34d;">刷新提示：${escapeHtml(state.auditError)}</div>`;
+
+  for (const g of groups) {
+    html += `<div class="au-group" data-au-group="${g.key}">
+      <div class="au-group-head">
+        <span class="au-group-title"><i class="au-dot ${g.dot}"></i>${escapeHtml(g.title)}<span class="au-cnt" data-au-count="${g.key}">${g.items.length}</span></span>
+        <span class="au-group-tag">${escapeHtml(g.tag)}</span>
+      </div>
+      <div class="au-group-hint ${g.key === 'islands' ? 'island-note' : ''}">${escapeHtml(g.hint)}</div>`;
+
+    if (!g.items.length) {
+      html += '<div class="au-more" style="padding:2px 8px 4px;">本次未发现该类线索</div>';
+    } else {
+      const cap = 40;
+      g.items.slice(0, cap).forEach((item, idx) => {
+        const active = spotKey === `${g.key}:${idx}`;
+        let name = '', meta = '', sub = '', title = '';
+        if (g.key === 'cycles') {
+          name = `${item.a} ⇄ ${item.b}`;
+          meta = `${item.a}→${item.b} ${item.ab} 条 · ${item.b}→${item.a} ${item.ba} 条`;
+          sub = `共 ${item.ab + item.ba} 条跨模块互调 CALLS`;
+          title = `${name}\n双向琥珀光束：保证两个方向都有代表性真实边`;
+        } else if (g.key === 'hubs') {
+          name = labelById.get(item.id) || item.id;
+          meta = `扇入 ${item.fanIn} · ${item.callerModules} 个外部调用模块`;
+          const nb = (d.nodes || []).find(n => n && n.id === item.id);
+          sub = nb && nb.file ? `${nb.file}${nb.line ? ':' + nb.line : ''}` : item.id;
+          title = `${name}\n${sub}\n多方向真实汇入光束`;
+        } else if (g.key === 'risks') {
+          name = item.module;
+          meta = `FFI ${item.ffi} · 跨语言 ${item.crossLang} · 待核对 ${item.review}`;
+          sub = `按调用方模块统计 · 代表证据 ${item.edges ? item.edges.length : 0} 条`;
+          title = `${item.module} 边界聚集\n青色边界光束高亮代表性 CALLS 证据`;
+        } else {
+          name = item.module;
+          meta = `${item.symbolCount} 个本地符号 · 外部 CALLS 入边 0`;
+          sub = '静态线索，非死代码证明（仅高亮模块星点）';
+          title = `${item.module} 疑似孤岛\n静态线索，非死代码证明：仅点亮该模块真实星点，不绘制虚构边`;
+        }
+        html += `<button type="button" class="au-item ${active ? 'active' : ''}" data-au-kind="${g.key}" data-au-idx="${idx}" title="${escapeHtml(title)}">
+          <div class="au-item-top"><i class="au-dot ${g.dot}"></i><span class="au-item-name">${escapeHtml(name)}</span></div>
+          <div class="au-item-meta">${escapeHtml(meta)}</div>
+          <div class="au-item-sub">${escapeHtml(sub)}</div>
+        </button>`;
+      });
+      if (g.items.length > cap) html += `<div class="au-more">仅展示前 ${cap} 条，共 ${g.items.length} 条（统计数字为全量实算）</div>`;
+    }
+    html += '</div>';
+  }
+
+  box.innerHTML = html;
+}
+
+function spotlightAuditItem(kind, idx) {
+  const d = state.auditResult;
+  if (!d || !state.model) return false;
+  const list = Array.isArray(d[kind]) ? d[kind] : [];
+  const item = list[idx];
+  if (!item) return false;
+
+  // 先登记所有证据节点，确保星环 _ensureNodeStar 对主图外真实节点也能定位实体星
+  if (Array.isArray(d.nodes)) {
+    for (const n of d.nodes) {
+      if (n && n.id && !state.model.nodesById.has(n.id)) ensureRemoteNodeRegistered(state.model, n, n.id);
+    }
+  }
+
+  if (state.view !== 0) setView(0);
+
+  let nodeIds = [];
+  let edges = [];
+  let tone = 'amber';
+  let label = '';
+  if (kind === 'cycles') {
+    edges = Array.isArray(item.edges) ? item.edges : [];
+    tone = 'amber';
+    label = `${item.a} ⇄ ${item.b}`;
+    nodeIds = edges.flatMap(e => [e.source, e.target]);
+  } else if (kind === 'hubs') {
+    edges = Array.isArray(item.edges) ? item.edges : [];
+    tone = 'blue';
+    const nb = (d.nodes || []).find(n => n && n.id === item.id);
+    label = nb ? nb.label : item.id;
+    nodeIds = [item.id, ...edges.flatMap(e => [e.source, e.target])];
+  } else if (kind === 'risks') {
+    edges = Array.isArray(item.edges) ? item.edges : [];
+    tone = 'cyan';
+    label = `${item.module} 边界聚集`;
+    nodeIds = edges.flatMap(e => [e.source, e.target]);
+  } else if (kind === 'islands') {
+    // 孤岛只高亮模块真实星点，绝不传 edges、不画虚构边
+    edges = [];
+    tone = 'amber';
+    label = `${item.module}（疑似孤岛）`;
+    nodeIds = Array.isArray(item.nodeIds) && item.nodeIds.length ? item.nodeIds : [item.nodeId];
+  } else {
+    return false;
+  }
+
+  state.spotlight = { kind, idx, key: `${kind}:${idx}`, label };
+  torus.setSpotlight({ kind, label, nodeIds, edges, tone });
+  renderAuditPanel();
+  showToast(kind === 'islands'
+    ? `已高亮疑似孤岛模块「${item.module}」星点（静态线索，非死代码证明）`
+    : `已在星环聚光「${label}」真实光束`);
+  return true;
+}
+
+function bindAuditPanelEvents() {
+  $('auditPanel').addEventListener('click', (e) => {
+    const clearBtn = e.target.closest('#auClearSpot');
+    if (clearBtn) {
+      e.stopPropagation();
+      clearSpotlightState();
+      renderAuditPanel();
+      return;
+    }
+    const reanalyzeBtn = e.target.closest('#auReanalyzeBtn');
+    if (reanalyzeBtn) {
+      e.stopPropagation();
+      const m = state.model && state.model.meta;
+      if (!m || !m.root || String(m.root).startsWith('<')) return;
+      $('analyzePathInput').value = m.root;
+      if (m.workspaceMode) setWorkspaceMode(true);
+      else {
+        setWorkspaceMode(false);
+        if (m.language && DEFAULT_LANGS.includes(m.language)) $('analyzeLangSelect').value = m.language;
+      }
+      openProjectPopover();
+      startAnalyzeFlow();
+      return;
+    }
+    const retryBtn = e.target.closest('#auRetryBtn');
+    if (retryBtn) {
+      e.stopPropagation();
+      runAudit();
+      return;
+    }
+    const itemBtn = e.target.closest('.au-item');
+    if (!itemBtn) return;
+    e.stopPropagation();
+    spotlightAuditItem(itemBtn.dataset.auKind, parseInt(itemBtn.dataset.auIdx, 10) || 0);
+  });
+}
+
+/* ==================== B1 最短调用路径 / 追到入口与 FFI ==================== */
+function currentServerSnapshotId() {
+  if (!state.model) return null;
+  const sid = state.currentSnapshotId || (state.model.meta && state.model.meta.id);
+  if (!sid || String(sid).startsWith('local:')) return null;
+  return String(sid);
+}
+
+function exitPathTargetPick() {
+  state.pathFromId = null;
+  const inp = $('searchInput');
+  if (inp && inp.placeholder !== DEFAULT_SEARCH_PLACEHOLDER) inp.placeholder = DEFAULT_SEARCH_PLACEHOLDER;
+  flow.setPicking(false);
+}
+
+function clearPathStateOnly() {
+  state.pathChain = null;
+  state.pathSeq += 1;
+  if (state.pathAbort) { try { state.pathAbort.abort(); } catch (e) {} state.pathAbort = null; }
+  exitPathTargetPick();
+  flow.setPath(null);
+}
+
+function clearPathChain() {
+  clearPathStateOnly();
+  clearSpotlightState();
+}
+
+function startPathTargetPick() {
+  if (!state.model || !state.analysis || !state.analysis.focal) {
+    showToast('请先选择一个起点符号，再选择调用终点', 'warn');
+    return;
+  }
+  if (state.pathFromId) {
+    exitPathTargetPick();
+    showToast('已取消终点选择');
+    return;
+  }
+  const sid = currentServerSnapshotId();
+  if (!sid) {
+    showToast('最短路径追踪需要连接本地观测服务并加载服务端快照（离线 JSON 不伪造全仓路径）', 'warn');
+    return;
+  }
+  const fromId = state.analysis.focal.id;
+  const fromName = state.analysis.focal.name;
+  state.pathFromId = fromId;
+  flow.setPicking(true);
+  const inp = $('searchInput');
+  inp.value = '';
+  inp.placeholder = '选择调用终点…';
+  inp.focus();
+  showToast(`起点已保留为「${fromName}」，请在顶栏输入并选择调用终点（Esc 取消）`);
+}
+
+async function runTraceFromCurrent() {
+  if (!state.model || !state.analysis || !state.analysis.focal) {
+    showToast('请先选择要追踪的符号', 'warn');
+    return false;
+  }
+  const fromId = state.analysis.focal.id;
+  exitPathTargetPick();
+  return fetchAndApplyPath({ from: fromId });
+}
+
+function tracePathBetween(fromId, toId) {
+  exitPathTargetPick();
+  return fetchAndApplyPath({ from: fromId, to: toId });
+}
+
+async function fetchAndApplyPath(params) {
+  const sid = currentServerSnapshotId();
+  if (!sid) {
+    showToast('路径追踪需要连接本地观测服务', 'warn');
+    return false;
+  }
+  if (state.pathAbort) { try { state.pathAbort.abort(); } catch (e) {} }
+  const ctrl = new AbortController();
+  state.pathAbort = ctrl;
+  const seq = ++state.pathSeq;
+  const modelAtStart = state.model;
+
+  try {
+    const bodyParams = { from: params.from, maxDepth: 6 };
+    if (params.to) bodyParams.to = params.to;
+    const data = await api.getPath(sid, bodyParams, { signal: ctrl.signal, timeoutMs: 15000 });
+    if (ctrl.signal.aborted || seq !== state.pathSeq || state.model !== modelAtStart || currentServerSnapshotId() !== sid) return false;
+    if (!data || !data.mode || !Array.isArray(data.nodes) || !data.nodes.length) {
+      showToast(params.to ? '6 跳内未找到到该终点的真实 CALLS 链路' : '6 跳内未找到可达的入口或 FFI 边界', 'warn');
+      return false;
+    }
+
+    for (const n of data.nodes) {
+      if (n && n.id) ensureRemoteNodeRegistered(state.model, n, n.id);
+    }
+    const chain = {
+      mode: data.mode,
+      fromId: params.from,
+      toId: params.to || null,
+      nodes: data.nodes,
+      edges: Array.isArray(data.edges) ? data.edges : []
+    };
+    state.pathChain = chain;
+    flow.setPath(chain);
+    setView(1);
+    applyPathSpotlight(chain);
+
+    const hops = chain.edges.length;
+    const firstLbl = chain.nodes[0] ? (chain.nodes[0].label || chain.nodes[0].id) : '';
+    const lastLbl = chain.nodes[chain.nodes.length - 1] ? (chain.nodes[chain.nodes.length - 1].label || chain.nodes[chain.nodes.length - 1].id) : '';
+    if (chain.mode === 'entry') showToast(`已追到入口 ${firstLbl}（${hops} 跳），Tab 切回星环查看连续光轨`);
+    else if (chain.mode === 'ffi') showToast(`已追到 FFI 边界 ${lastLbl}（${hops} 跳），Tab 切回星环查看连续光轨`);
+    else showToast(`最短调用链 ${hops} 跳（${chain.nodes.length} 个符号），Tab 切星环保留光轨`);
+    return true;
+  } catch (err) {
+    if (!err || err.code === 'aborted' || seq !== state.pathSeq) return false;
+    const msg = ((err && err.message) || '路径请求失败') + (err && err.hint ? `（${err.hint}）` : '');
+    showToast(`路径追踪失败：${msg}`, 'warn');
+    return false;
+  }
+}
+
+function applyPathSpotlight(chain) {
+  const nodeIds = chain.nodes.map(n => n.id);
+  const tone = chain.mode === 'ffi' ? 'cyan' : (chain.mode === 'entry' ? 'amber' : 'blue');
+  const label = chain.nodes.length >= 2
+    ? `${chain.nodes[0].label || chain.nodes[0].id} → ${chain.nodes[chain.nodes.length - 1].label || chain.nodes[chain.nodes.length - 1].id}`
+    : (chain.nodes[0] ? (chain.nodes[0].label || chain.nodes[0].id) : '路径');
+  const nodeColors = {};
+  if (nodeIds.length) {
+    nodeColors[nodeIds[0]] = chain.mode === 'entry' ? '#fbbf24' : '#38bdf8';
+    nodeColors[nodeIds[nodeIds.length - 1]] = chain.mode === 'ffi' ? '#2dd4bf' : '#fbbf24';
+  }
+  state.spotlight = { kind: 'path', key: `path:${chain.mode}:${nodeIds.join('>')}`, label };
+  torus.setSpotlight({ kind: 'path', label, tone, nodeIds, edges: chain.edges, nodeColors, continuous: true });
+}
+
+/* ==================== B2 提交前冲击波 + B3 一键复制证据包 ==================== */
+function fallbackNodeRec(id, impNodes) {
+  const rec = state.model && state.model.nodesById.get(id);
+  if (rec) return rec;
+  const n = (impNodes || []).find(x => x && x.id === id);
+  return {
+    id, name: (n && (n.label || n.name)) || id, file: (n && n.file) || '', line: (n && n.line) || null,
+    moduleKey: '', language: '', isTest: isTestPath((n && n.file) || ''), isFfi: !!(n && n.ffi), kind: 'symbol'
+  };
+}
+
+function getImpactBundle() {
+  const dc = state.detectChanges;
+  if (!dc) return { dc: null, imp: null, changedSymbols: [], uncheckedCalls: [], testItems: [], callEdgeTotal: 0, changedIds: [], hop1: [], hop2: [] };
+  const imp = dc.impact && typeof dc.impact === 'object' ? dc.impact : null;
+  const impNodes = (imp && Array.isArray(imp.nodes)) ? imp.nodes : [];
+  const changedIds = imp ? [...new Set((imp.matchedIds || []).filter(Boolean).map(String))] : (dc.symbolNodeIds || []).slice();
+  const hop1 = imp ? (imp.hop1 || []).map(String).filter(id => !changedIds.includes(id)) : [];
+  const hop2 = imp ? (imp.hop2 || []).map(String).filter(id => !changedIds.includes(id) && !hop1.includes(id)) : [];
+
+  // 收集冲击波真实 CALLS 边（有全量 impact 用 impact.edges；无完整索引时回退本地已加载入边，绝不伪造边）
+  const rawEdges = [];
+  const seenE = new Set();
+  const pushEdge = (s, t, kind, confidence, reason) => {
+    if (!s || !t || s === t) return;
+    const sk = stableCheckKey(s, t, kind || 'calls');
+    if (seenE.has(sk)) return;
+    seenE.add(sk);
+    rawEdges.push({ source: String(s), target: String(t), kind: kind || 'calls', confidence: confidence != null ? confidence : null, reason: reason || '', skey: sk });
+  };
+  if (imp && Array.isArray(imp.edges)) {
+    for (const e of imp.edges) {
+      if (e && (e.kind || 'calls') === 'calls') pushEdge(e.source, e.target, 'calls', e.confidence, e.reason);
+    }
+  } else if (state.model) {
+    for (const nid of dc.symbolNodeIds || []) {
+      for (const e of (state.model.inEdges.get(nid) || [])) {
+        if (e && e.kind === 'calls') pushEdge(e.source, e.target, e.kind, e.confidence, e.reason);
+      }
+    }
+  }
+
+  const uncheckedCalls = [];
+  for (const e of rawEdges) {
+    if (state.checkedMap[e.skey]) continue;
+    const src = fallbackNodeRec(e.source, impNodes);
+    const dst = fallbackNodeRec(e.target, impNodes);
+    const cls = classifyRelation(src, dst, e, dc);
+    const file = src.file || dst.file || '';
+    const line = src.file ? src.line : dst.line;
+    uncheckedCalls.push({
+      key: e.skey,
+      source: e.source, target: e.target, kind: e.kind,
+      callerName: src.name || e.source, calleeName: dst.name || e.target,
+      file, line,
+      confidence: e.confidence != null ? e.confidence : cls.confidence,
+      reason: e.reason || '',
+      category: cls.category
+    });
+  }
+  uncheckedCalls.sort((a, b) => {
+    const ca = a.category === 'candidate' ? 0 : 1, cb = b.category === 'candidate' ? 0 : 1;
+    return ca - cb || a.source.localeCompare(b.source) || a.target.localeCompare(b.target);
+  });
+
+  // 推荐测试：复用 isTestPath 识别 1/2 跳调用链上的测试文件符号（无 impact 时看变更符号直接上游测试）
+  const testItems = [];
+  const seenT = new Set();
+  const collectTest = (id) => {
+    if (!id || seenT.has(id)) return;
+    const rec = fallbackNodeRec(id, impNodes);
+    const fp = rec.file || '';
+    if (!isTestPath(fp)) return;
+    seenT.add(id);
+    testItems.push({ id, name: rec.name || id, file: fp, line: rec.line || null });
+  };
+  if (imp) {
+    for (const id of hop1) collectTest(id);
+    for (const id of hop2) collectTest(id);
+  } else if (state.model) {
+    for (const nid of (dc.symbolNodeIds || [])) {
+      for (const e of (state.model.inEdges.get(nid) || [])) {
+        if (e && e.kind === 'calls') collectTest(e.source);
+      }
+    }
+  }
+
+  return {
+    dc, imp, changedSymbols: dc.changedSymbols || [],
+    uncheckedCalls, testItems, callEdgeTotal: rawEdges.length,
+    changedIds, hop1, hop2
+  };
+}
+
+function applyImpactSpotlight(bundle) {
+  const nodeIds = [...bundle.changedIds, ...bundle.hop1, ...bundle.hop2];
+  const changedSet = new Set(bundle.changedIds);
+  const hop1Set = new Set(bundle.hop1);
+  const colorById = {};
+  for (const id of bundle.changedIds) colorById[id] = '#ff7a1a';      // 变更符号：亮橙
+  for (const id of bundle.hop1) colorById[id] = '#ffffff';              // 1 跳直接调用方：白
+  for (const id of bundle.hop2) colorById[id] = '#2dd4bf';              // 2 跳测试 / 消费方：青
+  const coloredEdges = [];
+  for (const e of (bundle.imp.edges || [])) {
+    const c = colorById[e.source] || (hop1Set.has(e.target) || changedSet.has(e.target) ? '#e2f5ff' : null);
+    coloredEdges.push(c ? Object.assign({}, e, { color: c }) : e);
+  }
+  const label = `提交前冲击波（变更 ${bundle.changedIds.length} · 1跳 ${bundle.hop1.length} · 2跳 ${bundle.hop2.length}）`;
+  if (nodeIds.length) {
+    torus.setSpotlight({ kind: 'impact', label, tone: 'amber', nodeIds, edges: coloredEdges, nodeColors: colorById });
+    state.spotlight = { kind: 'impact', key: 'impact', label };
+  } else {
+    clearSpotlightState();
+  }
+}
+
+function toggleStableCheck(skey) {
+  if (!skey) return;
+  const next = !state.checkedMap[skey];
+  if (next) state.checkedMap[skey] = true;
+  else delete state.checkedMap[skey];
+  saveCheckedMap(state.checkedStorageKey, state.checkedMap);
+
+  if (state.analysis) {
+    for (const it of state.analysis.allItems) {
+      if (it.stableKey === skey) {
+        it.reviewed = next;
+        torus.setReviewedForItem(it.key, next);
+        flow.markReviewed(it.key, next);
+      }
+    }
+    state.analysis.pendingItems = state.analysis.reviewItems.filter(i => !i.reviewed);
+    state.analysis.metrics.review = state.analysis.pendingItems.length;
+    state.analysis.oneLiner = computeOneLiner(state.analysis);
+    renderMetricsAndBars();
+  }
+  renderTabsAndList();
+  renderImpactPanel();
+}
+
+function impactRowHtml(name, sub, meta, extraHtml, focusId) {
+  const inner = `<div class="au-item-top"><span class="au-item-name">${escapeHtml(name)}</span>${extraHtml || ''}</div>
+    ${meta ? `<div class="au-item-meta">${escapeHtml(meta)}</div>` : ''}
+    ${sub ? `<div class="au-item-sub">${escapeHtml(sub)}</div>` : ''}`;
+  if (focusId) {
+    return `<div class="au-item im-clickable" data-imp-focus="${escapeHtml(focusId)}" role="button" tabindex="0" title="点击设为当前焦点查看详情">${inner}</div>`;
+  }
+  return `<div class="au-item im-row">${inner}</div>`;
+}
+
+function renderImpactPanel() {
+  const box = $('impactPanel');
+  if (!box || state.drawerMode !== 'impact') return;
+  const b = getImpactBundle();
+  if (!b.dc) { box.innerHTML = ''; return; }
+  const dc = b.dc;
+  const loc = (f, l) => (f ? (l ? `${f}:${l}` : f) : '—');
+
+  const chShown = b.changedSymbols.slice(0, 120);
+  const chHtml = b.changedSymbols.length
+    ? chShown.map(cs => impactRowHtml(cs.name, loc(cs.file, cs.line), cs.changeKindZh || '变更', '<span class="im-dot-tag it-orange">变更</span>', null)).join('')
+      + (b.changedSymbols.length > chShown.length ? `<div class="au-more">共 ${b.changedSymbols.length} 条，仅列前 ${chShown.length} 条</div>` : '')
+    : '<div class="au-more" style="padding:2px 6px 6px;">本次无符号级变更</div>';
+
+  const ucShown = b.uncheckedCalls.slice(0, 150);
+  const ucHtml = b.uncheckedCalls.length
+    ? ucShown.map(u => {
+      const confTxt = u.confidence != null ? `${Math.round(u.confidence * 100)}%` : '未知置信度';
+      const tag = `<button type="button" class="crow-check impact-check-btn ${u.category === 'candidate' ? 'cand' : ''}" data-impact-check="${escapeHtml(u.key)}" title="勾选为已核对（同步核对清单与证据包，重新复制时自动移除）" aria-label="标记已核对">✓</button>`;
+      const meta = `${loc(u.file, u.line)} · ${confTxt}${u.reason ? ' · ' + u.reason : ''}`;
+      const sub = `调用方 ${u.callerName} → 被调方 ${u.calleeName}`;
+      return `<div class="au-item im-uc-row" data-uc-key="${escapeHtml(u.key)}">
+        <div class="au-item-top"><span class="au-item-name">${escapeHtml(u.callerName)} → ${escapeHtml(u.calleeName)}</span>${tag}</div>
+        <div class="au-item-meta" title="${escapeHtml(meta)}">${escapeHtml(meta)}</div>
+        <div class="au-item-sub">${u.category === 'candidate' ? '<span style="color:#fcd34d;">待核对启发式边 · </span>' : ''}${escapeHtml(sub)}</div>
+      </div>`;
+    }).join('') + (b.uncheckedCalls.length > ucShown.length ? `<div class="au-more">仅展示前 ${ucShown.length} 条，未核对共 ${b.uncheckedCalls.length} 条</div>` : '')
+    : `<div class="au-more" style="padding:4px 6px;color:#6ee7b7;">${b.callEdgeTotal > 0 ? `全部 ${b.callEdgeTotal} 条冲击波调用已核对 ✓` : '2 跳内无 CALLS 入边调用'}</div>`;
+
+  const tHtml = b.testItems.length
+    ? b.testItems.slice(0, 60).map(t => impactRowHtml(t.name, loc(t.file, t.line), '', '<span class="im-dot-tag it-cyan">测试</span>', t.id)).join('')
+    : '<div class="au-more" style="padding:2px 6px 6px;">2 跳调用方中未识别到测试路径符号（非测试覆盖证明）</div>';
+
+  box.innerHTML = `
+    <div class="au-topbar">
+      <span class="au-scope">${b.imp ? '全量 CALLS 2 跳冲击波' : 'CLI 审查（无全量冲击波索引）'}</span>
+      <span class="au-top-ops">${state.spotlight && state.spotlight.kind === 'impact' ? '<button type="button" class="au-link" id="impactClearSpot">退出聚光</button>' : '<button type="button" class="au-link" id="impactReapplySpot">重聚光</button>'}</span>
+    </div>
+    <div class="au-group">
+      <div class="au-group-head"><span class="au-group-title"><i class="au-dot amber"></i>变更符号<span class="au-cnt">${b.changedSymbols.length}</span></span><span class="au-group-tag">${b.changedIds.length} 个已映射星点</span></div>
+      ${chHtml}
+    </div>
+    <div class="au-group">
+      <div class="au-group-head"><span class="au-group-title"><i class="au-dot blue"></i>未核对调用<span class="au-cnt" data-im-uc-count="${b.uncheckedCalls.length}">${b.uncheckedCalls.length}</span></span><span class="au-group-tag">共 ${b.callEdgeTotal} 条 · 点 ✓ 核对</span></div>
+      ${ucHtml}
+    </div>
+    <div class="au-group">
+      <div class="au-group-head"><span class="au-group-title"><i class="au-dot cyan"></i>推荐测试<span class="au-cnt">${b.testItems.length}</span></span><span class="au-group-tag">isTestPath</span></div>
+      ${tHtml}
+    </div>`;
+}
+
+function buildEvidenceMarkdown() {
+  const dc = state.detectChanges;
+  if (!dc || !state.model) return '';
+  const b = getImpactBundle();
+  const rootAbs = (dc.raw && dc.raw.root) || (state.model.meta && state.model.meta.root) || '';
+  const cleanTxt = (s) => {
+    let t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+    if (rootAbs && rootAbs.length > 3) t = t.split(rootAbs).join('<root>');
+    return t;
+  };
+  const loc = (f, l) => {
+    let fp = String(f || '').replace(/\\/g, '/');
+    if (rootAbs && rootAbs.length > 3) fp = fp.split(String(rootAbs).replace(/\\/g, '/')).join('');
+    fp = fp.replace(/^\/+/, '');
+    return fp ? (l ? `${fp}:${l}` : fp) : '外部符号';
+  };
+  const fmtGroup = (title, items, fmt) => {
+    const head = items.length > 10 ? `${title}（共 ${items.length} 条，仅列前 10）` : title;
+    const lines = items.slice(0, 10).map(it => cleanTxt(fmt(it)));
+    return [`### ${head}`, ...(lines.length ? lines : ['- （无）'])].join('\n');
+  };
+
+  const scope = (dc.raw && (dc.raw.scope || dc.raw.diffMode)) || 'all';
+  const snapTime = (state.model.meta && (state.model.meta.createdAt || state.model.meta.generatedAt)) || (dc.raw && dc.raw.generatedAt) || '—';
+  const project = (state.model.meta && state.model.meta.rootLabel) || '当前项目';
+  const head = [
+    '## CodeLattice 提交前审查',
+    `- 项目：${cleanTxt(project)} · 快照时间：${cleanTxt(snapTime)} · scope：${cleanTxt(scope)} · Git 风险：${cleanTxt(dc.riskLabel || dc.risk || '未知')}`
+  ].join('\n');
+
+  const chSection = fmtGroup('变更符号', b.changedSymbols, cs =>
+    `- ${cs.name} · ${loc(cs.file, cs.line)} · ${cs.changeKindZh || '变更'}`);
+  const ucSection = fmtGroup('未核对调用', b.uncheckedCalls, u =>
+    `- ${u.callerName} → ${u.calleeName} · ${loc(u.file, u.line)} · ${u.confidence != null ? Math.round(u.confidence * 100) + '%' : '未知置信度'} · ${u.reason || 'calls'}`);
+  const tSection = fmtGroup('推荐测试', b.testItems, t =>
+    `- ${t.name} · ${loc(t.file, t.line)}`);
+  const followItems = [...new Set([...(dc.reviewChecklist || []), ...(dc.recommendedFollowups || [])].map(String))];
+  const fSection = fmtGroup('CLI 复核建议', followItems, s => `- ${s}`);
+  const limitSection = [
+    '### 静态分析限制',
+    '- 调用关系来自静态启发式分析，非编译器、运行时或测试覆盖率证明；请结合源码审查与实际测试确认后再提交。'
+  ].join('\n');
+
+  let md = [head, chSection, ucSection, tSection, fSection, limitSection].join('\n\n');
+  if (rootAbs && rootAbs.length > 3) md = md.split(rootAbs).join('<root>');
+  return md;
+}
+
+async function copyEvidencePackage() {
+  const md = buildEvidenceMarkdown();
+  if (!md) {
+    showToast('请先运行「查本地改动」生成审查数据', 'warn');
+    return false;
+  }
+  const okCopy = await copyTextToClipboard(md);
+  showToast(
+    okCopy ? '已复制提交前证据包 Markdown（已排除已核对项），可直接粘贴给 AI' : '复制失败：浏览器未授予剪贴板权限',
+    okCopy ? '' : 'warn'
+  );
+  return okCopy;
+}
+
 /* ==================== 真实 detect-changes ==================== */
 async function runDetectChanges() {
   if (state.dcRunning) return;
@@ -990,6 +1942,7 @@ async function runDetectChanges() {
     openProjectPopover();
     return;
   }
+  const modelAtStart = state.model;
   const root = state.model.meta.root;
   const language = state.model.meta.language || 'auto';
   if (!root || String(root).startsWith('<')) {
@@ -997,14 +1950,27 @@ async function runDetectChanges() {
     return;
   }
 
+  const sid = state.currentSnapshotId || (state.model.meta && state.model.meta.id);
+  const snapshotId = (sid && !String(sid).startsWith('local:')) ? String(sid) : undefined;
+
   state.dcRunning = true;
+  const seq = ++state.dcSeq;
   const btn = $('btnDetectChanges');
   btn.disabled = true;
   btn.textContent = '检查中…';
 
   try {
-    const dcRaw = await api.detectChanges({ root, language, scope: 'all' });
-    const dc = applyDetectChanges(dcRaw, state.model);
+    const dcRaw = await api.detectChanges({ root, language, scope: 'all', snapshotId });
+    // 快照已切换或已有更新一轮检查：迟到响应绝不覆盖当前画面
+    if (state.model !== modelAtStart || seq !== state.dcSeq) return;
+
+    // 先把全量 impact 节点登记进内存 model，保证 3,200 主图外真实节点可建实体星、参与星环与列表渲染
+    if (dcRaw && dcRaw.impact && Array.isArray(dcRaw.impact.nodes)) {
+      for (const n of dcRaw.impact.nodes) {
+        if (n && n.id) ensureRemoteNodeRegistered(state.model, n, n.id);
+      }
+    }
+    const dc = applyDetectChanges(dcRaw, modelAtStart);
     state.detectChanges = dc;
 
     // 重新计算星点静态抽样优先级，让 Git 变更符号优先进入星环亮星池（位置仍由节点 id 确定性决定）
@@ -1017,22 +1983,44 @@ async function runDetectChanges() {
       if (!curChanged) nextFocalId = dc.symbolNodeIds[0];
     }
 
+    // 先恢复普通焦点展示（保留随后要设置的冲击波聚光），再按命中/干净分支设置抽屉与聚光
+    if (nextFocalId) focusTarget(nextFocalId, { keepFilter: false, keepSpotlight: true });
+    buildQuickList();
+
     if (hasChanges) {
       btn.classList.add('has-git');
-      showToast(`Git 改动风险：${dc.riskLabel} · ${dc.changedFileCount} 个改动文件 · ${dc.changedSymbolCount} 个变更符号`);
+      setView(0);
+      setDrawerOpen(true, { silent: true });
+      if (dc.impact) {
+        state.drawerMode = 'impact';
+        syncDrawerModeUi();
+        const b = getImpactBundle();
+        applyImpactSpotlight(b);
+        renderImpactPanel();
+        showToast(`提交前冲击波：${b.changedIds.length} 个变更符号 · 1 跳 ${b.hop1.length} · 2 跳 ${b.hop2.length} · Git ${dc.riskLabel}`);
+      } else {
+        state.drawerMode = 'symbol';
+        clearSpotlightState();
+        syncDrawerModeUi();
+        showToast(`Git 改动风险：${dc.riskLabel} · ${dc.changedFileCount} 个改动文件（缺少全量索引，未叠加 2 跳冲击波）`, 'warn');
+      }
       if (!dc.symbolNodeIds.length) {
-        showToast(`检测到 ${dc.changedFileCount} 个文件改动（未映射到代码符号，如文档/配置）· 风险 ${dc.riskLabel}`);
+        showToast(`检测到 ${dc.changedFileCount} 个文件改动（未映射到本地符号）· 风险 ${dc.riskLabel}`, 'warn');
       }
     } else {
-      showToast('当前目录没有未提交的 Git 改动');
       btn.classList.remove('has-git');
+      state.drawerMode = 'symbol';
+      clearSpotlightState();
+      renderRightPanel();
+      renderFilterUi();
+      syncDrawerModeUi();
+      showToast('当前目录没有未提交的 Git 改动，已恢复正常星环');
     }
-
-    if (nextFocalId) focusTarget(nextFocalId, { keepFilter: false });
-    buildQuickList();
     renderGitBlocks();
     renderTabsAndList();
+    updateDrawerToggleBadge();
   } catch (err) {
+    if (state.model !== modelAtStart || seq !== state.dcSeq) return;
     const msg = (err && err.message) || '未知错误';
     const hint = (err && err.hint) || '';
     const combined = `${msg} ${hint}`;
@@ -1045,9 +2033,11 @@ async function runDetectChanges() {
       showToast(`检查本地改动失败：${msg}`, 'err');
     }
   } finally {
-    state.dcRunning = false;
-    btn.disabled = false;
-    btn.textContent = '查本地改动';
+    if (seq === state.dcSeq) {
+      state.dcRunning = false;
+      btn.disabled = false;
+      btn.textContent = '查本地改动';
+    }
   }
 }
 
@@ -1581,6 +2571,16 @@ function runSearch(q) {
 function chooseSearchResult(i) {
   const m = state.searchMatches[i];
   if (!m) return;
+  // B1 终点选择拦截：必须在原有 setView(0) 之前处理，保留起点 A 不覆盖焦点
+  if (state.pathFromId) {
+    const fromId = state.pathFromId;
+    exitPathTargetPick();
+    $('searchDrop').classList.remove('open');
+    $('searchInput').value = '';
+    $('searchInput').blur();
+    tracePathBetween(fromId, m.id);
+    return;
+  }
   $('searchDrop').classList.remove('open');
   $('searchInput').value = '';
   $('searchInput').blur();
@@ -1627,6 +2627,7 @@ function bindSearch() {
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
+      exitPathTargetPick();
       $('searchDrop').classList.remove('open');
       inp.blur();
     }
@@ -1637,15 +2638,59 @@ function bindSearch() {
 function bindEvents() {
   $('btnViewTorus').addEventListener('click', () => setView(0));
   $('btnViewFlow').addEventListener('click', () => setView(1));
+  const auditNavBtn = $('btnViewAudit');
+  if (auditNavBtn) {
+    auditNavBtn.addEventListener('click', () => {
+      if (state.drawerOpen && state.drawerMode === 'audit') {
+        setDrawerOpen(false);
+        return;
+      }
+      if (state.view !== 0) setView(0);
+      runAudit();
+    });
+  }
+  const quickTraceBtn = $('btnQuickTracePath');
+  if (quickTraceBtn) {
+    quickTraceBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!state.analysis) return;
+      runTraceFromCurrent();
+    });
+  }
+  const quickPickBtn = $('btnQuickPickTarget');
+  if (quickPickBtn) {
+    quickPickBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!state.analysis) return;
+      startPathTargetPick();
+    });
+  }
   $('btnOpenFlow').addEventListener('click', () => {
     if (!state.model) return;
     setView(1);
   });
-  $('btnToggleDrawer').addEventListener('click', () => setDrawerOpen(!state.drawerOpen));
+  $('btnToggleDrawer').addEventListener('click', () => {
+    if (state.drawerOpen && state.drawerMode !== 'symbol') {
+      state.drawerMode = 'symbol';
+      syncDrawerModeUi();
+      return;
+    }
+    if (!state.drawerOpen) {
+      state.drawerMode = 'symbol';
+      syncDrawerModeUi();
+    }
+    setDrawerOpen(!state.drawerOpen);
+  });
   $('btnCloseDrawer').addEventListener('click', () => setDrawerOpen(false));
   $('btnOpenDetail').addEventListener('click', (e) => {
     e.stopPropagation();
+    state.drawerMode = 'symbol';
+    syncDrawerModeUi();
     setDrawerOpen(true);
+  });
+  $('btnViewFocalSource').addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleFocalSource();
   });
   $('flyinPill').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1734,8 +2779,48 @@ function bindEvents() {
   });
 
   bindChecklistEvents();
+  bindAuditPanelEvents();
   bindSearch();
   bindDragAndDrop();
+
+  $('gitStrip').addEventListener('click', (e) => {
+    const btn = e.target.closest('#btnCopyEvidence');
+    if (!btn) return;
+    e.stopPropagation();
+    copyEvidencePackage();
+  });
+  $('impactPanel').addEventListener('click', (e) => {
+    const chk = e.target.closest('[data-impact-check]');
+    if (chk) {
+      e.stopPropagation();
+      toggleStableCheck(chk.dataset.impactCheck);
+      return;
+    }
+    if (e.target.closest('#impactClearSpot')) {
+      e.stopPropagation();
+      clearSpotlightState();
+      showToast('已退出冲击波聚光');
+      return;
+    }
+    if (e.target.closest('#impactReapplySpot')) {
+      e.stopPropagation();
+      if (state.detectChanges && state.detectChanges.impact) {
+        setView(0);
+        applyImpactSpotlight(getImpactBundle());
+        renderImpactPanel();
+      }
+      return;
+    }
+    const focusRow = e.target.closest('[data-imp-focus]');
+    if (focusRow) {
+      e.stopPropagation();
+      const id = focusRow.dataset.impFocus;
+      if (id && state.model) {
+        focusTarget(id);
+        setView(0);
+      }
+    }
+  });
 
   // 点击外部关闭浮层
   document.addEventListener('click', (e) => {
@@ -1754,9 +2839,10 @@ function bindEvents() {
       const dropOpen = $('searchDrop').classList.contains('open');
       const searchFocused = document.activeElement === $('searchInput');
       e.preventDefault();
-      if (popOpen || quickOpen || dropOpen || searchFocused) {
+      if (popOpen || quickOpen || dropOpen || searchFocused || state.pathFromId) {
         closeProjectPopover();
         closeQuickMenu();
+        exitPathTargetPick();
         $('searchDrop').classList.remove('open');
         if (searchFocused) $('searchInput').blur();
         return;
@@ -1928,11 +3014,55 @@ window.__observatory = {
       dcChangedSymbols: state.detectChanges ? state.detectChanges.changedSymbolCount : null,
       dcReviewChecklistCount: state.detectChanges ? state.detectChanges.reviewChecklist.length : 0,
       chordCount: a ? a.chords.length : 0,
-      allItemsCount: a ? a.allItems.length : 0
+      allItemsCount: a ? a.allItems.length : 0,
+      drawerMode: state.drawerMode,
+      spotlight: state.spotlight ? { ...state.spotlight } : null,
+      pathFromId: state.pathFromId,
+      pathChain: state.pathChain ? {
+        mode: state.pathChain.mode,
+        fromId: state.pathChain.fromId,
+        toId: state.pathChain.toId,
+        nodeIds: (state.pathChain.nodes || []).map(n => n.id),
+        edgeCount: (state.pathChain.edges || []).length
+      } : null,
+      impactInfo: state.detectChanges && state.detectChanges.impact ? {
+        matchedIds: state.detectChanges.impact.matchedIds || [],
+        hop1Count: (state.detectChanges.impact.hop1 || []).length,
+        hop2Count: (state.detectChanges.impact.hop2 || []).length,
+        nodeCount: (state.detectChanges.impact.nodes || []).length,
+        edgeCount: (state.detectChanges.impact.edges || []).length
+      } : null,
+      auditLoading: state.auditLoading,
+      auditError: state.auditError || '',
+      auditCounts: state.auditResult ? {
+        cycles: (state.auditResult.cycles || []).length,
+        hubs: (state.auditResult.hubs || []).length,
+        risks: (state.auditResult.risks || []).length,
+        islands: (state.auditResult.islands || []).length
+      } : null
     };
   },
-  getTorusDebug() { return torus.getDebug(); },
+  getTorusDebug() { return torus.getDebugInfo(); },
   getFlowDebug() { return flow.getDebug(); },
+  getAuditResult() { return state.auditResult; },
+  runAudit() { return runAudit(); },
+  spotlightAuditItem(kind, idx) { return spotlightAuditItem(kind, idx); },
+  clearSpotlight() { clearSpotlightState(); renderAuditPanel(); },
+  startPathTargetPick() { startPathTargetPick(); },
+  tracePath(fromId, toId) { return fetchAndApplyPath({ from: fromId, to: toId }); },
+  traceFrom(fromId) { return fetchAndApplyPath({ from: fromId || (state.analysis && state.analysis.focal.id) }); },
+  clearPath() { clearPathChain(); },
+  runDetectChanges() { return runDetectChanges(); },
+  buildEvidenceMarkdown() { return buildEvidenceMarkdown(); },
+  copyEvidencePackage() { return copyEvidencePackage(); },
+  getImpactBundle() {
+    const b = getImpactBundle();
+    return {
+      changedIds: b.changedIds, hop1: b.hop1, hop2: b.hop2,
+      uncheckedCalls: b.uncheckedCalls.map(u => ({ key: u.key, source: u.source, target: u.target, category: u.category })),
+      testIds: b.testItems.map(t => t.id)
+    };
+  },
   search(q) { return computeSearchMatches(q).map(m => ({ id: m.id, name: m.name, file: m.file, line: m.line, type: m.type })); },
   focusNode(id, opts) { focusTarget(id, opts || {}); },
   setDrawerOpen(open) { setDrawerOpen(open); },

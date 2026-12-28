@@ -115,6 +115,7 @@
     <nav class="view-switch" aria-label="主视图切换">
       <button id="btnViewTorus" class="view-btn active" type="button" aria-selected="true" title="快捷键 Tab：切换视图">全景星环</button>
       <button id="btnViewFlow" class="view-btn" type="button" aria-selected="false" title="快捷键 Tab：切换视图">调用流向<span class="tab-hint">Tab</span></button>
+      <button id="btnViewAudit" class="view-btn" type="button" aria-pressed="false" title="一键架构体检：模块互调环、高扇入爆炸半径枢纽、边界雷区与疑似孤岛">架构体检</button>
     </nav>
 
     <div class="right-zone">
@@ -210,6 +211,8 @@
               <div class="right-sections" id="flowRightSecs"></div>
             </div>
           </div>
+          <!-- 最短调用链 / 入口与 FFI 追踪链路分支（保留横向滚动，不挤进三列焦点辐射 SVG） -->
+          <div class="flow-chain-wrap" id="flowChainWrap" style="display:none;"></div>
           <button class="flow-retarget" id="btnFlowRetarget" type="button"></button>
         </div>
       </div>
@@ -253,10 +256,20 @@
         <div class="hop2-line" id="spHop2Line" style="display:none;" title="从当前焦点的直接上下游再向外一跳的真实间接波及节点">
           <span class="hop2-dot"></span><span>2 跳间接波及</span><strong id="spHop2Count">0</strong>
         </div>
+        <div class="sp-action-row">
+          <button type="button" class="sp-action-chip" id="btnViewFocalSource" title="在抽屉中预览焦点定义位置前后 15 行源码">‹/› 查看源码</button>
+          <button type="button" class="sp-action-chip" id="btnQuickTracePath" title="从当前焦点一键追踪最近入口或跨语言 FFI 边界">⇢ 追入口/FFI</button>
+          <button type="button" class="sp-action-chip" id="btnQuickPickTarget" title="选择任意目标符号，追踪 A → B 最短调用链">◎ 选终点</button>
+        </div>
+        <div class="sp-src-pos-line"><span class="sp-src-pos" id="spSrcPos"></span></div>
+        <div class="sp-src-box" id="spInlineSourceBox" style="display:none;"></div>
       </div>
 
       <!-- detect-changes 真实汇总条（仅在运行后出现） -->
       <div class="git-strip" id="gitStrip" style="display:none;" title=""></div>
+
+      <!-- 提交前冲击波清单（drawerMode = impact 时展示，保留上方 #gitStrip 与「复制证据包」入口） -->
+      <div class="impact-panel" id="impactPanel" style="display:none;"></div>
 
       <div class="metric-row">
         <div class="mtile" title="焦点与直接上下游节点共同涉及的去重源文件数"><div class="mtile-num" id="mFiles">0</div><div class="mtile-lbl">波及文件</div></div>
@@ -295,6 +308,9 @@
         <div class="git-box" id="gitBox" style="display:none;"></div>
         <div class="cl-list" id="clList"></div>
       </div>
+
+      <!-- 一键架构体检结果面板（drawerMode = audit 时替代符号详情区，抽屉宽度保持 348px） -->
+      <div class="audit-panel" id="auditPanel" style="display:none;"></div>
 
       <div class="sp-footer" id="spFooter">静态分析结果，非编译器/运行时证明</div>
     </aside>

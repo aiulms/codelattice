@@ -45,6 +45,12 @@ export class FlowView {
     this.onRetarget = opts.onRetarget || (() => {});
     this.onShowMore = opts.onShowMore || (() => {});
     this.onPulseItem = opts.onPulseItem || (() => {});
+    this.onPathAction = opts.onPathAction || (() => {});
+
+    this.flowColsEl = this.flowStage.querySelector('#flowCols');
+    this.chainWrap = opts.flowChainWrap || this.flowStage.querySelector('#flowChainWrap');
+    this.path = null;      // 当前激活链路 { mode, fromId, toId, nodes, edges }；非空时走独立链路分支
+    this.picking = false;  // 是否正在顶栏搜索框选择调用终点
 
     this.active = false;
     this.analysis = null;
@@ -65,10 +71,33 @@ export class FlowView {
     });
 
     this.flowStage.addEventListener('click', (e) => {
+      const opBtn = e.target.closest('[data-path-op]');
+      if (opBtn) {
+        e.stopPropagation();
+        this.onPathAction(opBtn.dataset.pathOp);
+        return;
+      }
+      const chainNode = e.target.closest('.chain-node[data-chain-idx]');
+      if (chainNode) {
+        e.stopPropagation();
+        const idx = parseInt(chainNode.dataset.chainIdx, 10) || 0;
+        this._selectChainCard(`chain:${idx}`);
+        return;
+      }
       if (e.target === this.flowStage || e.target === this.flowSvg || e.target.id === 'flowCols') {
         this.selectedKey = null;
         this.updateFlowHighlight();
       }
+    });
+
+    this.flowStage.addEventListener('dblclick', (e) => {
+      const chainNode = e.target.closest('.chain-node[data-chain-idx]');
+      if (!chainNode) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const idx = parseInt(chainNode.dataset.chainIdx, 10) || 0;
+      const info = this.cards.get(`chain:${idx}`);
+      if (info && info.otherId) this.onRetarget(info.otherId, info.name);
     });
 
     window.addEventListener('resize', () => {
@@ -107,6 +136,127 @@ export class FlowView {
     this.updateFlowHighlight();
   }
 
+  /** 设置 / 清除链路追踪结果；非空时切换为可横向滚动链路分支，Tab 往返仍由本字段驱动保留 */
+  setPath(pathObj) {
+    this.path = pathObj || null;
+    this.selectedKey = null;
+    this.btnRetarget.classList.remove('show');
+    this.update(this.analysis);
+  }
+
+  setPicking(v) {
+    this.picking = !!v;
+    const label = this.picking ? '选择终点中…（Esc 取消）' : '选择终点 →';
+    this.flowStage.querySelectorAll('[data-path-op="choose-target"]').forEach(btn => {
+      btn.textContent = label;
+      btn.classList.toggle('picking', this.picking);
+    });
+  }
+
+  _pathOpsHtml(extraClass = '') {
+    return `
+      <button type="button" class="flow-op-link ${this.picking ? 'picking' : ''} ${extraClass}" data-path-op="choose-target" title="以当前焦点为起点 A，在顶栏搜索框选择终点 B，追踪最短真实 CALLS 链路">${this.picking ? '选择终点中…（Esc 取消）' : '选择终点 →'}</button>
+      <button type="button" class="flow-op-link" data-path-op="trace-entry" title="沿全量真实 CALLS 反向追最近入口，或正向追最近 FFI 边界（6 跳内）">追到入口 / FFI</button>`;
+  }
+
+  _selectChainCard(key) {
+    this.selectedKey = key;
+    for (const [k, info] of this.cards.entries()) {
+      if (info.el) info.el.classList.toggle('sel', k === key);
+    }
+    const info = this.selectedKey ? this.cards.get(this.selectedKey) : null;
+    if (info && info.otherId && info.side === 'chain') {
+      this.btnRetarget.textContent = `设为当前焦点：${info.name.length > 20 ? info.name.slice(0, 20) + '…' : info.name} →`;
+      this.btnRetarget.title = `把 ${info.name}（${info.fileLine || ''}）设为当前焦点`;
+      this.btnRetarget.classList.add('show');
+    } else {
+      this.btnRetarget.classList.remove('show');
+    }
+  }
+
+  _renderChain() {
+    const p = this.path;
+    const nodes = p.nodes || [];
+    const edges = p.edges || [];
+    this.cards.clear();
+    this.edges = [];
+    this.hoverKey = null;
+    this.layoutDirty = false;
+    this.flowSvg.innerHTML = '';
+    this.flowSvg.style.display = 'none';
+    if (this.flowColsEl) this.flowColsEl.style.display = 'none';
+    this.flowCallers.innerHTML = '';
+    this.flowHeroCol.innerHTML = '';
+    this.flowRightSecs.innerHTML = '';
+    if (this.flowLeftTitle) this.flowLeftTitle.textContent = '';
+    if (this.flowRightTitle) this.flowRightTitle.textContent = '';
+
+    const modeTitle = p.mode === 'entry' ? '追到最近入口' : (p.mode === 'ffi' ? '追到 FFI 边界' : '最短调用路径');
+    const modeSub = p.mode === 'entry'
+      ? '反向最近入口（按真实调用方向展示）'
+      : (p.mode === 'ffi' ? '正向最近 FFI 边界' : '沿真实 CALLS 出边最短路径');
+
+    const parts = [];
+    nodes.forEach((n, i) => {
+      const id = n.id;
+      const label = n.label || n.name || id;
+      const loc = n.file ? `${n.file}${n.line ? ':' + n.line : ''}` : '外部符号';
+      let tag = i > 0 && i < nodes.length - 1 ? `第 ${i} 跳` : '起点 A';
+      if (i === 0) tag = p.mode === 'entry' ? '入口' : '起点 A';
+      else if (i === nodes.length - 1) tag = p.mode === 'entry' ? '当前焦点' : (p.mode === 'ffi' ? 'FFI 边界' : '终点 B');
+      else if (n.ffi) tag = `第 ${i} 跳 · FFI`;
+      const cls = ['chain-node'];
+      if (i === 0) cls.push('cn-start');
+      if (i === nodes.length - 1) cls.push('cn-end');
+      if (p.mode === 'entry' && i === 0) cls.push('cn-entry');
+      if (p.mode === 'ffi' && i === nodes.length - 1) cls.push('cn-ffi');
+      const ckey = `chain:${i}`;
+      parts.push(`<button type="button" class="${cls.join(' ')}" data-chain-idx="${i}" data-nodeid="${escapeHtml(id)}" title="${escapeHtml(label + '\n' + loc)}">
+        <div class="cn-tag">${escapeHtml(tag)}</div>
+        <div class="cn-name">${escapeHtml(label)}</div>
+        <div class="cn-file">${escapeHtml(loc)}</div>
+      </button>`);
+      if (i < nodes.length - 1) {
+        let e = edges[i];
+        if (!e || e.source !== id || e.target !== nodes[i + 1].id) {
+          e = edges.find(ed => ed && ed.source === id && ed.target === nodes[i + 1].id) || null;
+        }
+        const conf = e && typeof e.confidence === 'number' ? `${Math.round(e.confidence * 100)}%` : '';
+        const reason = e ? (e.reason || 'calls') : '';
+        parts.push(`<div class="chain-step-arrow" title="${escapeHtml(`真实 CALLS · ${conf}${conf ? ' · ' : ''}${reason}`)}">
+          <span class="csa-meta">${escapeHtml(conf || 'CALLS')}</span>
+          <span class="csa-line">→</span>
+        </div>`);
+      }
+    });
+
+    this.chainWrap.innerHTML = `
+      <div class="flow-chain-head">
+        <div class="fch-left">
+          <div class="fch-title">${escapeHtml(modeTitle)}<span class="fch-hop">${edges.length} 跳 · ${nodes.length} 个节点</span></div>
+          <div class="fch-sub">${escapeHtml(modeSub)} · 悬停箭头查看置信度与原因，Tab 切回星环查看连续光轨</div>
+        </div>
+        <div class="flow-chain-ops">
+          ${this._pathOpsHtml()}
+          <button type="button" class="flow-op-link muted" data-path-op="clear-path" title="清除当前链路并返回普通三列调用流向">清除链路</button>
+        </div>
+      </div>
+      <div class="flow-chain-scroll">
+        <div class="flow-chain-track">${parts.join('')}</div>
+      </div>`;
+    this.chainWrap.style.display = 'flex';
+
+    nodes.forEach((n, i) => {
+      const el = this.chainWrap.querySelector(`[data-chain-idx="${i}"]`);
+      const label = n.label || n.name || n.id;
+      this.cards.set(`chain:${i}`, {
+        key: `chain:${i}`, el, otherId: n.id, side: 'chain', cat: 'confirmed',
+        name: label, fileLine: n.file ? `${n.file}${n.line ? ':' + n.line : ''}` : ''
+      });
+    });
+    this.btnRetarget.classList.remove('show');
+  }
+
   /** 依据最新真实 analysis 重建三列卡片与 SVG 连线 */
   update(analysis) {
     this.analysis = analysis;
@@ -115,6 +265,18 @@ export class FlowView {
     this.selectedKey = null;
     this.hoverKey = null;
     this.btnRetarget.classList.remove('show');
+
+    if (this.path && Array.isArray(this.path.nodes) && this.path.nodes.length) {
+      this._renderChain();
+      return;
+    }
+
+    if (this.chainWrap) {
+      this.chainWrap.style.display = 'none';
+      this.chainWrap.innerHTML = '';
+    }
+    if (this.flowColsEl) this.flowColsEl.style.display = '';
+    this.flowSvg.style.display = '';
 
     if (!analysis) {
       this.flowCallers.innerHTML = '<div class="cl-empty">暂无焦点符号。</div>';
@@ -151,8 +313,12 @@ export class FlowView {
       this._registerCard(key, el, it, 'left', it.category, it.otherId);
     });
 
-    // 2) 中列：当前选中符号真实档案（绝不伪造 diff 行）
+    // 2) 中列：当前选中符号真实档案（绝不伪造 diff 行），下方挂无框路径追踪文字操作
     this.flowHeroCol.innerHTML = this._heroHtml(analysis);
+    const opsDiv = document.createElement('div');
+    opsDiv.className = 'flow-path-ops';
+    opsDiv.innerHTML = this._pathOpsHtml();
+    this.flowHeroCol.appendChild(opsDiv);
     const heroEl = this.flowHeroCol.querySelector('#flowHeroCard');
     this.cards.set('hero:0', { key: 'hero:0', el: heroEl, isHero: true, cat: 'all', name: focal.name, otherId: focal.id });
     if (heroEl) {
@@ -342,6 +508,7 @@ export class FlowView {
   }
 
   layoutFlowSvgEdges() {
+    if (this.path) { this.layoutDirty = false; return; }
     const sr = this.flowStage.getBoundingClientRect();
     const W = sr.width, H = sr.height;
     if (W < 10 || H < 10) return;
@@ -406,6 +573,12 @@ export class FlowView {
   }
 
   updateFlowHighlight() {
+    if (this.path) {
+      for (const [k, info] of this.cards.entries()) {
+        if (info.el) info.el.classList.toggle('sel', k === this.selectedKey);
+      }
+      return;
+    }
     const activeKey = this.hoverKey || this.selectedKey;
     for (const [key, info] of this.cards.entries()) {
       if (!info.el) continue;
@@ -467,7 +640,26 @@ export class FlowView {
   }
 
   getDebug() {
+    if (this.path) {
+      return {
+        chainActive: true,
+        chainMode: this.path.mode || null,
+        chainNodeIds: (this.path.nodes || []).map(n => n.id),
+        chainHopCount: (this.path.edges || []).length,
+        picking: this.picking,
+        cardCount: 0,
+        edgeCount: 0,
+        selectedKey: this.selectedKey,
+        leftNames: [],
+        rightNames: []
+      };
+    }
     return {
+      chainActive: false,
+      chainMode: null,
+      chainNodeIds: [],
+      chainHopCount: 0,
+      picking: this.picking,
       cardCount: this.cards.size - 1,
       edgeCount: this.edges.length,
       selectedKey: this.selectedKey,

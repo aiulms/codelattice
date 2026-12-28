@@ -25,6 +25,21 @@ const ALPHA_LEVELS = 16;
 const RADAR_DURATION_MS = 650;
 const catKey = (c) => (c === 0 ? 'confirmed' : (c === 1 ? 'candidate' : 'boundary'));
 
+/** 将 #rrggbb 转为聚光分层点/边样式；非 hex 返回 null 走默认 tone */
+function hexToSpotStyle(hex) {
+  const m = /^#([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const dr = Math.round(r * 0.35 + 255 * 0.65), dg = Math.round(g * 0.35 + 255 * 0.65), db = Math.round(b * 0.35 + 255 * 0.65);
+  return {
+    core: `rgba(${r},${g},${b},0.96)`,
+    glow: `rgba(${r},${g},${b},0.24)`,
+    dot: `rgb(${dr},${dg},${db})`,
+    ring: `rgba(${r},${g},${b},0.80)`
+  };
+}
+
 export class TorusCanvas {
   constructor(opts) {
     this.canvas = opts.canvas;
@@ -54,7 +69,7 @@ export class TorusCanvas {
       alpha: new Float32Array(this.N), size: new Float32Array(this.N), u: new Float32Array(this.N),
       sector: new Uint8Array(this.N), hub: new Uint8Array(this.N), active: new Uint8Array(this.N),
       ambient: new Uint8Array(this.N), palK: new Uint8Array(this.N),
-      relief: new Float32Array(this.N), deg: new Float32Array(this.N),
+      relief: new Float32Array(this.N), deg: new Float32Array(this.N), depW: new Float32Array(this.N),
       cr: new Uint8Array(this.N), cg: new Uint8Array(this.N), cb: new Uint8Array(this.N),
       nodeId: new Array(this.N).fill(null)
     };
@@ -81,6 +96,7 @@ export class TorusCanvas {
 
     this.roadsignEls = [];
     this.rays = [];
+    this.spotlight = null;
     this.curveCache = [];
     this.curveEndCache = [];
     this.hop2Rays = [];
@@ -187,6 +203,7 @@ export class TorusCanvas {
     this.P.nodeId.fill(null);
     this.starIndexByNodeId.clear();
     this.rays = [];
+    this.spotlight = null;
     this.curveCache = [];
     this.curveEndCache = [];
     this.hop2Rays = [];
@@ -226,6 +243,7 @@ export class TorusCanvas {
       P.active[i] = 1;
       P.ambient[i] = st.isAmbient ? 1 : 0;
       P.relief[i] = st.relief || 0;
+      P.depW[i] = st.depWeight || 0;
       P.deg[i] = st.degree != null ? st.degree : 0;
       const mixT = st.mixT == null ? 0.5 : st.mixT;
       P.palK[i] = Math.round(mixT * (PAL_N - 1));
@@ -286,7 +304,11 @@ export class TorusCanvas {
       const shortLbl = sec.shortLabel || sec.label;
       el.dataset.shortLabel = shortLbl;
       el.dataset.fullLabel = fullLbl;
-      el.title = `${fullLbl}（${sec.count} 个节点）\n单击聚焦该模块 · 双击飞入该代码邻域`;
+      el.dataset.depWeight = String(sec.depWeight || 0);
+      el.dataset.depTotal = String(sec.transitiveDependents || 0);
+      const depN = sec.transitiveDependents || 0, depX = sec.directDependents || 0, depY = Math.max(0, depN - depX);
+      const depTip = depN > 0 ? `\n被 ${depN} 个模块/项目依赖（直接 ${depX} · 间接 ${depY}）` : '';
+      el.title = `${fullLbl}（${sec.count} 个节点）${depTip}\n单击聚焦该模块 · 双击飞入该代码邻域`;
       el.innerHTML = `<span class="rs-dot" style="background:${sec.c0};color:${sec.c0};"></span><span class="rs-name">${escapeHtml(shortLbl)}</span><span class="rs-underline" style="background:${sec.c0};"></span>`;
       el.addEventListener('click', () => {
         if (this.view.flyInSector >= 0) this.exitFlyIn(true);
@@ -380,11 +402,13 @@ export class TorusCanvas {
       if (!P.active[idx]) { chosen = idx; break; }
     }
     if (chosen < 0) {
+      const spIds = this.spotlight ? this.spotlight.protectedIds : null;
       for (let k = 0; k < CONTEXT_SLOTS; k++) {
         const idx = this.contextSlotStart + k;
         if (idx >= this.N) break;
         const occ = P.nodeId[idx];
-        if (!occ || !protectedIds.has(occ)) { chosen = idx; break; }
+        // 聚光受保护星点与普通焦点受保护星点都不允许被抢占，保护 allStarToStar 与聚光真实端点
+        if (!occ || (!protectedIds.has(occ) && (!spIds || !spIds.has(occ)))) { chosen = idx; break; }
       }
     }
     if (chosen < 0) return -1;
@@ -404,6 +428,7 @@ export class TorusCanvas {
     P.sector[chosen] = st.sector; P.hub[chosen] = 1;
     P.active[chosen] = 1; P.ambient[chosen] = 0;
     P.relief[chosen] = st.relief || 0;
+    P.depW[chosen] = st.depWeight || 0;
     P.deg[chosen] = st.degree != null ? st.degree : 0;
     P.palK[chosen] = Math.round(st.mixT * (PAL_N - 1));
     const c = mixRgb(sec.rgb0, sec.rgb1, st.mixT);
@@ -448,7 +473,8 @@ export class TorusCanvas {
       const idx = this.contextSlotStart + k;
       if (idx >= this.N) break;
       const occ = P.nodeId[idx];
-      if (occ && !protectedIds.has(occ)) {
+      const inSpotlight = this.spotlight && this.spotlight.protectedIds.has(occ);
+      if (occ && !protectedIds.has(occ) && !inSpotlight) {
         this.starIndexByNodeId.delete(occ);
         P.active[idx] = 0;
         P.nodeId[idx] = null;
@@ -564,6 +590,150 @@ export class TorusCanvas {
       if (c.viaId) protectedIds.add(c.viaId);
     }
     this._buildHop2Rays(validHop2, protectedIds);
+    this._recomputeActiveCount();
+  }
+
+  /**
+   * 独立聚光入口：只高亮传入的真实节点星与真实边光束，绝不改写普通单焦点 this.rays 语义。
+   * - nodeIds：需要点亮的真实节点 id（疑似孤岛传模块节点 id 列表 + edges=[] 即只亮星不画虚构边）；
+   * - edges：{ source, target } 真实边，每条光轨严格从 source 实体星画到 target 实体星（星对星）；
+   * - tone：amber（互调/边界）/ cyan（边界）/ blue（枢纽汇入）。
+   */
+  setSpotlight(opts = {}) {
+    if (!this.model) return { nodeCount: 0, beamCount: 0 };
+    const P = this.P;
+    const isPathKind = (opts.kind || 'custom') === 'path';
+    const rawNodeIds = Array.isArray(opts.nodeIds) ? opts.nodeIds : [];
+    const rawEdges = Array.isArray(opts.edges) ? opts.edges.slice(0, (opts.kind === 'impact' ? 200 : 120)) : [];
+    const protectedIds = new Set();
+    for (const id of rawNodeIds) { if (id != null && id !== '') protectedIds.add(String(id)); }
+
+    const cleanEdges = [];
+    const seenE = new Set();
+    for (const e of rawEdges) {
+      if (!e || e.source == null || e.target == null) continue;
+      const s = String(e.source), t = String(e.target);
+      if (!s || !t || s === t) continue;
+      const key = `${s}->${t}`;
+      if (seenE.has(key)) continue;
+      seenE.add(key);
+      protectedIds.add(s);
+      protectedIds.add(t);
+      cleanEdges.push({ source: s, target: t, color: typeof e.color === 'string' ? e.color : null });
+    }
+
+    // 分配星槽时的保护集：同时保护当前焦点、rays、hop2 已占用星点，绝不误伤普通 1-hop 星对星结构
+    const allocProtected = new Set(protectedIds);
+    if (this.focalNode && this.focalNode.id) allocProtected.add(this.focalNode.id);
+    for (const r of this.rays) {
+      allocProtected.add(r.otherId);
+      if (P.nodeId[r.srcIdx]) allocProtected.add(P.nodeId[r.srcIdx]);
+      if (P.nodeId[r.dstIdx]) allocProtected.add(P.nodeId[r.dstIdx]);
+    }
+    for (const r of this.hop2Rays) {
+      allocProtected.add(r.otherId);
+      if (r.viaId) allocProtected.add(r.viaId);
+      if (P.nodeId[r.srcIdx]) allocProtected.add(P.nodeId[r.srcIdx]);
+      if (P.nodeId[r.dstIdx]) allocProtected.add(P.nodeId[r.dstIdx]);
+    }
+
+    const idList = Array.from(protectedIds).slice(0, 130);
+    const starIndices = new Set();
+    const idxById = new Map();
+    for (const id of idList) {
+      const idx = this._ensureNodeStar(id, null, allocProtected);
+      if (idx >= 0 && P.active[idx] && P.nodeId[idx] === id && !P.ambient[idx]) {
+        starIndices.add(idx);
+        idxById.set(id, idx);
+      }
+    }
+
+    const starStyles = new Map();
+    const lookupNodeColor = (id) => {
+      const nc = opts.nodeColors;
+      if (!nc) return null;
+      return typeof nc.get === 'function' ? (nc.get(id) || null) : (nc[id] || null);
+    };
+    for (const [id, idx] of idxById.entries()) {
+      const st = hexToSpotStyle(lookupNodeColor(id));
+      if (st) starStyles.set(idx, st);
+    }
+
+    const beams = [];
+    for (const e of cleanEdges) {
+      const srcIdx = this.starIndexByNodeId.get(e.source);
+      const dstIdx = this.starIndexByNodeId.get(e.target);
+      if (srcIdx == null || dstIdx == null || srcIdx === dstIdx) continue;
+      if (!P.active[srcIdx] || !P.active[dstIdx] || P.ambient[srcIdx] || P.ambient[dstIdx]) continue;
+      if (P.nodeId[srcIdx] !== e.source || P.nodeId[dstIdx] !== e.target) continue;
+      const rnd = mulberry32(hashStr(`sp:${e.source}>${e.target}`));
+      beams.push({
+        srcIdx, dstIdx, sourceId: e.source, targetId: e.target,
+        archLift: isPathKind ? (rnd() - 0.5) * 6 : (rnd() - 0.5) * 30,
+        swirl: isPathKind ? (rnd() - 0.5) * 10 : (rnd() - 0.5) * 42,
+        speed: 0.28 + rnd() * 0.28,
+        phase: rnd(),
+        style: hexToSpotStyle(e.color)
+      });
+    }
+
+    this.spotlight = {
+      kind: opts.kind || 'custom',
+      label: opts.label || '',
+      tone: opts.tone || 'amber',
+      protectedIds: new Set(idList),
+      starIndices,
+      beams,
+      starStyles,
+      hasCustomColors: starStyles.size > 0 || beams.some(b => b.style)
+    };
+
+    // 镜头轻转向聚光星群中心扇区（不打断飞入镜头，也不改变焦点节点）
+    if (starIndices.size > 0 && this.view.flyInSector < 0) {
+      let sumCos = 0, sumSin = 0;
+      for (const idx of starIndices) {
+        const ang = P.u[idx] * TAU;
+        sumCos += Math.cos(ang);
+        sumSin += Math.sin(ang);
+      }
+      const meanU = (Math.atan2(sumSin, sumCos) / TAU + 1) % 1;
+      const now = performance.now();
+      this.view.targetYaw = this.view.yaw + wrapAngle((meanU - 0.62) - this.view.yaw);
+      this.view.targetPitch = 0.68;
+      this.view.targetZoom = 1.0;
+      this.targetPanX = 0; this.targetPanY = 0;
+      this.view.spinHoldUntil = now + 5200;
+      const firstIdx = starIndices.values().next().value;
+      if (firstIdx != null && this.sectors[P.sector[firstIdx]]) {
+        this.view.selectedSector = P.sector[firstIdx];
+      }
+    }
+    this._recomputeActiveCount();
+    return { nodeCount: starIndices.size, beamCount: beams.length };
+  }
+
+  /** 清除聚光并回收聚光专用的空闲上下文星槽（保留焦点 / rays / hop2 仍在使用的星点） */
+  clearSpotlight() {
+    if (!this.spotlight) return;
+    this.spotlight = null;
+    const keepIds = new Set();
+    if (this.focalNode && this.focalNode.id) keepIds.add(this.focalNode.id);
+    for (const r of this.rays) keepIds.add(r.otherId);
+    for (const r of this.hop2Rays) {
+      keepIds.add(r.otherId);
+      if (r.viaId) keepIds.add(r.viaId);
+    }
+    const P = this.P;
+    for (let k = 0; k < CONTEXT_SLOTS; k++) {
+      const idx = this.contextSlotStart + k;
+      if (idx >= this.N) break;
+      const occ = P.nodeId[idx];
+      if (occ && !keepIds.has(occ)) {
+        this.starIndexByNodeId.delete(occ);
+        P.active[idx] = 0;
+        P.nodeId[idx] = null;
+      }
+    }
     this._recomputeActiveCount();
   }
 
@@ -915,28 +1085,31 @@ export class TorusCanvas {
       const isSel = s === state.selectedSector;
       const breathe = 0.9 + 0.1 * Math.sin(state.time * 0.7 + s * 1.3);
       const rgb = `${sec.rgb0[0]},${sec.rgb0[1]},${sec.rgb0[2]}`;
+      // B4 反向依赖亮度梯度：被越多模块/项目依赖的扇区星云越通透明亮，0 依赖叶子柔和退后（克制不过曝）
+      const depW = sec.depWeight || 0;
+      const depGlow = 0.55 + depW * 0.75;
 
       // 外层宽晕
-      ctx.strokeStyle = `rgba(${rgb},${((isSel ? 0.048 : 0.030) * breathe * dim).toFixed(4)})`;
-      ctx.lineWidth = isSel ? 74 : 60;
+      ctx.strokeStyle = `rgba(${rgb},${Math.min(0.068, (isSel ? 0.044 : 0.028) * breathe * dim * depGlow).toFixed(4)})`;
+      ctx.lineWidth = (isSel ? 72 : 58) * (0.92 + depW * 0.20);
       ctx.beginPath();
       for (let k = 0; k <= 28; k++) {
         const u = lerp(sec.uStart - 0.01, sec.uEnd + 0.01, k / 28);
         const rr = R_MAJOR + R_MINOR * 0.38;
-        const yy = 8 + 5 * Math.sin(u * 5 + s);
+        const yy = 8 + 5 * Math.sin(u * 5 + s) + depW * 5;
         this._project(rr * Math.cos(u), yy, rr * Math.sin(u), glowPt);
         if (k === 0) ctx.moveTo(glowPt[0], glowPt[1]); else ctx.lineTo(glowPt[0], glowPt[1]);
       }
       ctx.stroke();
 
       // 内层亮雾带
-      ctx.strokeStyle = `rgba(${rgb},${((isSel ? 0.052 : 0.034) * breathe * dim).toFixed(4)})`;
-      ctx.lineWidth = isSel ? 30 : 24;
+      ctx.strokeStyle = `rgba(${rgb},${Math.min(0.078, (isSel ? 0.048 : 0.032) * breathe * dim * depGlow).toFixed(4)})`;
+      ctx.lineWidth = (isSel ? 28 : 22) * (0.90 + depW * 0.24);
       ctx.beginPath();
       for (let k = 0; k <= 28; k++) {
         const u = lerp(sec.uStart + 0.015, sec.uEnd - 0.015, k / 28);
         const rr = R_MAJOR + R_MINOR * 0.32;
-        this._project(rr * Math.cos(u), 11, rr * Math.sin(u), glowPt);
+        this._project(rr * Math.cos(u), 11 + depW * 4, rr * Math.sin(u), glowPt);
         if (k === 0) ctx.moveTo(glowPt[0], glowPt[1]); else ctx.lineTo(glowPt[0], glowPt[1]);
       }
       ctx.stroke();
@@ -945,12 +1118,12 @@ export class TorusCanvas {
       for (let p = 0; p < 2; p++) {
         const u = lerp(sec.uStart + 0.04, sec.uEnd - 0.04, p === 0 ? 0.28 : 0.72);
         const rr = R_MAJOR + (p === 0 ? -8 : 12);
-        this._project(rr * Math.cos(u), 16, rr * Math.sin(u), glowPt);
-        const rad = (isSel ? 92 : 72) * state.zoom * dim;
+        this._project(rr * Math.cos(u), 16 + depW * 6, rr * Math.sin(u), glowPt);
+        const rad = (isSel ? 90 : 70) * (0.90 + depW * 0.22) * state.zoom * dim;
         if (rad < 8) continue;
         const ng = ctx.createRadialGradient(glowPt[0], glowPt[1], 0, glowPt[0], glowPt[1], rad);
-        ng.addColorStop(0, `rgba(${rgb},${(0.040 * dim).toFixed(4)})`);
-        ng.addColorStop(0.55, `rgba(${rgb},${(0.016 * dim).toFixed(4)})`);
+        ng.addColorStop(0, `rgba(${rgb},${Math.min(0.068, 0.032 * (0.60 + depW * 0.85) * dim).toFixed(4)})`);
+        ng.addColorStop(0.55, `rgba(${rgb},${Math.min(0.032, 0.013 * (0.60 + depW * 0.80) * dim).toFixed(4)})`);
         ng.addColorStop(1, `rgba(${rgb},0)`);
         ctx.fillStyle = ng;
         ctx.beginPath(); ctx.arc(glowPt[0], glowPt[1], rad, 0, TAU); ctx.fill();
@@ -958,17 +1131,19 @@ export class TorusCanvas {
     }
     ctx.restore();
 
-    // 1) 外晕放射流线（前后两批深度遮挡，柔光 corona）
+    // 1) 外晕放射流线（前后两批深度遮挡，柔光 corona；按反向依赖 depWeight 拉开克制亮度梯度）
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.lineWidth = 1;
     const coronaPtsA = [0, 0, 0, 0], coronaPtsB = [0, 0, 0, 0], coronaRot = [0, 0, 0];
     for (let s = 0; s < S; s++) {
       const sec = this.sectors[s];
       const dim = this._secDim[s] != null ? this._secDim[s] : 1;
+      const dw = sec.depWeight || 0;
+      const depFactor = 0.56 + dw * 0.68;
+      ctx.lineWidth = 0.82 + dw * 0.32;
       const c = mixRgb(sec.rgb0, sec.rgb1, 0.45);
       for (const pass of [0, 1]) {
-        ctx.strokeStyle = `rgba(${c[0]},${c[1]},${c[2]},${(pass === 0 ? 0.075 * dim : 0.21 * dim).toFixed(4)})`;
+        ctx.strokeStyle = `rgba(${c[0]},${c[1]},${c[2]},${Math.min(0.28, (pass === 0 ? 0.070 : 0.19) * dim * depFactor).toFixed(4)})`;
         ctx.beginPath();
         for (let i = 0; i < this.corona.length; i++) {
           const k = this.corona[i];
@@ -1004,26 +1179,28 @@ export class TorusCanvas {
     const activeOrder = this.orderIdx.subarray(0, writeOrder);
     activeOrder.sort((a, b) => depthArr[a] - depthArr[b]);
 
-    // 3) 高连接度枢纽星三维浮雕星核光晕（高度越高越明亮丰满，低连接叶星柔和）
+    // 3) 高连接度枢纽星三维浮雕星核光晕（只给真正枢纽星加柔光晕，避免千星叠加过曝）
     ctx.globalCompositeOperation = 'lighter';
     for (let n = 0; n < writeOrder; n++) {
       const i = activeOrder[n];
       if (P.ambient[i]) continue;
       const rel = P.relief[i];
+      const dw = P.depW[i];
       const isHub = P.hub[i] || rel >= 11;
       if (!isHub) continue;
       const s = P.sector[i];
       const dim = this._secDim[s] != null ? this._secDim[s] : 1;
+      const spotDim = this.spotlight ? (this.spotlight.starIndices.has(i) ? 1.0 : 0.14) : 1.0;
       const df = clamp((P.depth[i] + 220) / 440, 0.08, 1);
-      const inFocus = s === state.selectedSector ? 1.3 : 1;
-      const r = P.size[i] * this.projScale * 0.9 * (0.8 + df * 0.4);
-      const haloBoost = clamp(rel / 28, 0, 1);
-      const a1 = clamp((0.075 + haloBoost * 0.085) * df * inFocus * dim, 0, 0.5);
+      const inFocus = s === state.selectedSector ? 1.25 : 1;
+      const r = P.size[i] * this.projScale * 0.88 * (0.8 + df * 0.4);
+      const haloBoost = clamp(rel / 28 + dw * 0.22, 0, 1.0);
+      const a1 = clamp((0.065 + haloBoost * 0.085) * df * inFocus * dim * spotDim, 0, 0.26);
       ctx.fillStyle = `rgba(${P.cr[i]},${P.cg[i]},${P.cb[i]},${a1.toFixed(3)})`;
-      ctx.beginPath(); ctx.arc(P.sx[i], P.sy[i], Math.max(2, r * (2.3 + haloBoost * 1.2)), 0, TAU); ctx.fill();
-      const a2 = clamp((0.08 + haloBoost * 0.09) * df * dim, 0, 0.5);
+      ctx.beginPath(); ctx.arc(P.sx[i], P.sy[i], Math.max(2, r * (2.1 + haloBoost * 0.95)), 0, TAU); ctx.fill();
+      const a2 = clamp((0.07 + haloBoost * 0.08) * df * dim * spotDim, 0, 0.24);
       ctx.fillStyle = `rgba(${P.cr[i]},${P.cg[i]},${P.cb[i]},${a2.toFixed(3)})`;
-      ctx.beginPath(); ctx.arc(P.sx[i], P.sy[i], Math.max(1.4, r * 1.15), 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(P.sx[i], P.sy[i], Math.max(1.4, r * 1.12), 0, TAU); ctx.fill();
     }
 
     // 3.5) 全仓环境星丛连线（按扇区颜色分批一次 stroke，220+ 真实跨模块弧线编织整张星环）
@@ -1096,10 +1273,14 @@ export class TorusCanvas {
         a = 0.24 + 0.76 * df;
         if (s === state.selectedSector) a = Math.min(1, a * 1.12);
         else a *= 0.82;
-        if (P.deg[i] <= 1 && P.relief[i] < 5) a *= 0.88; // 低连接叶星略柔和
+        if (P.deg[i] <= 1 && P.relief[i] < 5 && P.depW[i] < 0.2) a *= 0.80; // 低连接叶星略柔和
+        // 按传递反向依赖拉开克制亮度层级：0 依赖叶子柔和退后（0.70×），高依赖底座清晰提亮（1.08×）
+        const secDep = (this.sectors[s] && this.sectors[s].depWeight) || P.depW[i] || 0;
+        a = Math.min(1, a * (0.70 + secDep * 0.38));
         if (i === state.hoverP) a = 1;
         a *= dim;
       }
+      if (this.spotlight) a *= this.spotlight.starIndices.has(i) ? 1.0 : 0.15;
       a = clamp(a, 0, 1);
       P.alpha[i] = a;
       const lvl = Math.round(a * ALPHA_LEVELS);
@@ -1239,8 +1420,11 @@ export class TorusCanvas {
     }
 
     ctx.globalCompositeOperation = 'source-over';
+    // 聚光激活时普通 rays / hop2 仅作 8% 弱背景陪衬（不改写 rays 数据与 allStarToStar 结构），突出聚光/连续路径光轨
+    const spRayMul = this.spotlight ? 0.08 : 1;
     // 对未出现在前 48 条 1-hop 亮束中的桥接星，补一条极细虚线连接 focal -> 桥接星，保证级联链路完整可读
     const drawnBridges = new Set();
+    ctx.globalAlpha = spRayMul;
     ctx.strokeStyle = 'rgba(148,210,255,0.22)';
     ctx.lineWidth = 0.9;
     ctx.setLineDash([3, 4]);
@@ -1261,8 +1445,10 @@ export class TorusCanvas {
       ctx.lineWidth = 0.9;
       ctx.beginPath(); ctx.arc(P.sx[bi], P.sy[bi], 3.6, 0, TAU); ctx.stroke();
     }
+    ctx.globalAlpha = 1;
 
     const filter = state.filter;
+    ctx.globalAlpha = spRayMul;
     for (let cat = 0; cat < 3; cat++) {
       if (filter !== 'all' && filter !== catKey(cat)) continue;
       ctx.strokeStyle = cat === 0 ? 'rgba(186,230,253,0.36)' : (cat === 1 ? 'rgba(251,191,36,0.36)' : 'rgba(94,234,212,0.36)');
@@ -1278,6 +1464,7 @@ export class TorusCanvas {
       }
       if (any2) ctx.stroke();
     }
+    ctx.globalAlpha = 1;
     // 2-hop 柔和终点星火与微光子
     ctx.globalCompositeOperation = 'lighter';
     for (let i = 0; i < this.hop2Rays.length; i++) {
@@ -1285,7 +1472,7 @@ export class TorusCanvas {
       const c = this.hop2CurveCache[i];
       if (!c) continue;
       const st = this._catStyle(r);
-      const dim = filter !== 'all' && filter !== catKey(r.cat) ? 0.14 : 1;
+      const dim = (filter !== 'all' && filter !== catKey(r.cat) ? 0.14 : 1) * spRayMul;
       const ex = c[6], ey = c[7];
       ctx.globalAlpha = 0.15 * dim;
       ctx.fillStyle = st.dot;
@@ -1347,7 +1534,7 @@ export class TorusCanvas {
       const dim = filter !== 'all' && filter !== catKey(cat);
       ctx.strokeStyle = cat === 0 ? 'rgba(180,228,255,0.22)' : (cat === 1 ? 'rgba(251,191,36,0.18)' : (this.boundaryAlert ? 'rgba(255,77,109,0.18)' : 'rgba(45,212,191,0.2)'));
       ctx.lineWidth = dim ? 3 : 5.5;
-      ctx.globalAlpha = dim ? 0.14 : 1;
+      ctx.globalAlpha = (dim ? 0.14 : 1) * spRayMul;
       ctx.beginPath();
       for (let i = 0; i < this.rays.length; i++) {
         const r = this.rays[i];
@@ -1371,6 +1558,7 @@ export class TorusCanvas {
         ctx.lineWidth = cat === 0 ? 1.35 : 1.45;
         ctx.setLineDash(cat === 1 && !checkedPass ? [6, 5] : []);
         ctx.lineDashOffset = cat === 1 ? -state.time * 26 : 0;
+        ctx.globalAlpha = spRayMul;
         ctx.beginPath();
         for (let i = 0; i < this.rays.length; i++) {
           const r = this.rays[i];
@@ -1392,8 +1580,8 @@ export class TorusCanvas {
       const c = this.curveCache[i];
       if (!c) continue;
       const st = this._catStyle(r);
-      const dim = filter !== 'all' && filter !== catKey(r.cat);
-      ctx.globalAlpha = dim ? 0.12 : 1;
+      const dim = (filter !== 'all' && filter !== catKey(r.cat)) || !!this.spotlight;
+      ctx.globalAlpha = dim ? 0.08 : 1;
       const ex = c[6], ey = c[7];
       ctx.fillStyle = st.glow;
       ctx.beginPath(); ctx.arc(ex, ey, r.featured ? 8.2 : 5.8, 0, TAU); ctx.fill();
@@ -1402,13 +1590,13 @@ export class TorusCanvas {
 
       ctx.strokeStyle = st.core;
       ctx.lineWidth = r.featured ? 1.2 : 1;
-      ctx.globalAlpha = dim ? 0.14 : (r.featured ? 0.92 : 0.52);
+      ctx.globalAlpha = this.spotlight ? 0.08 : (dim ? 0.14 : (r.featured ? 0.92 : 0.52));
       ctx.beginPath(); ctx.arc(ex, ey, r.featured ? 5.8 : 4.3, 0, TAU); ctx.stroke();
       if (r.featured && !dim) {
         ctx.globalAlpha = 0.18;
         ctx.beginPath(); ctx.arc(ex, ey, 9.2, 0, TAU); ctx.stroke();
       }
-      ctx.globalAlpha = dim ? 0.12 : 1;
+      ctx.globalAlpha = this.spotlight ? 0.08 : (dim ? 0.12 : 1);
 
       const photons = r.cat === 0 ? 2 : 1;
       for (let k = 0; k < photons; k++) {
@@ -1445,6 +1633,123 @@ export class TorusCanvas {
       ctx.strokeStyle = 'rgba(255,255,255,0.85)';
       ctx.lineWidth = 2;
       ctx.beginPath(); ctx.moveTo(hc[0], hc[1]); ctx.bezierCurveTo(hc[2], hc[3], hc[4], hc[5], hc[6], hc[7]); ctx.stroke();
+    }
+
+    // 5.8) 聚光真实光束与聚光星点（独立叠层，不改写 rays；孤岛 spotlight.beams 为空时只亮星、绝不画虚构边）
+    if (this.spotlight) {
+      const sp = this.spotlight;
+      const tones = {
+        amber: { core: 'rgba(251,191,36,0.96)', glow: 'rgba(251,191,36,0.22)', dot: '#fde68a', ring: 'rgba(251,191,36,0.72)' },
+        cyan: { core: 'rgba(45,212,191,0.96)', glow: 'rgba(45,212,191,0.22)', dot: '#7ef0df', ring: 'rgba(45,212,191,0.72)' },
+        blue: { core: 'rgba(125,211,252,0.97)', glow: 'rgba(56,189,248,0.24)', dot: '#e0f2fe', ring: 'rgba(125,211,252,0.78)' }
+      };
+      const tone = tones[sp.tone] || tones.amber;
+      const spCurves = [];
+      for (let i = 0; i < sp.beams.length; i++) {
+        const b = sp.beams[i];
+        if (!P.active[b.srcIdx] || !P.active[b.dstIdx]) { spCurves.push(null); continue; }
+        if (P.nodeId[b.srcIdx] !== b.sourceId || P.nodeId[b.dstIdx] !== b.targetId) { spCurves.push(null); continue; }
+        const sx3 = P.x[b.srcIdx], sy3 = P.y[b.srcIdx], sz3 = P.z[b.srcIdx];
+        const ex3 = P.x[b.dstIdx], ey3 = P.y[b.dstIdx], ez3 = P.z[b.dstIdx];
+        const dx3 = ex3 - sx3, dy3 = ey3 - sy3, dz3 = ez3 - sz3;
+        const dist3 = Math.hypot(dx3, dy3, dz3) || 1;
+        const lenXZ = Math.hypot(dx3, dz3) || 1;
+        const nx = -dz3 / lenXZ, nz = dx3 / lenXZ;
+        const archH = 20 + dist3 * 0.24 + b.archLift;
+        const pullIn = dist3 > 165 ? 0.88 : 1.0;
+        const c1x3 = lerp(sx3, ex3, 0.28) * pullIn + nx * b.swirl;
+        const c1y3 = lerp(sy3, ey3, 0.28) + archH * 0.90;
+        const c1z3 = lerp(sz3, ez3, 0.28) * pullIn + nz * b.swirl;
+        const c2x3 = lerp(sx3, ex3, 0.72) * pullIn + nx * b.swirl * 0.65;
+        const c2y3 = lerp(sy3, ey3, 0.72) + archH * 0.92;
+        const c2z3 = lerp(sz3, ez3, 0.72) * pullIn + nz * b.swirl * 0.65;
+        this._project(c1x3, c1y3, c1z3, _c1p);
+        this._project(c2x3, c2y3, c2z3, _c2p);
+        spCurves.push([P.sx[b.srcIdx], P.sy[b.srcIdx], _c1p[0], _c1p[1], _c2p[0], _c2p[1], P.sx[b.dstIdx], P.sy[b.dstIdx]]);
+      }
+
+      if (spCurves.length) {
+        ctx.globalCompositeOperation = 'lighter';
+        if (sp.hasCustomColors) {
+          ctx.lineWidth = 6.5;
+          for (let i = 0; i < spCurves.length; i++) {
+            const c = spCurves[i];
+            if (!c) continue;
+            ctx.strokeStyle = sp.beams[i].style ? sp.beams[i].style.glow : tone.glow;
+            ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.bezierCurveTo(c[2], c[3], c[4], c[5], c[6], c[7]); ctx.stroke();
+          }
+        } else {
+          ctx.strokeStyle = tone.glow;
+          ctx.lineWidth = 6.5;
+          ctx.beginPath();
+          for (const c of spCurves) {
+            if (!c) continue;
+            ctx.moveTo(c[0], c[1]); ctx.bezierCurveTo(c[2], c[3], c[4], c[5], c[6], c[7]);
+          }
+          ctx.stroke();
+        }
+
+        ctx.globalCompositeOperation = 'source-over';
+        if (sp.hasCustomColors) {
+          ctx.lineWidth = 2.0;
+          for (let i = 0; i < spCurves.length; i++) {
+            const c = spCurves[i];
+            if (!c) continue;
+            ctx.strokeStyle = sp.beams[i].style ? sp.beams[i].style.core : tone.core;
+            ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.bezierCurveTo(c[2], c[3], c[4], c[5], c[6], c[7]); ctx.stroke();
+          }
+        } else {
+          ctx.strokeStyle = tone.core;
+          ctx.lineWidth = 1.85;
+          ctx.beginPath();
+          for (const c of spCurves) {
+            if (!c) continue;
+            ctx.moveTo(c[0], c[1]); ctx.bezierCurveTo(c[2], c[3], c[4], c[5], c[6], c[7]);
+          }
+          ctx.stroke();
+        }
+
+        ctx.globalCompositeOperation = 'lighter';
+        for (let i = 0; i < spCurves.length; i++) {
+          const c = spCurves[i];
+          if (!c) continue;
+          const b = sp.beams[i];
+          ctx.fillStyle = b.style ? b.style.dot : tone.dot;
+          ctx.beginPath(); ctx.arc(c[6], c[7], 2.6, 0, TAU); ctx.fill();
+          const pt = (state.time * b.speed + b.phase) % 1;
+          const mt = 1 - pt;
+          const px = mt * mt * mt * c[0] + 3 * mt * mt * pt * c[2] + 3 * mt * pt * pt * c[4] + pt * pt * pt * c[6];
+          const py = mt * mt * mt * c[1] + 3 * mt * mt * pt * c[3] + 3 * mt * pt * pt * c[5] + pt * pt * pt * c[7];
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath(); ctx.arc(px, py, 1.55, 0, TAU); ctx.fill();
+        }
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      // 聚光星点高亮环（支持分层自定义点色；无自定义色时沿用原靶环/彩色环）
+      ctx.globalCompositeOperation = 'lighter';
+      for (const idx of sp.starIndices) {
+        if (!P.active[idx]) continue;
+        const st = sp.starStyles ? sp.starStyles.get(idx) : null;
+        if (st) {
+          ctx.fillStyle = st.glow;
+          ctx.beginPath(); ctx.arc(P.sx[idx], P.sy[idx], 13.5, 0, TAU); ctx.fill();
+          ctx.strokeStyle = st.ring;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.arc(P.sx[idx], P.sy[idx], 6.8, 0, TAU); ctx.stroke();
+          ctx.fillStyle = st.dot;
+          ctx.beginPath(); ctx.arc(P.sx[idx], P.sy[idx], 2.6, 0, TAU); ctx.fill();
+        } else {
+          ctx.strokeStyle = sp.beams.length ? 'rgba(224,242,254,0.42)' : tone.ring;
+          ctx.lineWidth = sp.beams.length ? 1.0 : 1.35;
+          ctx.beginPath(); ctx.arc(P.sx[idx], P.sy[idx], sp.beams.length ? 5.4 : 6.8, 0, TAU); ctx.stroke();
+          if (!sp.beams.length) {
+            ctx.fillStyle = tone.dot;
+            ctx.beginPath(); ctx.arc(P.sx[idx], P.sy[idx], 2.1, 0, TAU); ctx.fill();
+          }
+        }
+      }
+      ctx.globalCompositeOperation = 'source-over';
     }
 
     // 焦点准星（双层外环 + 中心亮核：抽屉开/关都保留星体焦点环，绝不重复文字）
@@ -1824,8 +2129,10 @@ export class TorusCanvas {
     }, { passive: false });
   }
 
-  /** 自动化测试只读快照：验证每条 1-hop 光束星对星绑定、环境星丛、2-hop 级联、雷达 ping、抽屉位移与飞入状态 */
-  getDebug() {
+  /** 自动化测试只读快照：验证每条 1-hop 光束星对星绑定、环境星丛、2-hop 级联、聚光真实端点、抽屉位移与飞入状态 */
+  getDebug() { return this.getDebugInfo(); }
+
+  getDebugInfo() {
     const P = this.P;
     let allStarToStar = this.focalPartIdx >= 0 && P.nodeId[this.focalPartIdx] === (this.focalNode && this.focalNode.id);
     for (const r of this.rays) {
@@ -1836,6 +2143,22 @@ export class TorusCanvas {
       if (P.ambient[r.srcIdx] || P.ambient[r.dstIdx]) {
         allStarToStar = false;
         break;
+      }
+    }
+    let spotlightStarToStar = true;
+    const sp = this.spotlight;
+    const spotlightEndpoints = [];
+    if (sp) {
+      for (const b of sp.beams) {
+        const ok = P.active[b.srcIdx] && P.active[b.dstIdx] && !P.ambient[b.srcIdx] && !P.ambient[b.dstIdx]
+          && P.nodeId[b.srcIdx] === b.sourceId && P.nodeId[b.dstIdx] === b.targetId;
+        if (!ok) spotlightStarToStar = false;
+        spotlightEndpoints.push({
+          source: b.sourceId, target: b.targetId,
+          srcNodeId: P.nodeId[b.srcIdx], dstNodeId: P.nodeId[b.dstIdx],
+          srcIdx: b.srcIdx, dstIdx: b.dstIdx,
+          srcScreen: [P.sx[b.srcIdx], P.sy[b.srcIdx]], dstScreen: [P.sx[b.dstIdx], P.sy[b.dstIdx]]
+        });
       }
     }
     let hop2Valid = true;
@@ -1878,6 +2201,19 @@ export class TorusCanvas {
       hop2Count: this.hop2Rays.length,
       hop2RayCount: this.hop2Rays.length,
       hop2Valid,
+      spotlightActive: !!sp,
+      spotlightKind: sp ? sp.kind : null,
+      spotlightLabel: sp ? sp.label : '',
+      spotlightTone: sp ? sp.tone : null,
+      spotlightBeamCount: sp ? sp.beams.length : 0,
+      spotlightStarCount: sp ? sp.starIndices.size : 0,
+      spotlightNodeIds: sp ? Array.from(sp.protectedIds) : [],
+      spotlightStarIds: sp ? Array.from(sp.starIndices).map(i => P.nodeId[i]) : [],
+      spotlightEndpoints,
+      spotlightStarToStar,
+      spotlightColoredStarCount: sp && sp.starStyles ? sp.starStyles.size : 0,
+      spotlightColoredBeamCount: sp ? sp.beams.filter(b => b.style).length : 0,
+      sectorDepWeights: this.sectors.map(s => Number((s.depWeight || 0).toFixed(4))),
       hop2Sample: this.hop2Rays.slice(0, 16).map(r => ({ srcIdx: r.srcIdx, dstIdx: r.dstIdx, viaId: r.viaId, otherId: r.otherId, srcNodeId: P.nodeId[r.srcIdx], dstNodeId: P.nodeId[r.dstIdx] })),
       radarActive: radarAgeMs >= 0 && radarAgeMs < RADAR_DURATION_MS,
       radarAgeMs,

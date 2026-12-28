@@ -9,6 +9,7 @@
 """
 
 import argparse
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import http.server
 import json
@@ -35,6 +36,7 @@ VERSION = "observatory-v1"
 DEFAULT_ANALYZE_TIMEOUT = 300.0
 DETECT_CHANGES_TIMEOUT = 90
 MAX_BODY_BYTES = 2 * 1024 * 1024
+MAX_SOURCE_BYTES = 2 * 1024 * 1024
 
 SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 SUPPORTED_LANGUAGES = [
@@ -584,9 +586,148 @@ def _distilled_graph_node(nid, info, default_lang):
             mp = f"src::{m}"
     if mp:
         gn["modulePath"] = mp
-    if info.get("lang") and info["lang"] != default_lang:
+    if info.get("lang") and (info["lang"] != default_lang or info.get("kind") == "symbol"):
         gn["language"] = info["lang"]
+    if info.get("kind") == "symbol":
+        gn["ffi"] = bool(info.get("ffi"))
+        dw = info.get("depWeight")
+        if isinstance(dw, (int, float)) and dw > 0:
+            # B4 传递反向依赖权重：同步透出到所属模块的核心符号节点并抬升 importance
+            gn["depWeight"] = dw
+            gn["transitiveDependents"] = int(info.get("transitiveDependents") or 0)
+            gn["importance"] = round(info.get("callIn", 0) * 2 + info.get("callOut", 0) + dw * 100, 2)
     return gn
+
+
+def _scan_workspace_manifest_deps(root):
+    """只读扫描工作区兄弟子项目的 cjpm.toml / Cargo.toml / package.json 依赖名与 path 依赖（不执行任何命令）。"""
+    if not root or not isinstance(root, str) or root.startswith("<"):
+        return []
+    root_real = os.path.realpath(root)
+    if not os.path.isdir(root_real):
+        return []
+    cand_dirs = []
+    try:
+        lvl1 = sorted(os.listdir(root_real))[:160]
+    except OSError:
+        return []
+    for name in lvl1:
+        if name.startswith(".") or name in FS_SKIP_DIRS:
+            continue
+        p = os.path.join(root_real, name)
+        if not os.path.isdir(p):
+            continue
+        cand_dirs.append(p)
+        if name in TOP_PKG_DIRS:
+            try:
+                for sub in sorted(os.listdir(p))[:80]:
+                    if sub.startswith(".") or sub in FS_SKIP_DIRS:
+                        continue
+                    sp = os.path.join(p, sub)
+                    if os.path.isdir(sp):
+                        cand_dirs.append(sp)
+            except OSError:
+                pass
+
+    out = []
+    for pdir in cand_dirs[:200]:
+        pdir_real = os.path.realpath(pdir)
+        base = os.path.basename(pdir.rstrip("/\\")) or "root"
+        name, deps, dep_paths = "", set(), set()
+
+        def read_toml_simple(fp):
+            nonlocal name
+            section = ""
+            try:
+                with open(fp, "r", encoding="utf-8") as f:
+                    for raw_ln in f:
+                        ln = raw_ln.strip()
+                        if not ln or ln.startswith("#"):
+                            continue
+                        if ln.startswith("["):
+                            section = ln.strip("[]").strip().lower()
+                            continue
+                        m = re.match(r"^([A-Za-z0-9_.-]+|\"[^\"]+\"|'[^']+')\s*=\s*(.+)$", ln)
+                        if not m:
+                            continue
+                        key = m.group(1).strip("\"'")
+                        val = m.group(2)
+                        if key == "name" and not name and (section in ("", "package") or section.endswith(".package")):
+                            sm = re.search(r'"([^"]+)"', val) or re.search(r"'([^']+)'", val)
+                            if sm:
+                                name = sm.group(1)
+                        if "dependenc" in section or section == "deps":
+                            deps.add(key)
+                            pm = re.search(r"\bpackage\s*=\s*[\"']([^\"']+)[\"']", val)
+                            if pm:
+                                deps.add(pm.group(1))
+                            rm = re.search(r"\bpath\s*=\s*[\"']([^\"']+)[\"']", val)
+                            if rm:
+                                dep_paths.add(os.path.realpath(os.path.join(pdir_real, rm.group(1))))
+            except (OSError, UnicodeDecodeError):
+                pass
+
+        has_manifest = False
+        for mf in ("cjpm.toml", "Cargo.toml"):
+            fp = os.path.join(pdir, mf)
+            if os.path.isfile(fp):
+                has_manifest = True
+                read_toml_simple(fp)
+        pj_path = os.path.join(pdir, "package.json")
+        if os.path.isfile(pj_path):
+            has_manifest = True
+            try:
+                with open(pj_path, "r", encoding="utf-8") as f:
+                    pj = json.load(f)
+                if isinstance(pj, dict):
+                    if isinstance(pj.get("name"), str) and pj["name"]:
+                        name = name or pj["name"]
+                    for dk in ("dependencies", "devDependencies", "peerDependencies"):
+                        sub = pj.get(dk)
+                        if isinstance(sub, dict):
+                            deps.update(str(k) for k in sub.keys() if k)
+            except (OSError, ValueError):
+                pass
+        if has_manifest:
+            out.append({
+                "dir": pdir_real,
+                "relDir": os.path.relpath(pdir_real, root_real).replace(os.sep, "/"),
+                "base": base, "name": name or base,
+                "deps": sorted(deps), "depPaths": sorted(dep_paths),
+            })
+    return out
+
+
+def _compute_module_dep_stats(mod_keys, dep_adj):
+    """对每个模块沿反向依赖图（谁依赖了它）BFS，算直接/传递依赖数并用 log1p(trans) 归一化 depWeight。"""
+    rev = {m: set() for m in mod_keys}
+    for src, dsts in dep_adj.items():
+        for dst in dsts:
+            if src != dst and dst in rev:
+                rev[dst].add(src)
+    raw = {}
+    max_trans = 0
+    for m in mod_keys:
+        seen = {m}
+        dq = deque([m])
+        while dq:
+            u = dq.popleft()
+            for dep in rev.get(u, ()):
+                if dep not in seen:
+                    seen.add(dep)
+                    dq.append(dep)
+        direct = len(rev.get(m, ()))
+        trans = max(0, len(seen) - 1)
+        raw[m] = (direct, trans)
+        if trans > max_trans:
+            max_trans = trans
+    denom = math.log1p(max_trans) if max_trans > 0 else 0.0
+    stats = {}
+    for m in mod_keys:
+        direct, trans = raw[m]
+        w = round(math.log1p(trans) / denom, 4) if denom > 0 else 0.0
+        stats[m] = {"direct": direct, "trans": trans, "weight": w}
+    return stats
 
 
 def distill_full_graph(raw, root="", language="auto", redact_root=False,
@@ -760,6 +901,74 @@ def distill_full_graph(raw, root="", language="auto", redact_root=False,
         r = sym_recs.get(nid) or file_recs.get(nid) or {}
         return r.get("m")
 
+    # B4 模块/项目传递反向依赖：基于全量跨模块 calls/imports 边（A -> B 表示 A 依赖 B）+ 工作区 manifest 依赖
+    mod_keys = {r["m"] for r in sym_recs.values() if r.get("m")} | {r["m"] for r in file_recs.values() if r.get("m")}
+    dep_adj = {m: set() for m in mod_keys}
+    nm_all = {r["id"]: r["m"] for r in list(sym_recs.values()) + list(file_recs.values()) if r.get("m")}
+    for (s, t, ek) in unique_edges.keys():
+        if ek not in ("calls", "imports"):
+            continue
+        ms, mt = nm_all.get(s), nm_all.get(t)
+        if ms and mt and ms != mt and ms in dep_adj and mt in dep_adj:
+            dep_adj[ms].add(mt)
+
+    manifest_dep_pairs = set()
+    extra_proj_mods = {}
+    if workspace_mode and root:
+        projs = _scan_workspace_manifest_deps(root)
+        by_dir = {p["dir"]: p for p in projs}
+        name_map = {}
+        for p in projs:
+            for nm in {p["name"], p["base"]}:
+                for k in (nm.lower(), nm.lower().replace("-", "_")):
+                    name_map.setdefault(k, {})[p["dir"]] = p
+        proj_mid = {}
+        for p in projs:
+            mid = None
+            for cand in (p["base"], p["name"], p["relDir"]):
+                if cand and cand in mod_keys:
+                    mid = cand
+                    break
+            if mid is None:
+                for mk in sorted(mod_keys):
+                    if p["relDir"].endswith("/" + mk):
+                        mid = mk
+                        break
+            if mid is None:
+                mid = p["base"]
+                extra_proj_mods[mid] = p
+            if mid not in dep_adj:
+                dep_adj[mid] = set()
+            proj_mid[p["dir"]] = mid
+
+        for p in projs:
+            targets = {}
+            for d in p["deps"]:
+                cands = name_map.get(d.lower()) or name_map.get(d.lower().replace("-", "_")) or {}
+                if len(cands) == 1:
+                    q = next(iter(cands.values()))
+                    if q["dir"] != p["dir"]:
+                        targets[q["dir"]] = q
+            for dp in p["depPaths"]:
+                q = by_dir.get(dp)
+                if q is not None and q["dir"] != p["dir"]:
+                    targets[q["dir"]] = q
+            sm = proj_mid.get(p["dir"])
+            for q in targets.values():
+                tm = proj_mid.get(q["dir"])
+                if sm and tm and sm != tm:
+                    dep_adj[sm].add(tm)
+                    manifest_dep_pairs.add((sm, tm))
+
+    mod_dep_stats = _compute_module_dep_stats(mod_keys, dep_adj)
+    for r in sym_recs.values():
+        ds = mod_dep_stats.get(r.get("m"))
+        if ds:
+            r["depWeight"] = ds["weight"]
+            r["transitiveDependents"] = ds["trans"]
+            r["callIn"] = call_in.get(r["id"], 0)
+            r["callOut"] = call_out.get(r["id"], 0)
+
     def edge_priority(item):
         (s, t, ek), (conf, _reason) = item
         ms, mt = node_m(s), node_m(t)
@@ -806,6 +1015,7 @@ def distill_full_graph(raw, root="", language="auto", redact_root=False,
                 _counter_get(call_in, sid) + _counter_get(call_out, sid) * 2
                 + _counter_get(cross_call, sid) * 2
                 + (30 if r["ffi"] else 0) + (10 if r["exported"] else 0)
+                + int((r.get("depWeight") or 0.0) * 120)
             )
 
         selected_sym_ids = set()
@@ -960,11 +1170,18 @@ def distill_full_graph(raw, root="", language="auto", redact_root=False,
         if r.get("lang"):
             rec["langs"].add(r["lang"])
     modules_list = []
+    for p in extra_proj_mods.values():
+        if p["base"] not in mod_rec:
+            mod_rec[p["base"]] = {"files": set(), "symbols": 0, "langs": set()}
     for m in sorted(mod_rec.keys(), key=lambda m: (-mod_rec[m]["symbols"], m)):
         rec = mod_rec[m]
         item = {"id": m, "files": len(rec["files"]), "symbols": rec["symbols"]}
         if rec["langs"]:
             item["languages"] = sorted(rec["langs"])
+        ds = mod_dep_stats.get(m, {"direct": 0, "trans": 0, "weight": 0.0})
+        item["directDependents"] = ds["direct"]
+        item["transitiveDependents"] = ds["trans"]
+        item["depWeight"] = ds["weight"]
         modules_list.append(item)
 
     node_m_all = {
@@ -993,7 +1210,19 @@ def distill_full_graph(raw, root="", language="auto", redact_root=False,
         if rec["min_conf"] is not None:
             item["minConfidence"] = rec["min_conf"]
         mg_edges.append(item)
-    module_graph = {"modules": modules_list, "edges": mg_edges, "truncated": len(mg_edges_sorted) > 600}
+    depends_mg_edges = [
+        {
+            "source": s, "target": t, "kind": "depends", "count": 1,
+            "kinds": ["depends"], "reasons": ["manifest-dependency"],
+        }
+        for (s, t) in sorted(manifest_dep_pairs)
+    ]
+    mg_final_edges = (depends_mg_edges + mg_edges)[:600]
+    module_graph = {
+        "modules": modules_list,
+        "edges": mg_final_edges,
+        "truncated": len(mg_edges_sorted) > 600 or (len(depends_mg_edges) + len(mg_edges)) > 600,
+    }
 
     # 5. insights：全仓调用度 top-20 真实符号热点（排除 file / diagnostic）
     ranked_syms = sorted(
@@ -1207,18 +1436,34 @@ def distill_full_graph(raw, root="", language="auto", redact_root=False,
                     break
             return out
 
+        def calls_tail_for(nid, out_top):
+            # 仅保存 out 未收录的真实 CALLS 出边；空数组保留作全量完整性标记
+            out_ids = {it[0] for it in out_top}
+            rest = [
+                it for it in out_lists.get(nid, [])
+                if it[1] == "calls" and it[0] not in out_ids
+            ]
+            rest.sort(key=lambda it: (-(it[2] if it[2] is not None else 0.0), it[0]))
+            return [[t, "calls", conf, reason] for (t, _ek, conf, reason) in rest]
+
         adj = {}
         for nid, r in sym_recs.items():
+            out_top = top_neighbors(out_lists.get(nid, []))
             adj[nid] = {
                 "label": r["name"], "file": r["file"], "line": r["line"] or 0, "kind": "symbol",
+                "lang": r.get("lang") or "", "ffi": bool(r.get("ffi")),
                 "in": top_neighbors(in_lists.get(nid, [])),
-                "out": top_neighbors(out_lists.get(nid, [])),
+                "out": out_top,
+                "callsTail": calls_tail_for(nid, out_top),
             }
         for nid, r in file_recs.items():
+            out_top = top_neighbors(out_lists.get(nid, []))
             adj[nid] = {
                 "label": r["name"], "file": r["file"], "line": 1, "kind": "file",
+                "lang": r.get("lang") or "", "ffi": False,
                 "in": top_neighbors(in_lists.get(nid, [])),
-                "out": top_neighbors(out_lists.get(nid, [])),
+                "out": out_top,
+                "callsTail": calls_tail_for(nid, out_top),
             }
 
     return snapshot, adj
@@ -1599,6 +1844,402 @@ def _neighbors_from_snapshot_graph(data, node_id):
     return {
         "hop1": {"nodes": [mk_node(nid) for nid in sorted(hop1_ids)], "edges": hop1_edges},
         "hop2": {"nodes": [mk_node(nid) for nid in sorted(h2_ids)], "edges": hop2_edges},
+    }
+
+
+# 与前端 snapshot-adapter.js BAD_REASON_KEYWORDS / LOW_CONF_THRESHOLD 同口径的待核对判定
+REVIEW_REASON_KEYWORDS = (
+    "heuristic", "ambiguous", "blind", "dynamic", "unresolved",
+    "fallback", "candidate", "unknown",
+)
+
+
+def _call_graph_node(nid, label, kind, fp, line, lang, ffi):
+    """统一 N 契约节点；未知行号补 0，不补造数据。"""
+    valid_line = isinstance(line, int) and not isinstance(line, bool) and line > 0
+    return {
+        "id": nid,
+        "label": str(label or nid),
+        "kind": kind or "symbol",
+        "file": fp or "",
+        "line": line if valid_line else 0,
+        "language": lang or _lang_for_path(fp, ""),
+        "ffi": bool(ffi),
+    }
+
+
+def _call_graph_edge(src, dst, conf, reason):
+    """统一 E 契约边；未知置信度保留 None（JSON null）。"""
+    valid_conf = isinstance(conf, (int, float)) and not isinstance(conf, bool)
+    return {
+        "source": src, "target": dst, "kind": "calls",
+        "confidence": conf if valid_conf else None,
+        "reason": str(reason or ""),
+    }
+
+
+def _full_call_graph_from_snapshot(adj, data):
+    """读取全量真实 CALLS 图（供架构体检及后续路径 / 冲击波复用）。
+
+    - 有 sidecar：必须每条记录都含 `callsTail` 键（空数组也是完整性标记）；出边 = `out` 中 calls + `callsTail`。
+    - 旧截断 sidecar 缺 `callsTail`，或无 sidecar 但 `graph.truncated=True`：返回 409 提示重新分析。
+    - 未截断小图无 sidecar：直接读取快照内联 `graph.nodes` / `graph.edges`。
+    反向邻接完全由完整出边推导，保证 in/out 一致。返回 `(nodes_by_id, out_adj, in_adj, err_payload, status)`。
+    """
+    g = data.get("graph") if isinstance(data.get("graph"), dict) else {}
+    lang_raw = data.get("language")
+    default_lang = lang_raw if isinstance(lang_raw, str) and lang_raw != "auto" else ""
+    out_adj, in_adj = {}, {}
+    nodes_by_id = {}
+
+    if adj is not None:
+        dict_vals = [r for r in adj.values() if isinstance(r, dict)]
+        if len(dict_vals) != len(adj) or not dict_vals or any("callsTail" not in r for r in dict_vals):
+            return None, None, None, err(
+                "邻接索引缺少 callsTail 完整调用边标记（旧版截断索引）",
+                "请重新分析该项目以生成带 callsTail 的完整索引后再使用架构体检",
+            ), 409
+        for nid, r in adj.items():
+            lang = r.get("lang") or r.get("language") or _lang_for_path(r.get("file"), default_lang)
+            nodes_by_id[nid] = _call_graph_node(
+                nid, r.get("label"), r.get("kind"), r.get("file"), r.get("line"), lang, r.get("ffi"),
+            )
+        for s, r in adj.items():
+            items = [
+                e for e in (r.get("out") or [])
+                if isinstance(e, list) and len(e) >= 2 and e[1] == "calls"
+            ] + [
+                e for e in (r.get("callsTail") or []) if isinstance(e, list) and e
+            ]
+            seen_t = set()
+            for e in items:
+                t = e[0]
+                if not isinstance(t, str) or t in seen_t or t == s or t not in nodes_by_id:
+                    continue
+                seen_t.add(t)
+                edge = _call_graph_edge(s, t, e[2] if len(e) > 2 else None, e[3] if len(e) > 3 else "")
+                out_adj.setdefault(s, []).append(edge)
+                in_adj.setdefault(t, []).append(edge)
+        return nodes_by_id, out_adj, in_adj, None, 200
+
+    if g.get("truncated") is True:
+        return None, None, None, err(
+            "快照图谱已截断且缺少全量调用索引（.adj.json）",
+            "请重新分析该项目以生成全量调用索引后再使用架构体检",
+        ), 409
+
+    for n in g.get("nodes") or []:
+        if not isinstance(n, dict) or not isinstance(n.get("id"), str) or not n["id"]:
+            continue
+        nid = n["id"]
+        fp = n.get("file") or ""
+        ffi = n.get("ffi") if isinstance(n.get("ffi"), bool) else _is_ffi_symbol({}, n.get("kind"), fp)
+        nodes_by_id[nid] = _call_graph_node(
+            nid, n.get("label") or n.get("name") or nid, n.get("kind"), fp, n.get("line"),
+            n.get("language") or _lang_for_path(fp, default_lang), ffi,
+        )
+    seen_e = set()
+    for e in g.get("edges") or []:
+        if not isinstance(e, dict) or e.get("kind") != "calls":
+            continue
+        s, t = e.get("source"), e.get("target")
+        if not isinstance(s, str) or not isinstance(t, str) or s == t or (s, t) in seen_e:
+            continue
+        if s not in nodes_by_id or t not in nodes_by_id:
+            continue
+        seen_e.add((s, t))
+        edge = _call_graph_edge(s, t, e.get("confidence"), e.get("reason"))
+        out_adj.setdefault(s, []).append(edge)
+        in_adj.setdefault(t, []).append(edge)
+    return nodes_by_id, out_adj, in_adj, None, 200
+
+
+def _compute_architecture_audit(nodes_by_id, out_adj, in_adj):
+    """在全量真实 CALLS 边上计算 4 类架构线索；统计始终来自完整边集，证据每项最多 8 条。
+
+    边界与孤岛均为静态启发式线索：疑似孤岛绝不等同于死代码证明。
+    """
+    sym_ids = sorted(nid for nid, n in nodes_by_id.items() if n.get("kind") == "symbol")
+    sym_set = set(sym_ids)
+    resolve_mod = _build_module_resolver({n["file"] for n in nodes_by_id.values() if n.get("file")})
+    node_mod = {}
+    for nid, n in nodes_by_id.items():
+        fp = n.get("file") or ""
+        node_mod[nid] = resolve_mod(fp) if fp else None
+
+    def evid_edges(items, limit=8):
+        return [
+            dict(e) for e in items[:max(0, limit)]
+        ]
+
+    # 1) 模块互调：跨模块 A->B 与 B->A 均 > 0（只统计 CALLS，imports/related 不产生假环）
+    pair_buckets = {}
+    for s in sym_ids:
+        ms = node_mod.get(s)
+        if not ms:
+            continue
+        for e in out_adj.get(s, []):
+            t = e["target"]
+            if t not in sym_set:
+                continue
+            mt = node_mod.get(t)
+            if not mt or mt == ms:
+                continue
+            pair_buckets.setdefault((ms, mt), []).append(e)
+
+    cycles = []
+    for (ma, mb), lst_ab in pair_buckets.items():
+        if ma >= mb:
+            continue
+        lst_ba = pair_buckets.get((mb, ma), [])
+        ab, ba = len(lst_ab), len(lst_ba)
+        if ab <= 0 or ba <= 0:
+            continue
+        ev = evid_edges(lst_ab, 4) + evid_edges(lst_ba, 4)
+        if len(ev) < 8:
+            ev += evid_edges(lst_ab[4:] + lst_ba[4:], 8 - len(ev))
+        cycles.append({"a": ma, "b": mb, "ab": ab, "ba": ba, "edges": ev})
+    cycles.sort(key=lambda c: (-(c["ab"] + c["ba"]), c["a"], c["b"]))
+
+    # 2) 高扇入枢纽：去重外部调用模块数 >= 4（同模块多个调用方只算 1 个外部模块；模块内调用不算外部模块）
+    hubs = []
+    for s in sym_ids:
+        ms = node_mod.get(s)
+        ins = in_adj.get(s, [])
+        if not ins:
+            continue
+        ext_mods = set()
+        ext_ins, other_ins = [], []
+        for e in ins:
+            mt = node_mod.get(e["source"])
+            if ms and mt and mt != ms:
+                ext_mods.add(mt)
+                ext_ins.append(e)
+            else:
+                other_ins.append(e)
+        if len(ext_mods) >= 4:
+            hubs.append({
+                "id": s, "fanIn": len(ins), "callerModules": len(ext_mods),
+                "edges": evid_edges(ext_ins + other_ins, 8),
+            })
+    hubs.sort(key=lambda h: (-h["fanIn"], -h["callerModules"], h["id"]))
+
+    # 3) 边界聚集：按调用方模块统计 CALLS 中的 FFI 目标、已知跨语言、低置信(<0.8)或启发式调用
+    risk_acc = {}
+    for s in sym_ids:
+        ms = node_mod.get(s)
+        if not ms:
+            continue
+        s_node = nodes_by_id[s]
+        s_lang = s_node.get("language") or _lang_for_path(s_node.get("file"), "")
+        for e in out_adj.get(s, []):
+            if e["target"] not in sym_set:
+                continue
+            t_node = nodes_by_id[e["target"]]
+            is_ffi = bool(t_node.get("ffi"))
+            t_lang = t_node.get("language") or _lang_for_path(t_node.get("file"), "")
+            is_xlang = bool(s_lang and t_lang and s_lang != t_lang)
+            conf = e.get("confidence")
+            rlow = (e.get("reason") or "").lower()
+            is_review = (isinstance(conf, (int, float)) and not isinstance(conf, bool) and conf < 0.8) or any(
+                kw in rlow for kw in REVIEW_REASON_KEYWORDS
+            )
+            if not (is_ffi or is_xlang or is_review):
+                continue
+            acc = risk_acc.setdefault(ms, {"ffi": 0, "crossLang": 0, "review": 0, "pool": []})
+            if is_ffi:
+                acc["ffi"] += 1
+            if is_xlang:
+                acc["crossLang"] += 1
+            if is_review:
+                acc["review"] += 1
+            pri = (0 if is_ffi else 1 if is_review else 2, s, e["target"])
+            acc["pool"].append((pri, e))
+
+    risks = []
+    for ms, acc in risk_acc.items():
+        acc["pool"].sort(key=lambda it: it[0])
+        risks.append({
+            "module": ms, "ffi": acc["ffi"], "crossLang": acc["crossLang"], "review": acc["review"],
+            "edges": evid_edges([it[1] for it in acc["pool"]], 8),
+        })
+    risks.sort(key=lambda r: (-(r["ffi"] + r["crossLang"] + r["review"]), r["module"]))
+
+    # 4) 疑似孤岛：含本地文件符号的模块，来自本模块之外的 CALLS 入边为 0（模块内自调用不算外部入边）
+    mod_syms = {}
+    for s in sym_ids:
+        m = node_mod.get(s)
+        if m and nodes_by_id[s].get("file"):
+            mod_syms.setdefault(m, []).append(s)
+    islands = []
+    for m, sids in mod_syms.items():
+        ext_in = 0
+        for t in sids:
+            for e in in_adj.get(t, []):
+                if node_mod.get(e["source"]) != m:
+                    ext_in += 1
+        if ext_in > 0:
+            continue
+        ranked = sorted(sids, key=lambda s: (-len(in_adj.get(s, [])), s))
+        islands.append({
+            "module": m, "symbolCount": len(sids), "nodeId": ranked[0],
+            # nodeIds 供星环按真实星点高亮整个模块（仅高亮星，不画任何虚构边）
+            "nodeIds": ranked[:60],
+        })
+    islands.sort(key=lambda x: (-x["symbolCount"], x["module"]))
+
+    needed = set()
+    for group in (cycles, hubs, risks):
+        for item in group:
+            for e in item["edges"]:
+                needed.add(e["source"])
+                needed.add(e["target"])
+    for it in islands:
+        needed.add(it["nodeId"])
+        needed.update(it["nodeIds"])
+    out_nodes = [nodes_by_id[i] for i in sorted(needed) if i in nodes_by_id]
+    return {"nodes": out_nodes, "cycles": cycles, "hubs": hubs, "risks": risks, "islands": islands}
+
+
+def _norm_rel_fp(fp):
+    s = str(fp or "").strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s
+
+
+def _bfs_path_forward(out_adj, nodes_by_id, start, goal=None, max_depth=6, goal_set=None):
+    """沿 CALLS 出边有界 BFS（deque + visited + parent），首次命中 goal / goal_set 即回溯真实调用方向链路。"""
+    goals = set(goal_set or ())
+    if goal is not None:
+        goals.add(goal)
+    parent = {start: None}
+    depth = {start: 0}
+    dq = deque([start])
+    hit = start if start in goals else None
+    while dq and hit is None:
+        u = dq.popleft()
+        d = depth[u]
+        if d >= max_depth:
+            continue
+        for e in out_adj.get(u, ()):
+            v = e["target"]
+            if v in parent:
+                continue
+            parent[v] = (u, e)
+            depth[v] = d + 1
+            if v in goals:
+                hit = v
+                break
+            dq.append(v)
+    if hit is None:
+        return None
+    ids, eds = [], []
+    cur = hit
+    while cur is not None:
+        ids.append(cur)
+        pr = parent[cur]
+        if pr is None:
+            break
+        eds.append(pr[1])
+        cur = pr[0]
+    ids.reverse()
+    eds.reverse()
+    return [nodes_by_id[i] for i in ids], eds
+
+
+def _bfs_nearest_entry(in_adj, nodes_by_id, entry_ids, start, max_depth=6):
+    """沿 CALLS 入边（调用方方向）反向有界 BFS 找最近入口；返回按真实调用方向排列的 (nodes, edges)。"""
+    parent = {start: None}
+    depth = {start: 0}
+    dq = deque([start])
+    hit = start if start in entry_ids else None
+    while dq and hit is None:
+        u = dq.popleft()
+        d = depth[u]
+        if d >= max_depth:
+            continue
+        for e in in_adj.get(u, ()):
+            v = e["source"]
+            if v in parent:
+                continue
+            parent[v] = (u, e)
+            depth[v] = d + 1
+            if v in entry_ids:
+                hit = v
+                break
+            dq.append(v)
+    if hit is None:
+        return None
+    # parent[v] = (u, e) 中 e 为 v -> u（v 是 u 的调用方）；从入口沿 parent 回到 start 时，ids 与 eds 已同为真实调用方向
+    ids, eds = [], []
+    cur = hit
+    while cur is not None:
+        ids.append(cur)
+        pr = parent[cur]
+        if pr is None:
+            break
+        eds.append(pr[1])
+        cur = pr[0]
+    return [nodes_by_id[i] for i in ids], eds
+
+
+def _compute_call_impact(nodes_by_id, out_adj, in_adj, changed_symbols):
+    """B2 提交前冲击波：changedSymbols 多起点沿 CALLS 入边走 2 层，按最短层级去重，边保持真实调用方向。"""
+    changed = changed_symbols if isinstance(changed_symbols, list) else []
+    by_label = {}
+    for nid, n in nodes_by_id.items():
+        by_label.setdefault(n.get("label") or "", []).append((_norm_rel_fp(n.get("file")), nid))
+
+    matched_ids = []
+    for cs in changed:
+        cid = cs.get("id") if isinstance(cs, dict) else (cs if isinstance(cs, str) else None)
+        cname = cs.get("name") if isinstance(cs, dict) else ""
+        cfile = cs.get("file") if isinstance(cs, dict) else ""
+        found = None
+        if isinstance(cid, str) and cid in nodes_by_id:
+            found = cid
+        elif cname:
+            nf = _norm_rel_fp(cfile)
+            cands = set()
+            for fp_n, nid_n in by_label.get(str(cname), ()):
+                if nf and (fp_n == nf or fp_n.endswith("/" + nf)):
+                    cands.add(nid_n)
+            if len(cands) == 1:
+                found = next(iter(cands))
+        matched_ids.append(found)
+
+    start_ids = []
+    for mid in matched_ids:
+        if mid is not None and mid not in start_ids:
+            start_ids.append(mid)
+    dist = {mid: 0 for mid in start_ids}
+    dq = deque(start_ids)
+    while dq:
+        u = dq.popleft()
+        d = dist[u]
+        if d >= 2:
+            continue
+        for e in in_adj.get(u, ()):
+            v = e["source"]
+            if v not in dist:
+                dist[v] = d + 1
+                dq.append(v)
+    hop1 = sorted(nid for nid, d in dist.items() if d == 1)
+    hop2 = sorted(nid for nid, d in dist.items() if d == 2)
+    ordered_ids = start_ids + hop1 + hop2
+    inc_set = set(ordered_ids)
+    out_edges = []
+    for u in ordered_ids:
+        for e in out_adj.get(u, ()):
+            if e["target"] in inc_set:
+                out_edges.append(dict(e))
+    return {
+        "matchedIds": matched_ids,
+        "hop1": hop1,
+        "hop2": hop2,
+        "nodes": [dict(nodes_by_id[i]) for i in ordered_ids],
+        "edges": out_edges,
     }
 
 
@@ -2052,6 +2693,153 @@ class ObservatoryApp:
         result = _search_full_index(adj, data, q_raw, limit=limit)
         result["query"] = q_raw.strip()
         return ok(result), 200
+
+    def get_source(self, sid, query):
+        """GET /api/snapshot/<id>/source?file=...&line=...&context=0..7：读取快照根目录内真实源码片段。"""
+        if not is_valid_id(sid) or sid == "index":
+            return err("无效的 snapshot id / invalid snapshot id", ""), 400
+        q = query if isinstance(query, dict) else {}
+        fp_raw = q.get("file", [None])[0]
+        if not isinstance(fp_raw, str) or not fp_raw.strip() or "\x00" in fp_raw:
+            return err("缺少或无效的 file 参数", "请传相对根目录的文件路径，如 src/a.rs"), 400
+        fp_clean = fp_raw.strip().replace("\\", "/")
+        if fp_clean.startswith("/") or re.match(r"^[A-Za-z]:/", fp_clean):
+            return err("拒绝绝对文件路径，仅允许快照根目录内的相对路径", "改用相对路径，如 src/a.rs"), 400
+        try:
+            line = int(q.get("line", ["1"])[0])
+            context = int(q.get("context", ["7"])[0])
+        except (TypeError, ValueError):
+            return err("line / context 必须为整数", "line >= 1，context 取值 0..7"), 400
+        if line < 1 or context < 0 or context > 7:
+            return err("line 必须 >= 1 且 context 必须在 0..7 之间", ""), 400
+
+        data, info, status = self.find_snapshot(sid)
+        if data is None:
+            return err(info.get("error", "snapshot not found"), info.get("hint", "")), status
+        root = info.get("root") if isinstance(info, dict) else ""
+        if not isinstance(root, str) or not root or root.startswith("<"):
+            return err("快照缺少可用的本地根目录（可能已脱敏或离线导入）", "请重新分析本地目录且不要启用 root 脱敏"), 400
+        root_real = os.path.realpath(root)
+        if not os.path.isdir(root_real):
+            return err("快照根目录不存在或不可用", ""), 404
+        target_real = os.path.realpath(os.path.join(root_real, fp_clean))
+        try:
+            inside = os.path.commonpath([root_real, target_real]) == root_real
+        except ValueError:
+            inside = False
+        if not inside:
+            return err("拒绝访问快照根目录之外的文件（目录穿越或软链接越界）", ""), 403
+        if not os.path.isfile(target_real):
+            return err("目标文件不存在或不是普通文件", fp_clean), 404
+        try:
+            if os.path.getsize(target_real) > MAX_SOURCE_BYTES:
+                return err("源文件超过 2 MiB 大小限制", ""), 413
+            with open(target_real, "rb") as f:
+                raw = f.read(MAX_SOURCE_BYTES + 1)
+        except OSError:
+            return err("读取源文件失败", ""), 404
+        if len(raw) > MAX_SOURCE_BYTES:
+            return err("源文件超过 2 MiB 大小限制", ""), 413
+        if b"\x00" in raw:
+            return err("拒绝二进制文件（包含 NUL 字节）", ""), 415
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return err("文件不是有效的 UTF-8 文本", ""), 415
+
+        # 目标行前后各 context 行，默认共 15 行；靠近首尾不足时从另一侧补齐
+        all_lines = text.splitlines()
+        total = len(all_lines)
+        cur = min(line, total) if total > 0 else 1
+        window = 2 * context + 1
+        start = max(1, cur - context)
+        if total >= window and start + window - 1 > total:
+            start = total - window + 1
+        end = min(total, start + window - 1)
+        lines = all_lines[start - 1:end]
+        rel_norm = os.path.relpath(target_real, root_real).replace(os.sep, "/")
+        abs_posix = target_real.replace(os.sep, "/")
+        editor_url = f"vscode://file{urllib.parse.quote(abs_posix, safe='/')}:{cur}"
+        return ok({
+            "file": rel_norm, "line": cur, "startLine": start,
+            "lines": lines, "editorUrl": editor_url,
+        }), 200
+
+    def get_audit(self, sid):
+        """GET /api/snapshot/<id>/audit：基于全量真实 CALLS 边计算模块互调 / 高扇入 / 边界聚集 / 疑似孤岛。"""
+        if not is_valid_id(sid) or sid == "index":
+            return err("无效的 snapshot id / invalid snapshot id", ""), 400
+        data, info, status = self.find_snapshot(sid)
+        if data is None:
+            return err(info.get("error", "snapshot not found"), info.get("hint", "")), status
+        adj = self._load_adj_sidecar(sid, info)
+        nodes_by_id, out_adj, in_adj, err_payload, st = _full_call_graph_from_snapshot(adj, data)
+        if err_payload is not None:
+            return err_payload, st
+        return ok(_compute_architecture_audit(nodes_by_id, out_adj, in_adj)), 200
+
+    def get_path(self, sid, query):
+        """GET /api/snapshot/<id>/path?from=<id>&to=<id>&maxDepth=6：最短真实调用链 / 追到入口 / 追到 FFI。"""
+        if not is_valid_id(sid) or sid == "index":
+            return err("无效的 snapshot id / invalid snapshot id", ""), 400
+        q = query if isinstance(query, dict) else {}
+        from_id = q.get("from", [None])[0]
+        to_raw = q.get("to", [None])[0]
+        to_id = to_raw if isinstance(to_raw, str) and to_raw != "" else None
+        if not isinstance(from_id, str) or not from_id or "\x00" in from_id or len(from_id) > 2048:
+            return err("缺少或无效的 from 参数", "示例：/api/snapshot/<id>/path?from=s1&to=s4&maxDepth=6"), 400
+        md_raw = q.get("maxDepth", ["6"])[0]
+        try:
+            max_depth = min(6, max(0, int(md_raw)))
+        except (TypeError, ValueError):
+            return err("maxDepth 必须为整数", "默认与上限均为 6"), 400
+
+        data, info, status = self.find_snapshot(sid)
+        if data is None:
+            return err(info.get("error", "snapshot not found"), info.get("hint", "")), status
+        adj = self._load_adj_sidecar(sid, info)
+        nodes_by_id, out_adj, in_adj, err_payload, st = _full_call_graph_from_snapshot(adj, data)
+        if err_payload is not None:
+            return err_payload, st
+        if from_id not in nodes_by_id:
+            return err(f"起点节点不在全量 CALLS 索引中: {from_id}", "请从搜索或星环中选择真实符号节点"), 404
+        if to_id is not None and to_id not in nodes_by_id:
+            return err(f"终点节点不在全量 CALLS 索引中: {to_id}", "请从搜索或星环中选择真实符号节点"), 404
+
+        if to_id is not None:
+            res = _bfs_path_forward(out_adj, nodes_by_id, from_id, goal=to_id, max_depth=max_depth)
+            if res is None:
+                return ok({"mode": None, "nodes": [], "edges": []}), 200
+            nodes, edges = res
+            return ok({"mode": "target", "nodes": nodes, "edges": edges}), 200
+
+        # 仅传 from：反向寻最近入口（insights.entryPoints 与真实 main，绝不把零入边盲判入口），正向寻最近 FFI 边界
+        insights = data.get("insights") if isinstance(data.get("insights"), dict) else {}
+        entry_ids = set()
+        for ep in (insights.get("entryPoints") or []):
+            if isinstance(ep, str) and ep in nodes_by_id:
+                entry_ids.add(ep)
+            elif isinstance(ep, dict):
+                eid = ep.get("id")
+                if isinstance(eid, str) and eid in nodes_by_id:
+                    entry_ids.add(eid)
+                elif ep.get("name"):
+                    for nid, n in nodes_by_id.items():
+                        if n.get("label") == ep["name"] and (not ep.get("file") or n.get("file") == ep["file"]):
+                            entry_ids.add(nid)
+        for nid, n in nodes_by_id.items():
+            lbl = str(n.get("label") or "")
+            if lbl == "main" or lbl.endswith("::main") or nid.endswith("::main"):
+                entry_ids.add(nid)
+        ffi_ids = {nid for nid, n in nodes_by_id.items() if n.get("ffi")}
+
+        entry_res = _bfs_nearest_entry(in_adj, nodes_by_id, entry_ids, from_id, max_depth=max_depth) if entry_ids else None
+        ffi_res = _bfs_path_forward(out_adj, nodes_by_id, from_id, max_depth=max_depth, goal_set=ffi_ids) if ffi_ids else None
+        if entry_res is not None and (ffi_res is None or len(entry_res[1]) <= len(ffi_res[1])):
+            return ok({"mode": "entry", "nodes": entry_res[0], "edges": entry_res[1]}), 200
+        if ffi_res is not None:
+            return ok({"mode": "ffi", "nodes": ffi_res[0], "edges": ffi_res[1]}), 200
+        return ok({"mode": None, "nodes": [], "edges": []}), 200
 
     def _update_index_entry(self, entry):
         """原子更新 observatory 目录下的 index.json（保持 legacy 兼容的 list 结构）。"""
@@ -2823,7 +3611,7 @@ class ObservatoryApp:
             return err(f"目标目录不存在 / directory not found: {root}", ""), 400
 
         language = str(body.get("language") or "auto").strip().lower()
-        if language not in ANALYZE_LANGUAGES:
+        if language not in ANALYZE_LANGUAGES and language != "workspace":
             return err(f"不支持的语言 / unsupported language: {language}", "可选：" + ", ".join(SUPPORTED_LANGUAGES)), 400
         scope = str(body.get("scope") or "all").strip()
         if scope not in DETECT_SCOPES:
@@ -2845,7 +3633,13 @@ class ObservatoryApp:
         if not is_executable_file(bin_path):
             return err("未找到 codelattice 二进制 / binary not available", "请通过 --bin 或 CODELATTICE_BIN 指定"), 503
 
-        resolved_lang = detect_primary_language(root) if language == "auto" else language
+        snapshot_id = body.get("snapshotId")
+        has_snapshot = snapshot_id is not None and snapshot_id != ""
+        if has_snapshot and (not isinstance(snapshot_id, str) or not is_valid_id(snapshot_id) or snapshot_id == "index"):
+            return err("无效的 snapshotId", "snapshotId 仅允许字母、数字、`.`、`_`、`-`"), 400
+
+        # 工作区语言 workspace 在发送 CLI 前转为 auto（detect-changes 原生支持 auto）
+        resolved_lang = "auto" if language == "workspace" else (detect_primary_language(root) if language == "auto" else language)
         cmd = nice_prefix() + [
             bin_path, "detect-changes",
             "--root", root, "--language", resolved_lang, "--scope", scope,
@@ -2874,6 +3668,26 @@ class ObservatoryApp:
         if r.returncode == 0 and isinstance(parsed, dict):
             if parsed.get("error") == "not_a_git_repo":
                 return err("目标目录不是 Git 仓库 / not a git repository", "请在 Git 仓库内运行检查"), 400
+            if has_snapshot:
+                sdata, sinfo, sst = self.find_snapshot(snapshot_id)
+                if sdata is None:
+                    return err(sinfo.get("error", "snapshot not found"), sinfo.get("hint", "")), sst
+                snap_root = sinfo.get("root") or sdata.get("root") or (sdata.get("_meta") or {}).get("root") or ""
+                req_real = os.path.realpath(root)
+                cli_real = os.path.realpath(str(parsed["root"])) if isinstance(parsed.get("root"), str) and parsed.get("root") else req_real
+                root_ok = False
+                if isinstance(snap_root, str) and snap_root and not snap_root.startswith("<"):
+                    sr = os.path.realpath(snap_root)
+                    root_ok = sr == req_real or sr == cli_real
+                if not root_ok:
+                    return err("快照根目录与当前 Git 根目录不一致，无法叠加冲击波", "请传入与 snapshotId 所属仓库一致的 root"), 400
+                adj = self._load_adj_sidecar(snapshot_id, sinfo)
+                nodes_by_id, _out_adj, in_adj, err_payload, _st = _full_call_graph_from_snapshot(adj, sdata)
+                if err_payload is not None or nodes_by_id is None:
+                    # 缺少完整调用索引时 impact 置 null，仍如实返回真实 CLI 审查结果
+                    parsed["impact"] = None
+                else:
+                    parsed["impact"] = _compute_call_impact(nodes_by_id, _out_adj, in_adj, parsed.get("changedSymbols"))
             return ok(parsed), 200
 
         combined = (r.stderr or "") + "\n" + (r.stdout or "")
@@ -3233,6 +4047,39 @@ class ObservatoryHandler(http.server.SimpleHTTPRequestHandler):
                 )
                 return
             payload, status = self.app.get_neighbors(sid, query)
+            self._send_json(payload, status)
+            return
+        if path.startswith("/api/snapshot/") and path.endswith("/source"):
+            sid = path[len("/api/snapshot/"):-len("/source")]
+            if not sid or "/" in sid or "\\" in sid or not is_valid_id(sid) or sid == "index":
+                self._send_json(
+                    err("无效的 snapshot id / invalid snapshot id", "snapshot id 仅允许字母、数字、`.`、`_`、`-`"),
+                    400,
+                )
+                return
+            payload, status = self.app.get_source(sid, query)
+            self._send_json(payload, status)
+            return
+        if path.startswith("/api/snapshot/") and path.endswith("/audit"):
+            sid = path[len("/api/snapshot/"):-len("/audit")]
+            if not sid or "/" in sid or "\\" in sid or not is_valid_id(sid) or sid == "index":
+                self._send_json(
+                    err("无效的 snapshot id / invalid snapshot id", "snapshot id 仅允许字母、数字、`.`、`_`、`-`"),
+                    400,
+                )
+                return
+            payload, status = self.app.get_audit(sid)
+            self._send_json(payload, status)
+            return
+        if path.startswith("/api/snapshot/") and path.endswith("/path"):
+            sid = path[len("/api/snapshot/"):-len("/path")]
+            if not sid or "/" in sid or "\\" in sid or not is_valid_id(sid) or sid == "index":
+                self._send_json(
+                    err("无效的 snapshot id / invalid snapshot id", "snapshot id 仅允许字母、数字、`.`、`_`、`-`"),
+                    400,
+                )
+                return
+            payload, status = self.app.get_path(sid, query)
             self._send_json(payload, status)
             return
         if path == "/api/snapshot" or path.startswith("/api/snapshot/"):

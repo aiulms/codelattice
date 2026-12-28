@@ -119,6 +119,11 @@ function fileExtLang(file) {
   return '';
 }
 
+/** 稳定核对键：[source, target, kind] 序列化，避免边重排后远端边 itemKey 变化导致重复核对 */
+export function stableCheckKey(source, target, kind) {
+  return JSON.stringify([String(source == null ? '' : source), String(target == null ? '' : target), String(kind || 'calls')]);
+}
+
 /** 测试文件判定：按真实路径段与文件名模式匹配（test / spec / fixture） */
 export function isTestPath(file) {
   const f = String(file || '').replace(/\\/g, '/');
@@ -241,6 +246,9 @@ function cleanGraphLabel(label, id, kind, file) {
     return `风险诊断 · ${basename(file) || s.split('::')[1] || '路径'}`;
   }
   if (s.startsWith('symbol:')) s = s.slice(7);
+  // 清洗 Python/工作区原始内部符号 ID（如 `mtkclient::py:sym:Tools/brom_to_offs.py:main:56` -> `main`）
+  const pyMatch = s.match(/(?:^|::)[a-z]+:sym:[^:]+:([^:]+)(?::\d+)?$/);
+  if (pyMatch && pyMatch[1]) return pyMatch[1];
   return s;
 }
 
@@ -518,6 +526,16 @@ export function buildSnapshotModel(rawSnapshot, metaOverride = {}) {
   };
 
   const ctx = { modules, multiLang };
+  // B4 模块反向依赖权重索引（id -> { weight, direct, trans }）
+  const moduleDepById = new Map();
+  for (const m of modules) {
+    if (!m || m.id == null) continue;
+    moduleDepById.set(String(m.id), {
+      weight: clamp(Number(m.depWeight) || 0, 0, 1),
+      direct: Number(m.directDependents) || 0,
+      trans: Number(m.transitiveDependents) || 0
+    });
+  }
 
   // 1) explore 符号索引（用于补全 kindLabel / endLine / 可见性，以及补充 graph 截断未展开的真实符号）
   const exploreById = new Map();
@@ -566,7 +584,7 @@ export function buildSnapshotModel(rawSnapshot, metaOverride = {}) {
       language,
       isExternal,
       isTest: isTestPath(rawFile),
-      isFfi: isFfiNode(rawFile, shortName, (ex && ex.kind) || ''),
+      isFfi: n.ffi === true || isFfiNode(rawFile, shortName, (ex && ex.kind) || ''),
       inGraph: !!inGraph,
       inDegree: 0,
       outDegree: 0,
@@ -577,9 +595,33 @@ export function buildSnapshotModel(rawSnapshot, metaOverride = {}) {
       fanOut: null,
       hotspotRank: -1,
       isHotspot: false,
-      entryPoint: false
+      entryPoint: false,
+      depWeight: 0,
+      directDependents: 0,
+      transitiveDependents: 0,
+      depModuleId: null
     };
     const b = deriveRawBucket(rec, ctx);
+    // 所属模块反向依赖权重：优先使用后端写入节点的 depWeight，否则按文件/桶键匹配 moduleGraph 模块 id
+    const segs = rawFile ? rawFile.replace(/\\/g, '/').split('/') : [];
+    const candModIds = [];
+    if (b.key) candModIds.push(b.key, ...b.key.split('/'));
+    if (segs[0]) candModIds.push(segs[0]);
+    if (segs[1]) candModIds.push(segs[1]);
+    for (const cid of candModIds) {
+      if (moduleDepById.has(cid)) {
+        const md = moduleDepById.get(cid);
+        rec.depModuleId = cid;
+        rec.depWeight = md.weight;
+        rec.directDependents = md.direct;
+        rec.transitiveDependents = md.trans;
+        break;
+      }
+    }
+    if (typeof n.depWeight === 'number' && Number.isFinite(n.depWeight)) {
+      rec.depWeight = clamp(n.depWeight, 0, 1);
+      if (typeof n.transitiveDependents === 'number') rec.transitiveDependents = n.transitiveDependents;
+    }
     rec.bucketKey = b.key;
     rec.bucketLabel = b.label;
     rec.moduleKey = b.key; // 细粒度语义模块键（用于跨模块边诚实判定）
@@ -763,6 +805,25 @@ export function buildSnapshotModel(rawSnapshot, metaOverride = {}) {
     n.sectorLabel = sectors[n.sectorIndex] ? sectors[n.sectorIndex].label : '';
   }
 
+  // B4 扇区级反向依赖聚合：取扇区内成员节点及同键模块的最大反向依赖强度，驱动扇区外晕与核心星亮度梯度
+  const secDepAgg = new Map();
+  for (const n of nodesById.values()) {
+    if (n.sectorIndex == null || !(n.depWeight > 0)) continue;
+    const cur = secDepAgg.get(n.sectorIndex) || { w: 0, direct: 0, trans: 0 };
+    cur.w = Math.max(cur.w, n.depWeight || 0);
+    cur.direct = Math.max(cur.direct, n.directDependents || 0);
+    cur.trans = Math.max(cur.trans, n.transitiveDependents || 0);
+    secDepAgg.set(n.sectorIndex, cur);
+  }
+  for (const sec of sectors) {
+    const tailKey = sec.key.includes('/') ? sec.key.split('/').pop() : sec.key;
+    const directMod = moduleDepById.get(sec.key) || moduleDepById.get(tailKey);
+    const agg = secDepAgg.get(sec.index);
+    sec.depWeight = clamp(Math.max(agg ? agg.w : 0, directMod ? directMod.weight : 0), 0, 1);
+    sec.directDependents = Math.max(agg ? agg.direct : 0, directMod ? directMod.direct : 0);
+    sec.transitiveDependents = Math.max(agg ? agg.trans : 0, directMod ? directMod.trans : 0);
+  }
+
   // 5) 搜索目录：覆盖全部真实 graph 符号/文件/风险点 + explore 补充符号 + 真实源文件
   const searchCatalog = [];
   const fileEntryIds = new Set();
@@ -936,10 +997,11 @@ export function buildAmbientChords({ sectors, nodesById, edges }) {
   return picked.slice(0, MAX_AMBIENT_CHORDS);
 }
 
-/** 计算焦点星体沿三维环面法线的浮雕高度：log1p(degree) * 6.5，上限 +28 */
+/** 计算焦点星体沿三维环面法线的浮雕高度：log1p(degree) * 6.5 叠加 depWeight 浮雕（被依赖越多底座库浮雕越高） */
 export function computeHubRelief(node) {
   const degree = Math.max(0, ((node && node.inDegree) || 0) + ((node && node.outDegree) || 0));
-  return { degree, relief: Math.min(MAX_HUB_RELIEF, Math.log1p(degree) * 6.5) };
+  const dw = clamp((node && node.depWeight) || 0, 0, 1);
+  return { degree, relief: Math.min(MAX_HUB_RELIEF, Math.log1p(degree) * 6.5) + dw * 26 };
 }
 
 /** 解析节点真实所在的扇区索引（用于把不在静态抽样中的符号放进对应扇区星槽） */
@@ -968,6 +1030,7 @@ export function buildStarPlan(model, dcState = null) {
     if (n.kind === 'symbol') score += 50000;
     if (n.entryPoint) score += 150000;
     if (n.isHotspot || n.hotspotRank >= 0) score += 800000 - (n.hotspotRank >= 0 ? n.hotspotRank * 100 : 0);
+    if ((n.depWeight || 0) > 0) score += Math.round((n.depWeight || 0) * 120000);
     if (changed) score += 50000000;
     return { n, score, changed };
   }).sort((a, b) => b.score - a.score || a.n.id.localeCompare(b.n.id));
@@ -1012,20 +1075,22 @@ export function buildStarPlan(model, dcState = null) {
     const span = Math.max(0.08, sec.uEnd - sec.uStart);
     const pad = Math.min(0.035, span * 0.08);
     const u = lerp(sec.uStart + pad, sec.uEnd - pad, rnd());
+    const dw = clamp(node.depWeight || 0, 0, 1);
     const isHub = isSmall ? 1 : ((node.isHotspot || node.kind !== 'symbol' || (node.inDegree + node.outDegree) >= 14) ? 1 : 0);
     const v = isHub ? (0.32 + (rnd() - 0.5) * 0.62) : rnd() * TAU;
     const shell = 0.70 + 0.36 * Math.pow(rnd(), 0.55);
     const rr = R_MINOR * shell;
     const radial = R_MAJOR + rr * Math.cos(v);
-    const size = isSmall
+    const baseSize = isSmall
       ? (1.6 + rnd() * 1.2)
       : (isHub ? (1.55 + rnd() * 0.95) : (0.85 + Math.pow(rnd(), 1.7) * 1.1));
+    const size = baseSize * (0.86 + dw * 0.28);
     const mixT = clamp(0.5 + 0.5 * Math.sin(u * 7 + v) + (rnd() - 0.5) * 0.35, 0, 1);
-    // 三维体积浮雕：高连接度枢纽沿环面法线（+Y）抬升 log1p(degree)*6.5（上限 +28），低连接叶星略下沉
+    // 三维体积浮雕：高连接度与底座反向依赖共同抬升沿法线高度，0 依赖叶子项目柔和退后
     const { degree, relief } = computeHubRelief(node);
     const baseY = rr * Math.sin(v) * (isHub ? 0.66 : 0.86);
     const y = baseY + relief - (degree <= 1 && !isHub ? 3.2 : 0);
-    return { x: radial * Math.cos(u), y, z: radial * Math.sin(u), u, v, relief, degree, sector: si, size, hub: isHub, mixT, isAmbient: false, nodeId: node.id };
+    return { x: radial * Math.cos(u), y, z: radial * Math.sin(u), u, v, relief, degree, depWeight: dw, sector: si, size, hub: isHub, mixT, isAmbient: false, nodeId: node.id };
   };
 
   const stars = realStars.map(node => {
@@ -1056,7 +1121,7 @@ export function buildStarPlan(model, dcState = null) {
       ambient.push({
         x: radial * Math.cos(u), y: rr * Math.sin(v), z: radial * Math.sin(u),
         u, v, sector: si, size: 0.72 + rnd() * 0.85, hub: 0, mixT,
-        isAmbient: true, baseAlpha: 0.18, nodeId: null
+        isAmbient: true, baseAlpha: 0.18, nodeId: null, depWeight: 0
       });
     }
   }
@@ -1084,10 +1149,13 @@ export function computeStarPlacementForNode(model, node) {
   const rr = R_MINOR * shell;
   const radial = R_MAJOR + rr * Math.cos(v);
   const { degree, relief } = computeHubRelief(node);
+  const dw = clamp(node.depWeight || 0, 0, 1);
   const y = rr * Math.sin(v) * 0.66 + Math.max(relief, 14);
   return {
     x: radial * Math.cos(u), y, z: radial * Math.sin(u),
-    u, v, relief: Math.max(relief, 14), degree, sector: si, size: model.isSmallProject ? (1.8 + rnd() * 0.8) : (1.9 + rnd() * 0.6), hub: 1, mixT: rnd(),
+    u, v, relief: Math.max(relief, 14), degree, depWeight: dw, sector: si,
+    size: (model.isSmallProject ? (1.8 + rnd() * 0.8) : (1.9 + rnd() * 0.6)) * (0.92 + dw * 0.26),
+    hub: 1, mixT: rnd(),
     isAmbient: false, nodeId: node.id
   };
 }
@@ -1200,8 +1268,8 @@ export function applyDetectChanges(dcRaw, model) {
       if (!nodeSymbolIds.has(rec.id)) {
         nodeSymbolIds.add(rec.id);
         orderedSymbolNodeIds.push(rec.id);
-        symbolChangeMap.set(rec.id, cs || null);
       }
+      symbolChangeMap.set(rec.id, cs || symbolChangeMap.get(rec.id) || null);
     }
   }
 
@@ -1233,6 +1301,14 @@ export function applyDetectChanges(dcRaw, model) {
   }
 
   // 变更文件命中集合（用于 file 节点与变更文件徽标提示）
+  const impact = (dc.impact && typeof dc.impact === 'object') ? dc.impact : null;
+  if (impact && Array.isArray(impact.matchedIds)) {
+    impact.matchedIds.forEach((mid, idx) => {
+      if (!mid) return;
+      const rec = model.nodesById.get(String(mid));
+      if (rec) markNode(rec, true, changedSymbols[idx] || null);
+    });
+  }
   const changedFileList = changedFiles.map(f => f.path);
   // 文件级变更（如纯文档/未知 hunk 无 changedSymbols 时）也要能在文件节点上体现
   function isFileChanged(file) {
@@ -1260,6 +1336,7 @@ export function applyDetectChanges(dcRaw, model) {
     recommendedFollowups,
     cautions,
     riskReasons,
+    impact,
     schemaVersion: dc.schemaVersion || '',
     isNodeChanged(node) {
       if (!node) return false;
@@ -1319,12 +1396,16 @@ function buildRelationItem(model, focal, edge, direction, ctxInfo, dcState, chec
   if (!other || otherId === focal.id) return null;
   const cls = classifyRelation(focal, other, edge, ctxInfo);
   const key = overrides.key || `${direction}:${edge.edgeIndex}:${otherId}`;
-  const reviewed = cls.category === 'candidate' && !!checkedMap[key];
+  const edgeSource = edge.source != null ? String(edge.source) : (direction === 'in' ? otherId : focal.id);
+  const edgeTarget = edge.target != null ? String(edge.target) : (direction === 'in' ? focal.id : otherId);
+  const skey = stableCheckKey(edgeSource, edgeTarget, edge.kind || 'calls');
+  const reviewed = cls.category === 'candidate' && !!(checkedMap[key] || checkedMap[skey]);
   const fileLine = other.file
     ? (other.line ? `${other.file}:${other.line}` : other.file)
     : (other.isExternal ? '外部 / 标准库符号' : (other.file === '' ? '未定位本地文件' : String(other.file)));
   const item = {
     key,
+    stableKey: skey,
     otherId,
     edgeIndex: edge.edgeIndex,
     direction,
@@ -1520,10 +1601,13 @@ export function ensureRemoteNodeRegistered(model, rawNode, fallbackId) {
     id, kind, symKind: '', kindLabel: kind === 'file' ? '文件' : (kind === 'risk' ? '风险点' : '符号'),
     label, name, fullLabel: label, file, line, endLine: null, modulePath: '',
     visibility: '', exported: false,
-    language: model.meta.language && model.meta.language !== 'auto' ? model.meta.language : '',
-    isExternal: !file, isTest: isTestPath(file), isFfi: isFfiNode(file, name, ''),
+    language: rawNode.language || rawNode.lang || fileExtLang(file) || (model.meta.language && model.meta.language !== 'auto' ? model.meta.language : ''),
+    isExternal: !file, isTest: isTestPath(file), isFfi: rawNode.ffi === true || isFfiNode(file, name, ''),
     inGraph: true, inDegree: 1, outDegree: 1, callIn: 0, callOut: 0, effDegree: 1,
-    fanIn: null, fanOut: null, hotspotRank: -1, isHotspot: false, entryPoint: false
+    fanIn: null, fanOut: null, hotspotRank: -1, isHotspot: false, entryPoint: false,
+    depWeight: typeof rawNode.depWeight === 'number' ? rawNode.depWeight : 0,
+    directDependents: Number(rawNode.directDependents) || 0,
+    transitiveDependents: Number(rawNode.transitiveDependents) || 0
   };
   const b = deriveRawBucket(rec, { modules: [], multiLang: (model.meta.languages || []).length > 1 });
   rec.bucketKey = b.key; rec.bucketLabel = b.label; rec.moduleKey = b.key;
