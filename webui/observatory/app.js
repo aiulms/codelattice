@@ -1108,19 +1108,25 @@ function buildCrowHtml(item, tabKind) {
     ? `<button type="button" class="crow-check ${item.reviewed ? 'checked' : ''}" data-check="${escapeHtml(item.key)}" title="${item.reviewed ? '取消已核对标记' : '标记为已人工核对（光束转翠绿）'}" aria-label="核对确认">✓</button>`
     : '';
 
+  const bridgeLabel = item.edgeKind === 'bridges'
+    ? (item.bridgeKind === 'go-cgo' ? 'CGO' : (item.bridgeKind === 'napi' ? 'NAPI' : (item.bridgeKind === 'cangjie-ffi' ? 'FFI' : '跨语言桥')))
+    : '';
   const rightTag = tabKind === 'review'
     ? (item.direction === 'in' ? '上游' : '下游')
-    : (item.isTest ? '测试' : (item.isFfi ? 'FFI' : (item.category === 'candidate' ? '待核对' : (item.crossModule ? '跨模块' : (item.edgeKind === 'related' ? '关联' : '调用')))));
+    : (bridgeLabel || (item.isTest ? '测试' : (item.isFfi ? 'FFI' : (item.category === 'candidate' ? '待核对' : (item.crossModule ? '跨模块' : (item.edgeKind === 'related' ? '关联' : '调用'))))));
   const tagTone = item.isTest ? 'is-green'
-    : (item.isFfi ? 'is-cyan'
+    : ((item.isFfi || item.edgeKind === 'bridges') ? 'is-cyan'
       : (item.category === 'candidate' ? 'is-amber'
         : (item.crossModule ? 'is-sky' : 'is-neutral')));
 
   const fileShort = item.fileLine || '';
   const reasonText = item.reviewed ? `${item.reasonZh}（已核对）` : item.reasonZh;
   const confText = item.confidence != null ? `置信度 ${(item.confidence * 100).toFixed(0)}%` : '未标注置信度';
-  const rawLine = `${item.rawReason || item.edgeKind} · ${confText}`;
-  const tipReason = `${item.fullLabel || item.name}\n${fileShort}\n原因：${item.reasonZh}\n原始编码：${item.rawReason || '(无)'}\n边类型：${item.edgeKind} · ${confText}${item.crossModule ? '\n跨模块边' : ''}`;
+  const bridgeMeta = item.edgeKind === 'bridges' && item.externalName
+    ? ` · ${item.sourceLanguage || '?'}→${item.targetLanguage || '?'} (${item.externalName})`
+    : '';
+  const rawLine = `${item.rawReason || item.edgeKind}${bridgeMeta} · ${confText}`;
+  const tipReason = `${item.fullLabel || item.name}\n${fileShort}\n原因：${item.reasonZh}\n原始编码：${item.rawReason || '(无)'}${bridgeMeta}\n边类型：${item.edgeKind} · ${confText}${item.crossModule ? '\n跨模块边' : ''}`;
 
   return `<div class="crow ${item.reviewed ? 'done' : ''} ${expanded ? 'expanded' : ''}" data-key="${escapeHtml(item.key)}" data-other="${escapeHtml(item.otherId)}" title="单击展开原因并脉冲星环光束 · 双击设为当前焦点">
     <div class="crow-top">
@@ -1170,10 +1176,39 @@ function renderTabsAndList() {
     emptyMsg = '当前真实 graph 边集中没有此节点的下游依赖或测试边。';
   }
 
-  if (!rows.length) {
+  let evidenceHtml = '';
+  if (state.activeTab === 'review' && a.focal && Array.isArray(a.focal.unresolvedCalls) && a.focal.unresolvedCalls.length > 0) {
+    const sites = a.focal.unresolvedCalls.slice(0, 8);
+    const totalSites = a.focal.unresolvedCount || sites.length;
+    const itemsHtml = sites.map(s => {
+      const cands = Array.isArray(s.candidateIds)
+        ? s.candidateIds
+            .map(cid => {
+              const node = state.model && state.model.nodesById.get(String(cid));
+              if (!node) return '';
+              return `<button type="button" class="sp-action-chip" data-focus-cand="${escapeHtml(node.id)}" title="跳转焦点到候选 ${escapeHtml(node.fullLabel || node.name)}">${escapeHtml(node.name)}</button>`;
+            })
+            .filter(Boolean)
+            .join(' ')
+        : '';
+      const lineTxt = s.line ? `:${s.line}` : '';
+      return `<div class="crow"><div class="crow-top"><span class="c-dot cd-amber"></span><span class="crow-sym">${escapeHtml(s.callee || '(未命名)')}${escapeHtml(lineTxt)}</span><span class="crow-dir is-amber">未解析</span></div><div class="crow-sub"><span class="crow-file">${escapeHtml(s.reason || 'call-target-unresolved')}${cands ? ` · 候选 ${cands}` : ''}</span></div></div>`;
+    }).join('');
+    evidenceHtml = `<div class="cl-evidence-block"><div class="cl-empty" style="padding:6px 10px;text-align:left;">调用证据 · 未解析/歧义调用点（${sites.length}/${totalSites}）</div>${itemsHtml}</div>`;
+  }
+
+  if (!rows.length && !evidenceHtml) {
     list.innerHTML = `<div class="cl-empty">${escapeHtml(emptyMsg)}</div>`;
   } else {
-    list.innerHTML = rows.map(it => buildCrowHtml(it, state.activeTab)).join('');
+    list.innerHTML = (rows.length ? rows.map(it => buildCrowHtml(it, state.activeTab)).join('') : '') + evidenceHtml;
+    if (evidenceHtml) {
+      list.querySelectorAll('[data-focus-cand]').forEach(btn => {
+        btn.addEventListener('click', ev => {
+          ev.stopPropagation();
+          selectFocal(btn.dataset.focusCand);
+        });
+      });
+    }
   }
   list.scrollTop = prevScroll;
 }
@@ -3443,8 +3478,8 @@ window.__observatory = {
   loadLocalSnapshotJson(json, meta) { return loadSnapshotObject(json, meta || { isLocalFile: true }); },
   getModelEdgesCountFor(id) {
     if (!state.model) return 0;
-    const ins = (state.model.inEdges.get(id) || []).filter(e => ['calls', 'imports', 'related'].includes(e.kind));
-    const outs = (state.model.outEdges.get(id) || []).filter(e => ['calls', 'imports', 'related'].includes(e.kind));
+    const ins = (state.model.inEdges.get(id) || []).filter(e => ['calls', 'bridges', 'imports', 'related'].includes(e.kind));
+    const outs = (state.model.outEdges.get(id) || []).filter(e => ['calls', 'bridges', 'imports', 'related'].includes(e.kind));
     return ins.length + outs.length;
   }
 };

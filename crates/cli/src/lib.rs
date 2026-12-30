@@ -434,6 +434,7 @@ fn extract_symbols_from_result(result: &serde_json::Value) -> Vec<serde_json::Va
 /// 差异是解释项，不强行把两个数字改成一致。
 /// analyze 的根范围证据：classification 只描述根形态；analysisScope 说明
 /// 本次分析实际是 project-scoped 还是 language-wide-over-requested-root。
+#[allow(dead_code)]
 fn analyze_scope_contract(root: &str) -> Value {
     analyze_scope_contract_with_boundary(root).0
 }
@@ -953,7 +954,7 @@ fn filter_analyze_profile(
             let requested_root = result["root"].as_str().unwrap_or("");
             let (scope_contract, boundary) = analyze_scope_contract_with_boundary(requested_root);
             let mut modules = extract_modules_from_result(result);
-            let boundary_excluded =
+            let _boundary_excluded =
                 crate::graph_projection::filter_by_source_boundary(&mut modules, &boundary);
             let (modules_page, paging) = page_slice(&modules, options);
             let summary = result

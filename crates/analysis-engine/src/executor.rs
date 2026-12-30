@@ -235,7 +235,7 @@ impl ParallelExecutor {
                 match task {
                     None => break,
                     Some(task) => {
-                        let t_start = Instant::now();
+                        let _t_start = Instant::now();
                         match run_single_task(&task, a.as_ref()) {
                             Ok(art) => {
                                 c.fetch_add(1, Ordering::Relaxed);

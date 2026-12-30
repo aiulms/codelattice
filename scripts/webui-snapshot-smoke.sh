@@ -23,15 +23,23 @@ CB=""
 for c in "$WS/target/debug/codelattice" "$WS/target/release/codelattice"; do [[ -x "$c" ]] && CB="$c" && break; done
 [[ -z "$CB" ]] && echo "  [FAIL] no codelattice binary" && exit 1 || echo "  [OK] binary: $CB"
 # P3 起 snapshot 由 CLI 转换器直接产出（webui-snapshot.sh 是瘦包装），无 gen.py 依赖
-FEATURES="tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python,tree-sitter-go"
+FEATURES="tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python,tree-sitter-go,tree-sitter-objc"
 echo "  [INFO] ensuring full-language debug binary"
 cargo build -p gitnexus-rust-core-cli --features "$FEATURES" --bin codelattice --quiet >/dev/null 2>&1 || { echo "  [FAIL] full-language build failed"; exit 1; }
-REQ=(rust typescript javascript c cpp python shell)
+REQ=(rust typescript javascript c cpp python shell go objc cangjie)
+fixture_for_lang() {
+  local lang="$1"
+  if [[ "$lang" == "objc" ]]; then
+    echo "$WS/fixtures/objc/selectors"
+  else
+    echo "$WS/fixtures/$lang/portable-smoke"
+  fi
+}
 SL=""
 for L in "${REQ[@]}"; do
   [[ -n "$LF" && "$LF" != "$L" ]] && continue
   echo ""; echo "=== Generate $L ==="
-  FX="$WS/fixtures/$L/portable-smoke"
+  FX="$(fixture_for_lang "$L")"
   O="$TD/$L.json"
   [[ -d "$FX" ]] || { FA=$((FA+1)); P=$((P+1)); echo "  [SKIP] no fixture: $FX"; continue; }
   if bash "$SS" --root "$FX" --language "$L" --output "$O" --redact-root ${FLAG:---full} >/dev/null 2>&1; then
@@ -54,7 +62,7 @@ echo ""; echo "=== Validate ==="
 PYV="$TD/validate.py"
 cat > "$PYV" << 'PYEOF'
 import sys, json, os
-REQ = ["rust","typescript","javascript","c","cpp","python","shell","arkts_auto"]
+REQ = ["rust","typescript","javascript","c","cpp","python","shell","go","objc","cangjie","arkts_auto"]
 results = {"pass":0, "fail":0}
 for lang in REQ:
     fpath = os.environ.get(f"SNAP_{lang}","")

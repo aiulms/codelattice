@@ -8,6 +8,7 @@ fn enabled() -> bool {
 
 /// 只在既有同步阈值以内、没有本地任务需续查时跳过 probe。
 /// 随后的 lookup 仍执行正常新鲜度校验，避免探测与实际读取分别解码整图。
+#[cfg_attr(not(feature = "tree-sitter-cangjie"), allow(unused_variables))]
 pub(super) fn direct(root: &str, lang: &str, limit: usize) -> bool {
     #[cfg(feature = "tree-sitter-cangjie")]
     if lang == "cangjie" && enabled() && !crate::mcp_job::MCP_JOBS.has_root_job(root, lang) {

@@ -16,6 +16,10 @@ function miniTagFor(item) {
   if (item.changed) return `<span class="git-badge-mini ${item.alert ? 'high' : ''}">Git</span>`;
   if (item.reviewed) return '<span class="mini-tag mt-ok">已核对</span>';
   if (item.isTest) return '<span class="mini-tag mt-ok">测试</span>';
+  if (item.edgeKind === 'bridges') {
+    const label = item.bridgeKind === 'go-cgo' ? 'CGO' : (item.bridgeKind === 'napi' ? 'NAPI' : 'FFI');
+    return `<span class="mini-tag mt-bnd">${label}</span>`;
+  }
   if (item.isFfi) return '<span class="mini-tag mt-bnd">FFI</span>';
   if (item.category === 'candidate') return '<span class="mini-tag mt-cand">待核对</span>';
   if (item.category === 'boundary') {

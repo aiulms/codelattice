@@ -201,23 +201,43 @@ where
                 if raw["analysis"]["complete"] == false {
                     partial.push(rel_path);
                 }
-                // 仅完整 CJPM 聚合且实际分析过对应成员文件时跳过重复成员。
+                // 仅完整 CJPM 聚合且实际分析过对应成员/本地路径依赖文件时跳过重复子项目。
                 #[cfg(feature = "tree-sitter-cangjie")]
                 if lang == "cangjie" && raw["analysis"]["complete"] == true {
-                    if let Some(ws) =
+                    if let Ok(manifest) =
                         gitnexus_cangjie::load_cjpm_manifest(&proj_root.join("cjpm.toml"))
-                            .ok()
-                            .and_then(|m| m.workspace)
                     {
-                        for member in gitnexus_cangjie::active_members(&ws) {
-                            if raw["analysis"]["analyzedFiles"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(Value::as_str)
-                                .any(|file| Path::new(file).starts_with(member))
+                        let analyzed_files: Vec<&str> = raw["analysis"]["analyzedFiles"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect();
+                        if let Some(ws) = manifest.workspace {
+                            for member in gitnexus_cangjie::active_members(&ws) {
+                                if analyzed_files
+                                    .iter()
+                                    .any(|file| Path::new(file).starts_with(&member))
+                                {
+                                    if let Ok(dir) = proj_root.join(&member).canonicalize() {
+                                        covered.insert(dir);
+                                    }
+                                }
+                            }
+                        }
+                        // 本地 path 依赖（如 ohos_cjgui_app/entry -> ./cjgui）若已被主分析覆盖，
+                        // 不再重复扫描 600+ 同源仓颉文件。
+                        for dep in manifest.dependencies {
+                            let Some(dep_rel) = dep.path.as_deref() else {
+                                continue;
+                            };
+                            let dep_norm = dep_rel.trim_start_matches("./");
+                            if !dep_norm.is_empty()
+                                && analyzed_files
+                                    .iter()
+                                    .any(|file| Path::new(file).starts_with(dep_norm))
                             {
-                                if let Ok(dir) = proj_root.join(member).canonicalize() {
+                                if let Ok(dir) = proj_root.join(dep_rel).canonicalize() {
                                     covered.insert(dir);
                                 }
                             }

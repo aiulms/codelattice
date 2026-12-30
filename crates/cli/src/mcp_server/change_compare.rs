@@ -137,7 +137,7 @@ fn normalized_platform(value: &Value) -> String {
 /// 复刻 call_evidence::Plat 的 JSON 形状（用于边属性平台规范化）。
 fn edge_platform_value(props: &Value) -> Value {
     let known = |items: &Vec<Value>| -> Value {
-        let mut set: BTreeSet<String> = items
+        let set: BTreeSet<String> = items
             .iter()
             .filter_map(Value::as_str)
             .map(str::to_string)

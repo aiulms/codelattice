@@ -13,7 +13,9 @@ use gitnexus_cangjie::project::{
     build_project_model_with_options, CangjiePackageOrigin, CangjieProject, CangjieProjectOptions,
     CONSUMER_SCOPE_DIRS, DEFAULT_EXCLUDED_DIRS,
 };
-use serde_json::{json, Value};
+#[cfg(feature = "tree-sitter-cangjie")]
+use serde_json::json;
+use serde_json::Value;
 use std::collections::HashMap;
 #[cfg(feature = "tree-sitter-cangjie")]
 use std::path::Path;
@@ -252,6 +254,7 @@ fn convert_cangjie_edges(edges: &[Value]) -> BridgeEdges {
 
 /// 与 `gitnexus_cangjie` 一致的 consumer scope 环境变量名。
 #[cfg(feature = "tree-sitter-cangjie")]
+#[allow(dead_code)]
 pub const CJ_CONSUMER_SCOPES_ENV: &str = gitnexus_cangjie::project::CONSUMER_SCOPES_ENV;
 
 #[cfg(feature = "tree-sitter-cangjie")]
@@ -318,6 +321,7 @@ pub fn cangjie_project_scope_metadata(project: &CangjieProject) -> Value {
 
 /// 按显式选项构建项目模型并返回 scope metadata；根目录无有效 cjpm.toml 时返回 None。
 #[cfg(feature = "tree-sitter-cangjie")]
+#[allow(dead_code)]
 pub fn cangjie_scope_metadata_with_options(
     root_path: &str,
     options: &CangjieProjectOptions,
@@ -328,6 +332,7 @@ pub fn cangjie_scope_metadata_with_options(
 
 /// 使用环境变量 `CODELATTICE_CJ_CONSUMER_SCOPES` 解析 consumer scope 并返回 scope metadata。
 #[cfg(feature = "tree-sitter-cangjie")]
+#[allow(dead_code)]
 pub fn cangjie_scope_metadata(root_path: &str) -> Option<Value> {
     cangjie_scope_metadata_with_options(root_path, &CangjieProjectOptions::from_env())
 }
@@ -368,6 +373,7 @@ pub fn convert_cangjie_graph_with_metadata(
 
 /// Bridge 转换并在顶层附上 `scopeContract` / `unindexedConsumers` / `metadata`。
 #[cfg(feature = "tree-sitter-cangjie")]
+#[allow(dead_code)]
 pub fn convert_cangjie_graph_with_scope(
     graph_json: &Value,
     language: &str,
@@ -384,6 +390,7 @@ pub fn convert_cangjie_graph_with_scope(
 
 /// 显式指定 consumer scopes 的 Bridge 转换入口（不依赖进程环境变量）。
 #[cfg(feature = "tree-sitter-cangjie")]
+#[allow(dead_code)]
 pub fn convert_cangjie_graph_with_consumer_scopes(
     graph_json: &Value,
     language: &str,

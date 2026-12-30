@@ -33,8 +33,8 @@ const BAD_REASON_KEYWORDS = [
   'fallback', 'candidate', 'unknown'
 ];
 
-const RELATION_KINDS = new Set(['calls', 'imports', 'related']);
-const STRUCTURAL_KINDS = new Set(['calls', 'imports', 'related', 'defines', 'owns']);
+const RELATION_KINDS = new Set(['calls', 'bridges', 'imports', 'related']);
+const STRUCTURAL_KINDS = new Set(['calls', 'bridges', 'imports', 'related', 'defines', 'owns']);
 
 export const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 export const lerp = (a, b, t) => a + (b - a) * t;
@@ -165,6 +165,11 @@ export function translateReason(reason, confidence, edgeKind) {
   if (low === 'call-crate-path-resolved') return '本 Crate 绝对路径直接调用';
   if (low === 'call-associated-fn-resolved') return '关联函数路径解析（需核对归属类型）';
   if (low === 'call-known-enum-constructor') return '已知枚举构造器直接调用';
+  if (low === 'cangjie-foreign-to-native-unique-def') return '仓颉 foreign 跨语言 FFI 桥接（唯一原生实现）';
+  if (low === 'go-cgo-to-native-unique-def') return 'Go CGO 跨语言调用桥（唯一 C 实现）';
+  if (low === 'napi-module-import-and-registration') return 'NAPI 模块导入 ↔ C++ 显式注册桥接';
+  if (low === 'napi-declare-to-unique-registration') return 'NAPI 声明 ↔ C++ 唯一注册桥接';
+  if (edgeKind === 'bridges') return confText ? `跨语言显式调用桥（${confText}）` : '跨语言显式调用桥（静态证据）';
   if (low === 'function-param-type-access') return '函数参数类型引用（类型关联，非直接调用）';
   if (low === 'function-return-type-access') return '函数返回值类型引用（类型关联，非直接调用）';
   if (low === 'impl-block-target-designation') return 'impl 实现块指向目标类型（结构归属）';
@@ -207,12 +212,14 @@ export function classifyRelation(focal, other, edge, ctxInfo) {
     ? edge.confidence : null;
   const reasonLow = String(edge.reason || '').toLowerCase();
   const crossModule = !!(other.moduleKey && focal.moduleKey && other.moduleKey !== focal.moduleKey);
+  const isBridge = edge.kind === 'bridges';
   const crossLang = !!(
+    isBridge ||
     (other.language && focal.language && other.language !== focal.language) ||
     other.isExternal || focal.isExternal
   );
   const isTest = !!other.isTest;
-  const isFfi = !!(other.isFfi || focal.isFfi || /(@c\b|ffi[-_:]|\bextern\s*"|foreign\s+func)/i.test(edge.reason || ''));
+  const isFfi = !!(isBridge || other.isFfi || focal.isFfi || /(@c\b|ffi[-_:]|\bextern\s*"|foreign\s+func)/i.test(edge.reason || ''));
   const isRisk = other.kind === 'risk' || focal.kind === 'risk';
   const candidateHit = (confidence != null && confidence < LOW_CONF_THRESHOLD) || hasBadReasonKeyword(edge.reason);
   const cleanHighCall = edge.kind === 'calls'
@@ -793,6 +800,10 @@ export function buildSnapshotModel(rawSnapshot, metaOverride = {}) {
       isExternal,
       isTest: isTestPath(rawFile),
       isFfi: n.ffi === true || isFfiNode(rawFile, shortName, (ex && ex.kind) || ''),
+      unresolvedCount: typeof n.unresolvedCount === 'number' ? n.unresolvedCount : 0,
+      unresolvedCalls: Array.isArray(n.unresolvedCalls) ? n.unresolvedCalls : [],
+      possibleCallerCount: typeof n.possibleCallerCount === 'number' ? n.possibleCallerCount : 0,
+      possibleCallerIds: Array.isArray(n.possibleCallerIds) ? n.possibleCallerIds : [],
       inGraph: !!inGraph,
       inDegree: 0,
       outDegree: 0,
@@ -870,7 +881,11 @@ export function buildSnapshotModel(rawSnapshot, metaOverride = {}) {
       target: t,
       kind: e.kind || 'related',
       confidence: typeof e.confidence === 'number' && Number.isFinite(e.confidence) ? e.confidence : null,
-      reason: e.reason || ''
+      reason: e.reason || '',
+      bridgeKind: e.bridgeKind || '',
+      sourceLanguage: e.sourceLanguage || '',
+      targetLanguage: e.targetLanguage || '',
+      externalName: e.externalName || ''
     };
     edges.push(norm);
     if (!outEdges.has(s)) outEdges.set(s, []);
@@ -1176,8 +1191,11 @@ export function buildSnapshotModel(rawSnapshot, metaOverride = {}) {
       edgeCount: typeof summaryRaw.edgeCount === 'number' ? summaryRaw.edgeCount : edges.length,
       symbolCount: typeof summaryRaw.symbolCount === 'number' ? summaryRaw.symbolCount : [...nodesById.values()].filter(n => n.kind === 'symbol').length,
       sourceFileCount: typeof summaryRaw.sourceFileCount === 'number' ? summaryRaw.sourceFileCount : knownFilePaths.size,
-      callEdgeCount: (graph.summary && graph.summary.callEdgeCount) || edges.filter(e => e.kind === 'calls').length
+      callEdgeCount: (graph.summary && graph.summary.callEdgeCount) || edges.filter(e => e.kind === 'calls').length,
+      bridgeEdgeCount: (graph.summary && graph.summary.bridgeEdgeCount) || edges.filter(e => e.kind === 'bridges').length,
+      unresolvedSiteCount: (graph.summary && graph.summary.unresolvedSiteCount) || 0
     },
+    polyglotBridges: rawSnapshot.polyglotBridges || null,
     graphSummary: graph.summary || null,
     truncated,
     exploreTruncated,
@@ -1234,7 +1252,7 @@ export function buildAmbientChords({ sectors, nodesById, edges }) {
     const crossSector = ns.sectorIndex !== nt.sectorIndex;
     const crossModule = !!(ns.moduleKey && nt.moduleKey && ns.moduleKey !== nt.moduleKey);
     const rank = (crossSector ? 0 : (crossModule ? 1 : 2)) * 1000000000
-      - (e.kind === 'calls' ? 500000000 : 0)
+      - ((e.kind === 'calls' || e.kind === 'bridges') ? 500000000 : 0)
       + hashStr('amb:' + (e.edgeKey || e.edgeIndex));
     bySourceSector[si >= 0 && si < S ? si : 0].push({ e, ns, nt, crossSector, crossModule, rank });
   }
@@ -1698,6 +1716,10 @@ function buildRelationItem(model, focal, edge, direction, ctxInfo, dcState, chec
     line: other.line,
     fileLine,
     edgeKind: edge.kind,
+    bridgeKind: edge.bridgeKind || '',
+    sourceLanguage: edge.sourceLanguage || '',
+    targetLanguage: edge.targetLanguage || '',
+    externalName: edge.externalName || '',
     confidence: cls.confidence,
     rawReason: edge.reason || '',
     reasonZh: translateReason(edge.reason, cls.confidence, edge.kind),
@@ -1735,6 +1757,8 @@ function toChord(item, hop = 1) {
     tipColor: item.category === 'candidate' ? (item.reviewed ? '#34d399' : '#fbbf24') : (item.category === 'boundary' ? (item.alert ? '#ff4d6d' : '#2dd4bf') : '#e2f5ff'),
     isTest: item.isTest,
     isFfi: item.isFfi,
+    bridgeKind: item.bridgeKind || '',
+    externalName: item.externalName || '',
     alert: item.alert,
     crossModule: item.crossModule,
     changed: item.changed,
@@ -1862,9 +1886,13 @@ function normalizeRemoteEdge(e, idx) {
     edgeIndex: -(idx + 1),
     source: String(s),
     target: String(t),
-    kind: e.kind || e.relation || (e.type === 'CALLS' ? 'calls' : e.type === 'IMPORTS' ? 'imports' : (e.kind || e.type || 'calls').toLowerCase()),
+    kind: e.kind || e.relation || (e.type === 'CALLS' ? 'calls' : (e.type === 'BRIDGES' || e.type === 'CALLS_FFI') ? 'bridges' : e.type === 'IMPORTS' ? 'imports' : (e.kind || e.type || 'calls').toLowerCase()),
     confidence: typeof e.confidence === 'number' ? e.confidence : (typeof p.confidence === 'number' ? p.confidence : null),
-    reason: e.reason || p.reason || ''
+    reason: e.reason || p.reason || '',
+    bridgeKind: e.bridgeKind || p.bridgeKind || '',
+    sourceLanguage: e.sourceLanguage || p.sourceLanguage || '',
+    targetLanguage: e.targetLanguage || p.targetLanguage || '',
+    externalName: e.externalName || p.externalName || ''
   };
 }
 

@@ -5,11 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
-use crate::executor::{ProgressEvent, SerializableResult};
+use crate::executor::SerializableResult;
 
 /// Job lifecycle status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +83,7 @@ pub struct JobResultSummary {
 /// Runtime manager for jobs — tracks active jobs, supports deduplication.
 pub struct JobRuntime {
     jobs: Arc<Mutex<HashMap<String, AnalysisJob>>>,
+    #[allow(dead_code)]
     results: Arc<Mutex<HashMap<String, SerializableResult>>>,
 }
 

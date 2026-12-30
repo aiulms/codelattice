@@ -358,7 +358,7 @@ impl LanguageAdapter for RustEngineAdapter {
                     duration_ms: 0,
                 })
             }
-            Err(e) => Ok(SymbolOutput {
+            Err(_e) => Ok(SymbolOutput {
                 unit_id: _unit.id.clone(),
                 symbol_count: 0,
                 symbols: vec![],

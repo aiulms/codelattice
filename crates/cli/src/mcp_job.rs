@@ -119,6 +119,7 @@ pub struct McpJobProgress {
     pub completed_units: usize,
     pub total_units: usize,
     pub failed_units: usize,
+    #[allow(dead_code)]
     pub elapsed_ms: u64,
     pub executor_mode: String,
     pub cache_hits: usize,
@@ -131,7 +132,9 @@ pub struct RunningJobInfo {
     pub job_id: String,
     pub root: String,
     pub language: String,
+    #[allow(dead_code)]
     pub mode: String,
+    #[allow(dead_code)]
     pub elapsed_ms: u64,
 }
 
@@ -206,6 +209,7 @@ impl McpJobRegistry {
         }
     }
 
+    #[allow(dead_code)]
     pub fn queue_position(&self, job_id: &str) -> Option<usize> {
         let queue = self.queued_jobs.lock().ok()?;
         queue.iter().position(|id| id == job_id)
@@ -436,6 +440,7 @@ impl McpJobRegistry {
         }))
     }
 
+    #[allow(dead_code)]
     pub fn submit_queue(&self, root: &str, language: &str, mode: &str) -> Value {
         let handle = self.submit(root, language, mode);
         // If it's a new queued job (not singleflight), mark it as queued
@@ -554,6 +559,7 @@ impl McpJobRegistry {
     }
 
     /// 任一同根同语言任务都保留原探测流程，避免跳过已有的续查提示。
+    #[cfg_attr(not(feature = "tree-sitter-cangjie"), allow(dead_code))]
     pub(crate) fn has_root_job(&self, root: &str, language: &str) -> bool {
         self.jobs
             .lock()
@@ -1654,6 +1660,7 @@ fn analyze_workspace_project_once(root: &str, project: ProjectInfo) -> Value {
     })
 }
 
+#[allow(dead_code)]
 pub fn is_large_project(root: &str, language: &str) -> bool {
     if let Some(adapter) = crate::engine_bridge::get_adapter_for_language(language) {
         if let Ok(files) = adapter.discover_files(root) {

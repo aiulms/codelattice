@@ -233,7 +233,7 @@ impl ArtifactCache {
 
     /// Build a cache key for a file unit and stage.
     pub fn build_key(
-        unit_id: &str,
+        _unit_id: &str,
         path: &str,
         content_hash: &str,
         language: &str,

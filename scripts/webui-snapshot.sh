@@ -28,7 +28,7 @@ The snapshot is produced by the codelattice CLI converter (single source of trut
 
 Required:
   --root <path>        Project root directory
-  --language <lang>    rust|cangjie|arkts|typescript|javascript|c|cpp|python|shell|auto
+  --language <lang>    rust|cangjie|arkts|typescript|javascript|c|cpp|python|go|objc|shell|auto
   --output <path>      Output JSON file path, or '-' for stdout
 
 Options:
@@ -72,7 +72,7 @@ fi
 
 # ── Validate language ────────────────────────────────────────────────────────
 
-VALID_LANGUAGES=("rust" "cangjie" "arkts" "typescript" "javascript" "c" "cpp" "python" "shell" "auto")
+VALID_LANGUAGES=("rust" "cangjie" "arkts" "typescript" "javascript" "c" "cpp" "python" "go" "objc" "shell" "auto")
 LANG_VALID=0; for vl in "${VALID_LANGUAGES[@]}"; do [[ "$LANGUAGE" == "$vl" ]] && LANG_VALID=1 && break; done
 if [[ $LANG_VALID -eq 0 ]]; then echo "Error: unsupported language: $LANGUAGE" >&2; exit 1; fi
 

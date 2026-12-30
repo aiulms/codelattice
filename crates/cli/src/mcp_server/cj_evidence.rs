@@ -76,6 +76,7 @@ fn local<'a>(gv: &'a GraphView, node: &'a Value) -> impl Iterator<Item = &'a Val
         .filter(move |n| n["properties"]["sourcePath"] == node["properties"]["sourcePath"])
 }
 
+#[cfg_attr(not(feature = "tree-sitter-cangjie"), allow(unused_variables))]
 fn implementations(root: &Path, gv: &GraphView, interface: &Value) -> Value {
     let name = node_display_name(interface);
     let mut classes = Vec::new();

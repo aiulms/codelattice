@@ -3337,6 +3337,7 @@ fn return_text_with_pointer(ret: &str, return_ptr: usize) -> String {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn native_index(
     file: &str,
     source: &str,
@@ -4303,6 +4304,7 @@ pub(crate) fn native_index_with_macros(
     })
 }
 
+#[allow(dead_code)]
 pub(crate) fn native(file: &str, source: &str, name: &str) -> Result<Vec<Value>> {
     native_with_macros(file, source, name, &HashMap::new(), None)
 }

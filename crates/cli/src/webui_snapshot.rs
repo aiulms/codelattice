@@ -58,7 +58,7 @@ pub fn convert_analyze_result_with_options(
         .to_string();
 
     let graph_section = build_graph_section(&nodes, &edges);
-    let module_graph = build_module_graph(&graph_section, &language);
+    let _module_graph = build_module_graph(&graph_section, &language);
     let insights = build_insights(&nodes, &edges);
 
     // summary 全量统计基于未截断的 graph 实算，不从 analyze 顶层 summary 抄数字
@@ -79,7 +79,7 @@ pub fn convert_analyze_result_with_options(
         }
     }
 
-    let mut limitation_notes = vec![
+    let limitation_notes = vec![
         "All results derived from static source analysis via CodeLattice CLI.".to_string(),
         "No project code was executed during snapshot generation.".to_string(),
         "Call graph is built from syntactic patterns; method dispatch is heuristic.".to_string(),
@@ -448,8 +448,62 @@ fn build_graph_section(nodes: &[Value], edge_list: &[Value]) -> Value {
                     gn[k] = v.clone();
                 }
             }
-            if let Some(sites) = prop(n, "unresolvedCalls").and_then(Value::as_array) {
-                gn["unresolvedCount"] = json!(sites.len());
+        }
+        // 全语言统一透传 callEvidence.v1 摘要（unresolvedCalls / possibleCallerIds），
+        // 严格限额防止大仓库快照膨胀，绝不编造候选目标。
+        if let Some(sites) = prop(n, "unresolvedCalls")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+        {
+            gn["unresolvedCount"] = json!(sites.len());
+            let compact_sites: Vec<Value> = sites
+                .iter()
+                .take(12)
+                .map(|s| {
+                    let mut entry = json!({
+                        "callee": s.get("callee").or_else(|| s.get("calleeName")).and_then(Value::as_str).unwrap_or(""),
+                        "reason": s.get("reason").and_then(Value::as_str).unwrap_or(""),
+                    });
+                    if let Some(line) = s
+                        .get("line")
+                        .or_else(|| s.get("lineStart"))
+                        .and_then(Value::as_u64)
+                    {
+                        entry["line"] = json!(line);
+                    }
+                    let cands: Vec<&str> = s
+                        .get("candidateIds")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .take(8)
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    let cand_count = s
+                        .get("candidateCount")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(cands.len() as u64);
+                    if cand_count > 0 {
+                        entry["candidateCount"] = json!(cand_count);
+                    }
+                    if !cands.is_empty() {
+                        entry["candidateIds"] = json!(cands);
+                    }
+                    entry
+                })
+                .collect();
+            gn["unresolvedCalls"] = json!(compact_sites);
+        }
+        if let Some(ids) = prop(n, "possibleCallerIds")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+        {
+            gn["possibleCallerCount"] = json!(ids.len());
+            let compact_ids: Vec<&str> = ids.iter().filter_map(Value::as_str).take(12).collect();
+            if !compact_ids.is_empty() {
+                gn["possibleCallerIds"] = json!(compact_ids);
             }
         }
         // 节点语言身份（冻结规则）：文件节点 properties.language 优先、共享扩展名表兜底；
@@ -534,6 +588,10 @@ fn build_graph_section(nodes: &[Value], edge_list: &[Value]) -> Value {
         .iter()
         .filter(|e| e["kind"] == "bridges")
         .count();
+    let unresolved_site_count: u64 = graph_nodes
+        .iter()
+        .filter_map(|n| n.get("unresolvedCount").and_then(Value::as_u64))
+        .sum();
     let has_nodes = !graph_nodes.is_empty();
 
     json!({
@@ -548,6 +606,7 @@ fn build_graph_section(nodes: &[Value], edge_list: &[Value]) -> Value {
             "symbolNodeCount": symbol_node_count,
             "callEdgeCount": call_edge_count,
             "bridgeEdgeCount": bridge_edge_count,
+            "unresolvedSiteCount": unresolved_site_count,
         },
         // 各类有独立配额，边也可能因端点落在窗口外被丢弃。
         "truncated": graph_nodes.len() < nodes.len() || graph_edges.len() < edge_list.len(),

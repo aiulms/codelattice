@@ -267,6 +267,7 @@ impl PlatformFilter {
         }
     }
 
+    #[allow(dead_code)]
     pub(super) fn truth_for_raw(&self, raw: Option<&str>) -> PlatformTruth {
         match &self.requested {
             Some(platform) => match raw {
@@ -619,7 +620,9 @@ pub(super) fn arity_compatible(site: &Value, target: &Value) -> bool {
 #[derive(Clone, Debug)]
 pub(super) struct FileClass {
     pub role: String,
+    #[allow(dead_code)]
     pub surface: Option<String>,
+    #[allow(dead_code)]
     pub basis: String,
 }
 
@@ -759,6 +762,7 @@ impl Classes {
         }
     }
 
+    #[allow(dead_code)]
     fn json(&self) -> Value {
         json!({
             "total": self.total,
@@ -809,6 +813,7 @@ impl FilteredOut {
             }));
         }
     }
+    #[allow(dead_code)]
     fn is_empty(&self) -> bool {
         self.confirmed.total == 0
             && self.candidate.total == 0
@@ -1137,6 +1142,7 @@ struct AnalyzeOpts<'a> {
     gv: &'a GraphView,
     node: &'a Value,
     raw: &'a Value,
+    #[allow(dead_code)]
     meta: &'a Value,
     details: bool,
     page: usize,
@@ -1180,6 +1186,7 @@ struct Analysis {
     target_not_applicable: bool,
     syntax_only_sites: Vec<Value>,
     legacy_page_sites: Vec<Value>,
+    #[allow(dead_code)]
     pending_total_for_page: u64,
 }
 
@@ -1651,7 +1658,7 @@ fn analyze(opts: AnalyzeOpts<'_>) -> Analysis {
         })
     });
     let mut unbound_limited = false;
-    let mut site_index_limited = gv.call_sites.limited;
+    let site_index_limited = gv.call_sites.limited;
     let mut legacy_page_sites = Vec::new();
     let mut pending_total_for_page = 0u64;
 
@@ -2352,7 +2359,14 @@ fn uncertain_flag(a: &Analysis, node: &Value, raw: &Value, meta: &Value) -> bool
         || a.dynamic_risk.is_some()
 }
 
-fn unified_summary(gv: &GraphView, node: &Value, raw: &Value, meta: &Value, a: &Analysis) -> Value {
+#[allow(dead_code)]
+fn unified_summary(
+    _gv: &GraphView,
+    node: &Value,
+    raw: &Value,
+    meta: &Value,
+    a: &Analysis,
+) -> Value {
     let coverage = coverage_from(
         raw,
         meta,
@@ -3429,6 +3443,7 @@ pub(super) fn compact_evidence(evidence: &Value) -> Value {
 }
 
 /// 供 changed_symbols / symbol 查询使用的轻量统一摘要（不构造整份 report）。
+#[allow(dead_code)]
 pub(super) fn summary(gv: &GraphView, node: &Value, raw: &Value, meta: &Value) -> Value {
     let a = analyze(AnalyzeOpts {
         gv,

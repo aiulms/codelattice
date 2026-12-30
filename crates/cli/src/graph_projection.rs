@@ -77,6 +77,7 @@ pub(crate) fn normalize_visibility(raw: Option<&str>) -> String {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn is_public_visibility(raw: &str) -> bool {
     normalize_visibility(Some(raw)) == "public"
 }
@@ -614,6 +615,7 @@ pub(crate) fn count_unknown_visibility(symbols: &[Value]) -> u64 {
         .count() as u64
 }
 
+#[allow(dead_code)]
 pub(crate) fn count_public(symbols: &[Value]) -> u64 {
     symbols
         .iter()

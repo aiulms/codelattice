@@ -182,6 +182,7 @@ use crate::mcp_risk_scoring::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
 pub enum Freshness {
     FreshSnapshot,
     StaleBaseline,
@@ -1609,12 +1610,16 @@ enum StaleReason {
     ManifestChanged,
     DocsChanged,
     SchedulerFingerprintChanged,
+    #[allow(dead_code)]
     VersionChanged,
+    #[allow(dead_code)]
     CacheMissing,
+    #[allow(dead_code)]
     CacheCorrupted(String),
 }
 
 impl StaleReason {
+    #[allow(dead_code)]
     fn to_json(&self) -> Value {
         match self {
             StaleReason::MixedFiles => json!({"staleReason":freshness::MIXED}),
@@ -1768,6 +1773,7 @@ fn scan_file_mtimes(root: &Path, language: &str) -> HashMap<String, u64> {
         root
     };
     // 仓颉源与清单按 CJPM 实际范围跟踪。保留既有 Markdown 更新检测。
+    #[cfg_attr(not(feature = "tree-sitter-cangjie"), allow(unused_mut))]
     let mut docs_only = false;
     #[cfg(feature = "tree-sitter-cangjie")]
     if matches!(language, "cangjie" | "cj") {
@@ -1990,12 +1996,14 @@ struct PersistentCacheEntry {
     /// Legacy typed GraphView payload is deliberately ignored. Schema v3 writers
     /// omit it; keeping an ignored field makes corrupted/hand-written inputs bounded.
     #[serde(default)]
+    #[allow(dead_code)]
     graph_view: Option<serde::de::IgnoredAny>,
     /// File mtimes at cache time.
     file_mtimes: HashMap<String, u64>,
     /// Manifest hashes at cache time.
     manifest_hashes: HashMap<String, u64>,
     /// Docs file mtimes at cache time.
+    #[allow(dead_code)]
     docs_mtimes: HashMap<String, u64>,
     /// Scheduler fingerprint at cache time.
     scheduler_fingerprint: Option<String>,
@@ -2003,6 +2011,7 @@ struct PersistentCacheEntry {
     #[serde(default)]
     scheduler_files: Vec<FileSnapshot>,
     /// Creation timestamp (ISO 8601).
+    #[allow(dead_code)]
     created_at: String,
     /// Analysis duration in ms.
     analysis_duration_ms: u64,
@@ -2072,6 +2081,7 @@ enum PersistentLookupResult {
     FreshHit(PersistentCacheHit),
     StaleHit(PersistentCacheHit, String),
     Miss,
+    #[allow(dead_code)]
     Corrupted(String),
 }
 
@@ -2353,6 +2363,7 @@ fn save_persistent(
 }
 
 /// Delete a specific persistent cache entry.
+#[allow(dead_code)]
 fn delete_persistent(root: &str, language: &str) -> bool {
     let cache_dir = match get_persistent_cache_dir() {
         Some(d) => d,
@@ -2536,8 +2547,10 @@ enum ContextSource {
     ExplicitArgument,
     WorkspaceBestPick,
     JobResponse,
+    #[allow(dead_code)]
     SymbolSearch,
     AskResult,
+    #[allow(dead_code)]
     ConversationContext,
 }
 
@@ -2560,15 +2573,19 @@ struct ConversationContext {
     context_id: String,
     last_root: Option<String>,
     last_language: Option<String>,
+    #[allow(dead_code)]
     last_resolved_project_root: Option<String>,
     last_intent: Option<String>,
     last_target_query: Option<String>,
     last_symbol: Option<String>,
     last_job_id: Option<String>,
     last_job_status: Option<String>,
+    #[allow(dead_code)]
     last_page: Option<u64>,
+    #[allow(dead_code)]
     last_page_size: Option<u64>,
     best_pick: Option<Value>,
+    #[allow(dead_code)]
     freshness: Option<String>,
     updated_at_ms: u64,
     source: Option<ContextSource>,
@@ -5106,7 +5123,7 @@ impl GraphView {
 
                 // Index symbols by name (supports both Rust and Cangjie nodes)
                 let kind = node["kind"].as_str().unwrap_or("");
-                let label = node["label"].as_str().unwrap_or("");
+                let _label = node["label"].as_str().unwrap_or("");
                 let is_searchable = crate::graph_projection::is_symbol_node(&node)
                     || kind == "function"
                     || kind == "method"
@@ -5277,6 +5294,7 @@ impl GraphView {
         self.find_symbols_inner(query, kind, limit, false)
     }
 
+    #[allow(dead_code)]
     fn find_symbols_multi_token_enabled(
         &self,
         query: &str,
@@ -6661,8 +6679,11 @@ const DOC_SCAN_SKIP_DIRS: &[&str] = &[
 #[derive(Debug, Clone)]
 struct DocSection {
     heading: String,
+    #[allow(dead_code)]
     heading_level: u8,
+    #[allow(dead_code)]
     start_line: usize,
+    #[allow(dead_code)]
     end_line: usize,
 }
 
@@ -6719,7 +6740,7 @@ impl DocScanner {
                         code_fence_count,
                         symbol_ref_count,
                         path_ref_count,
-                        command_count,
+                        _command_count,
                     ) = parse_doc_content(&relative, &content);
 
                     docs.push(ScannedDoc {
@@ -7108,7 +7129,7 @@ fn parse_inline_refs(
         if c == '`' {
             // Collect until closing backtick
             let mut token = String::new();
-            let start_pos = pos;
+            let _start_pos = pos;
             while let Some(&nc) = chars.peek() {
                 if nc == '`' {
                     chars.next();
@@ -7189,7 +7210,7 @@ fn parse_inline_refs(
             let label_start = i + 1;
             if let Some(bracket_end) = bytes[i..].iter().position(|&b| b == b']') {
                 if i + bracket_end + 1 < bytes.len() && bytes[i + bracket_end + 1] == b'(' {
-                    let label = &line[label_start..i + bracket_end];
+                    let _label = &line[label_start..i + bracket_end];
                     // Find closing )
                     let paren_start = i + bracket_end + 2;
                     if let Some(paren_end) = bytes[paren_start..].iter().position(|&b| b == b')') {
@@ -7228,7 +7249,7 @@ fn compute_impact_risk_details(
 ) -> (Value, Value, Vec<String>, Value) {
     // --- impactMetrics ---
     #[allow(unused_assignments)]
-    let mut nodes_with_callers: u64 = 0;
+    let mut _nodes_with_callers: u64 = 0;
     let mut downstream_count: u64 = 0;
     let mut impacted_file_set: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut cross_file_count: u64 = 0;
@@ -7261,7 +7282,7 @@ fn compute_impact_risk_details(
         if node_id != target_id {
             let in_calls = gv.edges_to(node_id, Some("CALLS")).len();
             if in_calls > 0 {
-                nodes_with_callers += 1;
+                _nodes_with_callers += 1;
             }
             downstream_count += 1;
         }
@@ -11012,7 +11033,7 @@ fn handle_project_insights(cache: &mut McpCache, params: &Value) -> Result<Value
         .iter()
         .filter(|(sm, _, _)| sm.low_confidence_edge_count > 1)
         .take(limit)
-        .map(|(sm, score, reasons)| {
+        .map(|(sm, _score, reasons)| {
             json!({
                 "id": sm.name,
                 "name": sm.name,
@@ -18858,7 +18879,7 @@ fn compute_external_api_surface(
     include_docs: bool,
     include_tests: bool,
     include_headers: bool,
-    include_package_metadata: bool,
+    _include_package_metadata: bool,
     limit: usize,
 ) -> Value {
     let mut surface_symbols: Vec<Value> = Vec::new();
@@ -19406,7 +19427,7 @@ fn is_documented(name: &str, file: &str, scanner: &DocScanner) -> bool {
 }
 
 /// Build recommended verification steps based on reasons and language
-fn build_external_verification(reasons: &[String], language: &str) -> Vec<String> {
+fn build_external_verification(_reasons: &[String], language: &str) -> Vec<String> {
     let mut steps: Vec<String> = Vec::new();
     match language {
         "rust" => {
@@ -19869,7 +19890,7 @@ fn framework_line_from_id(id: &str) -> Option<u64> {
 /// Uses only graph node fields: name, kind, file, line, properties.
 fn score_framework_entry_hint(
     name: &str,
-    kind: &str,
+    _kind: &str,
     file: &str,
     properties: &Value,
     language: &str,
@@ -20520,7 +20541,7 @@ fn classify_fw_entry(node: &Value, language: &str) -> Option<BrReview> {
     let properties = &node["properties"];
 
     let mut hint_kind = String::new();
-    let mut framework = String::new();
+    let mut _framework = String::new();
     let mut score: f64 = 0.0;
     let mut reasons: Vec<String> = Vec::new();
 
@@ -20540,12 +20561,12 @@ fn classify_fw_entry(node: &Value, language: &str) -> Option<BrReview> {
         "python" => {
             if file.contains("routes.py") || file.contains("views.py") || file.contains("api.py") {
                 hint_kind = "route".to_string();
-                framework = "python-web".to_string();
+                _framework = "python-web".to_string();
                 score += 0.30;
                 reasons.push("python-routes-file".to_string());
             } else if file.contains("cli.py") {
                 hint_kind = "cli".to_string();
-                framework = "python-cli".to_string();
+                _framework = "python-cli".to_string();
                 score += 0.20;
                 reasons.push("python-cli-file".to_string());
             }
@@ -20557,7 +20578,7 @@ fn classify_fw_entry(node: &Value, language: &str) -> Option<BrReview> {
                 || file.contains("layout.tsx")
             {
                 hint_kind = "route".to_string();
-                framework = "nextjs".to_string();
+                _framework = "nextjs".to_string();
                 score += 0.30;
                 reasons.push("typescript-file-route".to_string());
             } else if lower_file.contains("routes")
@@ -20566,7 +20587,7 @@ fn classify_fw_entry(node: &Value, language: &str) -> Option<BrReview> {
                 || lower_file.contains("components/")
             {
                 hint_kind = "route".to_string();
-                framework = "express/nextjs".to_string();
+                _framework = "express/nextjs".to_string();
                 score += 0.25;
             }
             if matches!(
@@ -20584,7 +20605,7 @@ fn classify_fw_entry(node: &Value, language: &str) -> Option<BrReview> {
                 && is_pub
             {
                 hint_kind = "component".to_string();
-                framework = "react".to_string();
+                _framework = "react".to_string();
                 score += 0.20;
                 reasons.push("react-tsx-component".to_string());
             }
@@ -20592,7 +20613,7 @@ fn classify_fw_entry(node: &Value, language: &str) -> Option<BrReview> {
         _ => {
             if has_fw_name {
                 hint_kind = "handler".to_string();
-                framework = "generic".to_string();
+                _framework = "generic".to_string();
                 score += 0.15;
             }
         }
@@ -23274,7 +23295,7 @@ fn common_stoplines() -> Vec<Value> {
 }
 
 fn workflow_onboarding(lang: &str) -> Value {
-    let a = json!({"language": lang, "compact": true});
+    let _a = json!({"language": lang, "compact": true});
     json!({
         "scenario": "onboarding", "language": lang,
         "summary": {"stepCount": 4, "riskFocus":["unknown codebase","identify hotspots","understand public surface"]},
