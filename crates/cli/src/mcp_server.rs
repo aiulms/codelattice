@@ -20813,6 +20813,16 @@ fn handle_request_inner(request: &Value, cache: &mut McpCache) -> Option<Value> 
                     false
                 }
             };
+            let go_support = {
+                #[cfg(feature = "tree-sitter-go")]
+                {
+                    true
+                }
+                #[cfg(not(feature = "tree-sitter-go"))]
+                {
+                    false
+                }
+            };
             let toolset = current_toolset();
             let full_tool_count = tools_list()["tools"]
                 .as_array()
@@ -20835,6 +20845,7 @@ fn handle_request_inner(request: &Value, cache: &mut McpCache) -> Option<Value> 
                         "cppSupport": cpp_support,
                         "pythonSupport": python_support,
                         "javascriptSupport": javascript_support,
+                        "goSupport": go_support,
                         "objcSupport": objc_support,
                         "shellSupport": true,
                         "toolset": toolset.as_str(),

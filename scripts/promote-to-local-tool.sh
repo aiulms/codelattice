@@ -188,6 +188,7 @@ required = [
     "cSupport",
     "cppSupport",
     "pythonSupport",
+    "goSupport",
     "shellSupport",
     "objcSupport",
 ]
@@ -320,6 +321,7 @@ print("  javascriptSupport: {}".format(s.get("javascriptSupport", "unknown")))
 print("  cSupport: {}".format(s.get("cSupport", "unknown")))
 print("  cppSupport: {}".format(s.get("cppSupport", "unknown")))
 print("  pythonSupport: {}".format(s.get("pythonSupport", "unknown")))
+print("  goSupport: {}".format(s.get("goSupport", "unknown")))
 print("  shellSupport: {}".format(s.get("shellSupport", "unknown")))
 print("  objcSupport: {}".format(s.get("objcSupport", "unknown")))
 print("  toolCount: {}".format(s.get("toolCount", "unknown")))'
@@ -343,6 +345,7 @@ assert s.get("javascriptSupport") is True
 assert s.get("cSupport") is True
 assert s.get("cppSupport") is True
 assert s.get("pythonSupport") is True
+assert s.get("goSupport") is True
 assert s.get("shellSupport") is True
 assert s.get("objcSupport") is True
 print("  serverVersion: {}".format(s.get("version")))
@@ -354,6 +357,7 @@ print("  javascriptSupport: {}".format(s.get("javascriptSupport")))
 print("  cSupport: {}".format(s.get("cSupport")))
 print("  cppSupport: {}".format(s.get("cppSupport")))
 print("  pythonSupport: {}".format(s.get("pythonSupport")))
+print("  goSupport: {}".format(s.get("goSupport")))
 print("  shellSupport: {}".format(s.get("shellSupport")))
 print("  objcSupport: {}".format(s.get("objcSupport")))'
 
@@ -404,6 +408,7 @@ for line in sys.stdin:
     C_SUPPORT="$(echo "$INIT_RESP" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["result"]["serverInfo"].get("cSupport", False)).lower())' 2>/dev/null || echo false)"
     CPP_SUPPORT="$(echo "$INIT_RESP" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["result"]["serverInfo"].get("cppSupport", False)).lower())' 2>/dev/null || echo false)"
     PYTHON_SUPPORT="$(echo "$INIT_RESP" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["result"]["serverInfo"].get("pythonSupport", False)).lower())' 2>/dev/null || echo false)"
+    GO_SUPPORT="$(echo "$INIT_RESP" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["result"]["serverInfo"].get("goSupport", False)).lower())' 2>/dev/null || echo false)"
     SHELL_SUPPORT="$(echo "$INIT_RESP" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["result"]["serverInfo"].get("shellSupport", False)).lower())' 2>/dev/null || echo false)"
     OBJC_SUPPORT="$(echo "$INIT_RESP" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["result"]["serverInfo"].get("objcSupport", False)).lower())' 2>/dev/null || echo false)"
     TOOL_COUNT="$(echo "$INIT_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["serverInfo"].get("toolCount",0))' 2>/dev/null || echo 0)"
@@ -436,6 +441,7 @@ for line in sys.stdin:
     "cSupport": $C_SUPPORT,
     "cppSupport": $CPP_SUPPORT,
     "pythonSupport": $PYTHON_SUPPORT,
+    "goSupport": $GO_SUPPORT,
     "shellSupport": $SHELL_SUPPORT,
     "objcSupport": $OBJC_SUPPORT,
     "toolCount": $TOOL_COUNT
