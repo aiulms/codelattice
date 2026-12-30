@@ -81,8 +81,11 @@ pub fn build_js_graph(
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
     let mut diagnostics = Vec::new();
+    // 维护已分配节点 ID 集合，防止同行同名声明触发 duplicate_nodes 门禁。
+    let mut used_node_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     let repo_id = format!("repo:{}", project.root.display());
+    used_node_ids.insert(repo_id.clone());
     nodes.push(JsGraphNode {
         id: repo_id.clone(),
         kind: JsNodeKind::Repository,
@@ -100,6 +103,7 @@ pub fn build_js_graph(
 
     let pkg_id = if let Some(ref manifest) = project.manifest {
         let pkg_id = format!("pkg:{}", manifest.name);
+        used_node_ids.insert(pkg_id.clone());
         let mut pkg_props = serde_json::json!({
             "name": manifest.name.clone(),
             "manifestPath": "package.json",
@@ -132,7 +136,10 @@ pub fn build_js_graph(
         for ep in &manifest.entry_points {
             let ep_path = project.root.join(&ep.path);
             if ep_path.exists() {
-                let ep_id = format!("entry:{}:{}", ep.field, ep.path);
+                let ep_id = alloc_unique_node_id(
+                    format!("entry:{}:{}", ep.field, ep.path),
+                    &mut used_node_ids,
+                );
                 nodes.push(JsGraphNode {
                     id: ep_id.clone(),
                     kind: JsNodeKind::EntryPoint,
@@ -187,6 +194,7 @@ pub fn build_js_graph(
         let file_id = format!("file:{}", file.display());
         let rel = file.strip_prefix(&project.root).unwrap_or(file);
         file_ids.insert(file_id.clone());
+        used_node_ids.insert(file_id.clone());
         if let Ok(canonical) = std::fs::canonicalize(file) {
             canonical_to_file_id.insert(canonical.clone(), file_id.clone());
             canonical_to_source_file.insert(canonical, file.clone());
@@ -212,12 +220,15 @@ pub fn build_js_graph(
 
         if let Some(syms) = symbols.get(file) {
             for sym in syms {
-                let sym_id = format!(
-                    "sym:{}:{}:{}:{}",
-                    rel.display(),
-                    format!("{:?}", sym.kind).to_lowercase(),
-                    sym.name,
-                    sym.start_line
+                let sym_id = alloc_unique_node_id(
+                    format!(
+                        "sym:{}:{}:{}:{}",
+                        rel.display(),
+                        format!("{:?}", sym.kind).to_lowercase(),
+                        sym.name,
+                        sym.start_line
+                    ),
+                    &mut used_node_ids,
                 );
                 nodes.push(JsGraphNode {
                     id: sym_id.clone(),
@@ -707,6 +718,20 @@ enum CallTargetResolution {
         reason: &'static str,
     },
     Unresolved,
+}
+
+fn alloc_unique_node_id(base: String, used: &mut std::collections::HashSet<String>) -> String {
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut seq = 2usize;
+    loop {
+        let candidate = format!("{base}#{seq}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        seq += 1;
+    }
 }
 
 fn source_symbol_for_call(

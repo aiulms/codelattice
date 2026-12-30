@@ -3517,8 +3517,10 @@ fn run_arkts_analysis_with_trace(
 
     // 1. Build project model
     let stage_start = std::time::Instant::now();
-    let project = gitnexus_arkts::project::find_arkts_project_root(root)
-        .ok_or_else(|| "ArkTS project root not found (no oh-package.json5)".to_string())?;
+    let project =
+        gitnexus_arkts::project::find_arkts_project_root_explicit(root).ok_or_else(|| {
+            "ArkTS project root not found (no oh-package.json5 or .ets files detected)".to_string()
+        })?;
     let project_root_ms = elapsed_ms(stage_start);
 
     let stage_start = std::time::Instant::now();
@@ -4183,7 +4185,7 @@ fn run_c_analysis_with_trace(
 
     // 1. Build project model
     let stage_start = std::time::Instant::now();
-    let project = gitnexus_c::project::find_c_project_root(root).ok_or_else(|| {
+    let project = gitnexus_c::project::find_c_project_root_explicit(root).ok_or_else(|| {
         "C project root not found (no C markers or C++ files detected)".to_string()
     })?;
     let project_root_ms = elapsed_ms(stage_start);

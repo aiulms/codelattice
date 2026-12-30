@@ -84,9 +84,12 @@ pub fn build_ts_graph(
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
     let mut diagnostics = Vec::new();
+    // 维护已分配节点 ID 集合，防止同行同名声明触发 duplicate_nodes 门禁。
+    let mut used_node_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     // Repository node
     let repo_id = format!("repo:{}", project.root.display());
+    used_node_ids.insert(repo_id.clone());
     nodes.push(TsGraphNode {
         id: repo_id.clone(),
         kind: TsNodeKind::Repository,
@@ -105,6 +108,7 @@ pub fn build_ts_graph(
     // Package node (if manifest available)
     let pkg_id = if let Some(ref manifest) = project.manifest {
         let pkg_id = format!("pkg:{}", manifest.name);
+        used_node_ids.insert(pkg_id.clone());
         let manifest_path = match manifest.kind {
             crate::manifest::TsManifestKind::OhPackageJson5 => project
                 .root
@@ -155,6 +159,7 @@ pub fn build_ts_graph(
         BTreeMap::new();
     let mut class_bases_by_file_name: BTreeMap<(PathBuf, String), Vec<String>> = BTreeMap::new();
     let mut class_bases_by_name: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut implementors_by_interface: BTreeMap<String, Vec<(PathBuf, String)>> = BTreeMap::new();
     let mut symbol_ranges_by_file: BTreeMap<PathBuf, Vec<(usize, usize, String, Option<String>)>> =
         BTreeMap::new();
     // CALLS 按 (caller, callee) 聚合后出边，调用点行号聚合进 lines/callCount。
@@ -165,6 +170,7 @@ pub fn build_ts_graph(
         let file_id = format!("file:{}", file.display());
         let rel = file.strip_prefix(&project.root).unwrap_or(file);
         file_ids.insert(file_id.clone());
+        used_node_ids.insert(file_id.clone());
         // Try to canonicalize for resolver matching
         if let Ok(canonical) = std::fs::canonicalize(file) {
             canonical_to_file_id.insert(canonical.clone(), file_id.clone());
@@ -193,12 +199,15 @@ pub fn build_ts_graph(
         // Symbol nodes for this file
         if let Some(syms) = symbols.get(file) {
             for sym in syms {
-                let sym_id = format!(
-                    "sym:{}:{}:{}:{}",
-                    rel.display(),
-                    sym.kind,
-                    sym.name,
-                    sym.start_line
+                let sym_id = alloc_unique_node_id(
+                    format!(
+                        "sym:{}:{}:{}:{}",
+                        rel.display(),
+                        sym.kind,
+                        sym.name,
+                        sym.start_line
+                    ),
+                    &mut used_node_ids,
                 );
                 nodes.push(TsGraphNode {
                     id: sym_id.clone(),
@@ -242,6 +251,15 @@ pub fn build_ts_graph(
                         .entry(sym.name.clone())
                         .or_default()
                         .extend(sym.bases.iter().cloned());
+                }
+                if sym.kind == TsSymbolKind::Class && !sym.implements.is_empty() {
+                    for iface in &sym.implements {
+                        let impls = implementors_by_interface.entry(iface.clone()).or_default();
+                        let entry = (file.clone(), sym.name.clone());
+                        if !impls.contains(&entry) {
+                            impls.push(entry);
+                        }
+                    }
                 }
                 symbol_ranges_by_file
                     .entry(file.clone())
@@ -413,6 +431,7 @@ pub fn build_ts_graph(
                             &symbol_ids_by_name,
                             &class_bases_by_file_name,
                             &class_bases_by_name,
+                            &implementors_by_interface,
                         ) {
                             TsCallTargetResolution::Resolved {
                                 target_id,
@@ -686,6 +705,20 @@ fn resolve_type_use_target(
         return Some((candidates[0].id.clone(), 0.95, "same-file-type"));
     }
     None
+}
+
+fn alloc_unique_node_id(base: String, used: &mut std::collections::HashSet<String>) -> String {
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut seq = 2usize;
+    loop {
+        let candidate = format!("{base}#{seq}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        seq += 1;
+    }
 }
 
 fn source_symbol_for_call(
@@ -984,6 +1017,7 @@ fn resolve_call_target(
     symbol_ids_by_name: &BTreeMap<String, Vec<TsSymbolCandidate>>,
     class_bases_by_file_name: &BTreeMap<(PathBuf, String), Vec<String>>,
     class_bases_by_name: &BTreeMap<String, Vec<String>>,
+    implementors_by_interface: &BTreeMap<String, Vec<(PathBuf, String)>>,
 ) -> TsCallTargetResolution {
     // 0) `this.method()` / `super.method()`：优先本类，其次有界继承链 BFS。
     if let Some(member) = reference
@@ -1059,6 +1093,41 @@ fn resolve_call_target(
                         target_id: owned[0].id.clone(),
                         confidence: 0.80,
                         reason: "typed-receiver-method",
+                    };
+                }
+            }
+            // 接口类型接收者回退：仅在该接口的显式 `implements` 实现类中查找，
+            // 避免落入全局同名方法搜索导致 unrelated 类污染歧义候选。
+            if let Some(impls) = implementors_by_interface.get(hint_type) {
+                let mut hits: Vec<String> = Vec::new();
+                for (impl_file, impl_class) in impls {
+                    if let Some((target_id, _inherited)) = find_method_in_class_or_bases(
+                        impl_file,
+                        impl_class,
+                        method,
+                        true,
+                        import_target_by_file_name,
+                        symbol_ids_by_file_name,
+                        symbol_ids_by_name,
+                        class_bases_by_file_name,
+                        class_bases_by_name,
+                    ) {
+                        if !hits.contains(&target_id) {
+                            hits.push(target_id);
+                        }
+                    }
+                }
+                if hits.len() == 1 {
+                    return TsCallTargetResolution::Resolved {
+                        target_id: hits.pop().unwrap(),
+                        confidence: 0.80,
+                        reason: "typed-interface-impl-method",
+                    };
+                }
+                if hits.len() > 1 {
+                    return TsCallTargetResolution::Ambiguous {
+                        candidates: hits,
+                        reason: "multiple-interface-implementations",
                     };
                 }
             }

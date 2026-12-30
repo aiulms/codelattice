@@ -42,6 +42,7 @@ pub use extractors::component::{
     extract_components_from_source, ArkTsComponent, ArkTsComponentMethod,
 };
 pub use extractors::ui::is_arkui_builtin_component;
+pub use project::{find_arkts_project_root, find_arkts_project_root_explicit};
 
 #[cfg(feature = "tree-sitter-arkts")]
 pub use extractors::component::{extract_arkts_components, extract_arkts_components_from_root};

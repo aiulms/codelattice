@@ -260,4 +260,51 @@ export async function renderView(svc) {
             "optional chain should normalize to svc.customAction: {sites:?}"
         );
     }
+
+    #[test]
+    fn js_skips_minified_files_and_dedupes_same_line_node_ids() {
+        let dir = temp_dir("minified-and-dup-ids");
+        std::fs::write(dir.join("app.js"), "var r = 1; var r = 2;\n").unwrap();
+        std::fs::write(dir.join("jquery.min.js"), "var a=1;var a=2;\n").unwrap();
+        std::fs::write(dir.join("bundle.MIN.mjs"), "export var b=1;\n").unwrap();
+
+        let listed = gitnexus_javascript::list_source_files(&dir).unwrap();
+        assert_eq!(
+            listed.len(),
+            1,
+            "minified JS bundles must be skipped: {listed:?}"
+        );
+        assert_eq!(listed[0].file_name().unwrap(), "app.js");
+
+        let src = std::fs::read_to_string(&listed[0]).unwrap();
+        let ext = extract_js_file(&src, JsLanguage::JavaScript);
+        let mut syms = BTreeMap::new();
+        syms.insert(listed[0].clone(), ext.symbols);
+        let project = JsProject {
+            root: dir.clone(),
+            kind: JsProjectKind::JavaScript,
+            manifest: None,
+            source_files: listed,
+        };
+        let graph = build_js_graph(&project, &syms, &BTreeMap::new(), &BTreeMap::new(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut ids = HashSet::new();
+        for node in &graph.nodes {
+            assert!(
+                ids.insert(node.id.clone()),
+                "duplicate node ID emitted: {}",
+                node.id
+            );
+        }
+        assert!(
+            graph
+                .nodes
+                .iter()
+                .filter(|n| n.properties["name"] == "r")
+                .count()
+                >= 2,
+            "same-line declarations should both be preserved with unique IDs"
+        );
+    }
 }

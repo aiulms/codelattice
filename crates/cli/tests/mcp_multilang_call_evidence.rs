@@ -391,7 +391,6 @@ fn objc_parallel_analyze_is_deterministic() {
         "expected ObjC fixture directory: {}",
         fixture.display()
     );
-    // 注：ObjC 适配按调用点发 CALLS 边（fixtures/objc/messages 含 3 条同端点消息），
-    // 暂不对 ObjC 启用 --strict 去重门禁；此处验证并行提取的节点与边输出完全确定。
-    assert_cli_analyze_deterministic(&fixture, "objc", false);
+    // ObjC CALLS 边已按 (source, target) 聚合去重，启用 --strict 与并行确定性双校验。
+    assert_cli_analyze_deterministic(&fixture, "objc", true);
 }

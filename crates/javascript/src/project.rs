@@ -109,11 +109,22 @@ fn list_source_files_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(
 }
 
 /// Check if a file path has a JavaScript-like extension.
+/// 跳过压缩产物（`*.min.js` 等），避免单行数百个短变量名污染符号图并引发重名。
 pub fn is_js_source_file(path: &Path) -> bool {
-    path.extension()
+    let is_ext = path
+        .extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| JS_EXTENSIONS.contains(&ext))
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if !is_ext {
+        return false;
+    }
+    let is_minified = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(|stem| stem.to_ascii_lowercase().ends_with(".min"))
+        .unwrap_or(false);
+    !is_minified
 }
 
 /// Determine the project kind from source files.

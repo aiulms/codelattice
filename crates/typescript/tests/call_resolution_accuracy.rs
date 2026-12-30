@@ -321,4 +321,83 @@ function Page() {
             "TSX <UserCard /> should emit Page -> UserCard CALLS edge: {calls:?}"
         );
     }
+
+    #[test]
+    fn implements_interface_receiver_resolves_to_sole_impl_class() {
+        let dir = temp_dir("implements");
+        let file = dir.join("bridge.ts");
+        let src = r#"interface TextBridge {
+  logInfo(msg: string): void;
+}
+
+class RealBridge implements TextBridge {
+  logInfo(msg: string): void {}
+}
+
+class OtherHost {
+  logInfo(msg: string): void {}
+}
+
+class Consumer {
+  private bridge: TextBridge = new RealBridge();
+
+  run(): void {
+    this.bridge.logInfo("hi");
+  }
+}
+"#;
+        std::fs::write(&file, src).unwrap();
+        let ext = extract_ts_file(src, TsLanguage::TypeScript);
+        let mut syms = BTreeMap::new();
+        let mut imps = BTreeMap::new();
+        let mut refs = BTreeMap::new();
+        syms.insert(file.clone(), ext.symbols);
+        imps.insert(file.clone(), ext.imports);
+        refs.insert(file.clone(), ext.references);
+
+        let project = TsProject {
+            root: dir.clone(),
+            kind: TsProjectKind::TypeScript,
+            manifest: None,
+            source_files: vec![file],
+        };
+        let graph = build_ts_graph(&project, &syms, &imps, &refs, None);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let name_of = |id: &str| {
+            graph
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .map(|n| {
+                    let name = n.properties["name"].as_str().unwrap_or("");
+                    if let Some(owner) = n.properties["ownerName"].as_str() {
+                        format!("{owner}.{name}")
+                    } else {
+                        name.to_string()
+                    }
+                })
+                .unwrap_or_default()
+        };
+        let calls: HashSet<(String, String)> = graph
+            .edges
+            .iter()
+            .filter(|e| e.kind == TsEdgeKind::Calls)
+            .map(|e| {
+                (
+                    name_of(e.source.as_deref().unwrap_or("")),
+                    name_of(&e.target),
+                )
+            })
+            .collect();
+
+        assert!(
+            calls.contains(&("Consumer.run".to_string(), "RealBridge.logInfo".to_string())),
+            "interface receiver should resolve to sole implements class: {calls:?}"
+        );
+        assert!(
+            !calls.contains(&("Consumer.run".to_string(), "OtherHost.logInfo".to_string())),
+            "must not bind to unrelated class: {calls:?}"
+        );
+    }
 }

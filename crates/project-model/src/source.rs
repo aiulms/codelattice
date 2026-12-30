@@ -63,6 +63,26 @@ pub fn scan_source_ownership(
     let mut owned_file_count: u32 = 0;
     let mut unowned_file_count: u32 = 0;
 
+    // 构建每个 package 的自定义 target root 与 source_root_dir 集合，兼容 [lib] path = "lib.rs" 等非 src/ 布局。
+    let mut target_files_by_pkg: std::collections::HashMap<String, HashSet<PathBuf>> =
+        std::collections::HashMap::new();
+    let mut target_dirs_by_pkg: std::collections::HashMap<String, Vec<PathBuf>> =
+        std::collections::HashMap::new();
+    for t in targets {
+        let root_file = resolve_model_path(root, &t.crate_root_file);
+        target_files_by_pkg
+            .entry(t.package_name.clone())
+            .or_default()
+            .insert(root_file);
+        let src_dir = resolve_model_path(root, &t.source_root_dir);
+        let dirs = target_dirs_by_pkg
+            .entry(t.package_name.clone())
+            .or_default();
+        if !dirs.contains(&src_dir) {
+            dirs.push(src_dir);
+        }
+    }
+
     for rs_file in &rs_files {
         source_file_count += 1;
 
@@ -71,10 +91,14 @@ pub fn scan_source_ownership(
 
         match pkg_match {
             Some((pkg_name, pkg_root_path, is_nearest)) => {
-                // 验证文件在 package root/src/ 下（Rust 约定：只有 src/ 下才是 source）
-                let pkg_src = pkg_root_path.join("src");
-                if !rs_file.starts_with(&pkg_src) {
-                    // 文件在 package root 下但不在 src/ 下，视为 outside-package
+                let owned_by_target_root = is_owned_package_source(
+                    rs_file,
+                    pkg_root_path,
+                    target_files_by_pkg.get(&pkg_name),
+                    target_dirs_by_pkg.get(&pkg_name),
+                );
+                if !owned_by_target_root {
+                    // 文件在 package root 下但不在 src/ 或显式 target 源码目录下，视为 outside-package
                     unowned_file_count += 1;
                     let rel = path_relative_to(rs_file, root);
                     diagnostics.push(Diagnostic {
@@ -274,6 +298,53 @@ fn collect_rs_files(dir: &Path, root: &Path, skip_dirs: &HashSet<&str>, result: 
     }
 }
 
+fn resolve_model_path(repo_root: &Path, rel: &str) -> PathBuf {
+    let norm = rel.replace('\\', "/");
+    let clean = norm.trim_start_matches("./");
+    if clean.is_empty() || clean == "." {
+        repo_root.to_path_buf()
+    } else {
+        repo_root.join(clean)
+    }
+}
+
+fn is_owned_package_source(
+    rs_file: &Path,
+    pkg_root_path: &Path,
+    target_files: Option<&HashSet<PathBuf>>,
+    target_dirs: Option<&Vec<PathBuf>>,
+) -> bool {
+    if target_files.is_some_and(|set| set.contains(rs_file)) {
+        return true;
+    }
+    if rs_file.starts_with(pkg_root_path.join("src")) {
+        return true;
+    }
+    if let Some(dirs) = target_dirs {
+        for dir in dirs {
+            if !rs_file.starts_with(dir) {
+                continue;
+            }
+            // 当自定义 target 直接位于 package 根目录（如 Slint 的 `[lib] path = "lib.rs"`），
+            // 必须排除 build.rs 以及 tests/benches/examples 子目录，避免将测试与构建脚本混入 lib 源码。
+            if dir == pkg_root_path {
+                if let Ok(rel) = rs_file.strip_prefix(pkg_root_path) {
+                    let first = rel
+                        .components()
+                        .next()
+                        .and_then(|c| c.as_os_str().to_str())
+                        .unwrap_or("");
+                    if matches!(first, "build.rs" | "tests" | "benches" | "examples") {
+                        continue;
+                    }
+                }
+            }
+            return true;
+        }
+    }
+    false
+}
+
 /// 查找 nearest package root
 fn find_nearest_package<'a>(
     file: &Path,
@@ -303,12 +374,30 @@ fn find_nearest_package<'a>(
 /// 查找文件所属 target
 fn find_target_for_file(
     file: &Path,
-    _repo_root: &Path,
+    repo_root: &Path,
     pkg_root: &PathBuf,
     pkg_name: &str,
     all_targets: &[TargetModel],
     _all_packages: &[PackageModel],
 ) -> TargetMatchResult {
+    // 优先匹配显式声明的 crate_root_file（覆盖 [lib] path = "lib.rs" / [[bin]] path = "..."）。
+    let repo_rel = path_relative_to(file, repo_root);
+    let repo_rel_norm = repo_rel.trim_start_matches("./");
+    for t in all_targets.iter().filter(|t| t.package_name == pkg_name) {
+        let target_rel_norm = t
+            .crate_root_file
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_string();
+        if repo_rel_norm == target_rel_norm {
+            return TargetMatchResult::ExactTarget {
+                name: t.name.clone(),
+                reason: format!("source-owned-by-{}-target-root", t.kind),
+                confidence: 0.90,
+            };
+        }
+    }
+
     // 文件相对于 package root 的路径
     let rel_to_pkg = file.strip_prefix(pkg_root).unwrap_or(file);
     let rel_str = rel_to_pkg.to_string_lossy().replace('\\', "/");
@@ -417,5 +506,49 @@ fn path_relative_to(path: &Path, base: &Path) -> String {
             }
         }
         Err(_) => path.to_string_lossy().replace('\\', "/"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::scan_manifests;
+
+    #[test]
+    fn custom_lib_path_at_package_root_owns_siblings_but_excludes_build_and_tests() {
+        let dir = std::env::temp_dir().join(format!(
+            "codelattice-pm-libpath-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"demo-slint\"\nversion = \"0.1.0\"\n[lib]\npath = \"lib.rs\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("lib.rs"), "mod widget;\n").unwrap();
+        std::fs::write(dir.join("widget.rs"), "pub fn draw() {}\n").unwrap();
+        std::fs::write(dir.join("build.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(dir.join("tests/smoke.rs"), "#[test] fn t() {}\n").unwrap();
+
+        let scan = scan_manifests(&dir);
+        let ownership = scan_source_ownership(&dir, &scan.packages, &scan.targets);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let by_path: std::collections::HashMap<_, _> = ownership
+            .source_ownership
+            .iter()
+            .map(|o| (o.source_path.as_str(), o))
+            .collect();
+
+        assert_eq!(by_path["lib.rs"].package.as_deref(), Some("demo-slint"));
+        assert_eq!(by_path["lib.rs"].target.as_deref(), Some("demo_slint"));
+        assert_eq!(by_path["widget.rs"].package.as_deref(), Some("demo-slint"));
+        assert_eq!(by_path["build.rs"].package, None);
+        assert_eq!(by_path["tests/smoke.rs"].package, None);
     }
 }

@@ -39,4 +39,6 @@ pub use extractors::{
 };
 pub use graph::{build_c_graph, build_c_graph_with_calls, CEdgeKind, CGraphOutput, CNodeKind};
 pub use include_resolution::{CIncludeResolver, CResolvedInclude, CResolvedIncludeKind};
-pub use project::{find_c_project_root, list_c_source_files, CProject, CProjectKind};
+pub use project::{
+    find_c_project_root, find_c_project_root_explicit, list_c_source_files, CProject, CProjectKind,
+};

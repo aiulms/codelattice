@@ -458,9 +458,11 @@ pub fn build_objc_graph(
     }
 
     // 5. CALLS 边：C 直接调用 + Objective-C 消息
+    // 按 (source, target) 聚合去重（保留最高置信度属性及全部调用行号与次数），保证 duplicate_edges == 0。
     // 未产边的调用不得被丢弃：保留到 `unresolvedCalls` 并逐条写诊断（preflight §6）。
     let mut call_stats = CallStats::default();
     let mut unresolved_calls: Vec<UnresolvedCall> = Vec::new();
+    let mut resolved_calls: BTreeMap<(String, String), ObjcCallEdgeAgg> = BTreeMap::new();
     let mut messages_by_file: BTreeMap<String, Vec<ObjcMessage>> = BTreeMap::new();
     let mut c_calls_by_file: BTreeMap<String, Vec<ObjcCCall>> = BTreeMap::new();
 
@@ -473,10 +475,12 @@ pub fn build_objc_graph(
                 call_stats.messages_ambiguous += 1;
             }
             let emitted = emit_calls_edge(
-                &mut edges,
+                &mut resolved_calls,
                 &symbol_ids,
                 message.enclosing_symbol_id.as_deref(),
                 message.target_symbol_id.as_deref(),
+                message.line,
+                message.confidence.unwrap_or(0.0),
                 serde_json::json!({
                     "callKind": "objc-message",
                     "selector": message.selector,
@@ -529,10 +533,12 @@ pub fn build_objc_graph(
                 call_stats.c_calls_resolved += 1;
             }
             let emitted = emit_calls_edge(
-                &mut edges,
+                &mut resolved_calls,
                 &symbol_ids,
                 call.enclosing_symbol_id.as_deref(),
                 call.target_symbol_id.as_deref(),
+                call.line,
+                call.confidence.unwrap_or(0.0),
                 serde_json::json!({
                     "callKind": "c-function",
                     "calleeName": call.callee_name,
@@ -574,6 +580,21 @@ pub fn build_objc_graph(
         if !file.c_calls.is_empty() {
             c_calls_by_file.insert(file.file.clone(), file.c_calls.clone());
         }
+    }
+
+    for ((source, target), mut agg) in resolved_calls {
+        agg.lines.sort_unstable();
+        if let Some(object) = agg.properties.as_object_mut() {
+            object.insert("language".to_string(), serde_json::json!("objc"));
+            object.insert("callCount".to_string(), serde_json::json!(agg.call_count));
+            object.insert("lines".to_string(), serde_json::json!(agg.lines));
+        }
+        edges.push(ObjcGraphEdge {
+            kind: ObjcEdgeKind::Calls,
+            source: Some(source),
+            target,
+            properties: Some(agg.properties),
+        });
     }
 
     // 稳定顺序：文件 -> 行 -> 列 -> 调用种类 -> 名字（同一行可有嵌套消息）。
@@ -764,6 +785,15 @@ pub fn build_objc_graph(
     }
 }
 
+/// CALLS 边聚合桶：按 `(source, target)` 唯一发射，保留全部调用行号与次数。
+struct ObjcCallEdgeAgg {
+    first_line: usize,
+    lines: Vec<usize>,
+    call_count: usize,
+    confidence: f64,
+    properties: serde_json::Value,
+}
+
 /// CALLS 发射结果。
 enum CallEmit {
     Emitted,
@@ -771,13 +801,16 @@ enum CallEmit {
     Dropped(&'static str),
 }
 
-/// 发射 CALLS 边；端点缺失则不产边（绝不产悬空边），由调用方登记 `unresolvedCalls`。
+/// 聚合 CALLS 边；端点缺失则不产边（绝不产悬空边），由调用方登记 `unresolvedCalls`。
+#[allow(clippy::too_many_arguments)]
 fn emit_calls_edge(
-    edges: &mut Vec<ObjcGraphEdge>,
+    resolved_calls: &mut BTreeMap<(String, String), ObjcCallEdgeAgg>,
     symbol_ids: &BTreeSet<String>,
     source: Option<&str>,
     target: Option<&str>,
-    mut properties: serde_json::Value,
+    line: usize,
+    confidence: f64,
+    properties: serde_json::Value,
     stats: &mut CallStats,
 ) -> CallEmit {
     let Some(source) = source else {
@@ -793,18 +826,35 @@ fn emit_calls_edge(
         return CallEmit::Dropped("endpoint-symbol-missing");
     }
 
-    if let Some(object) = properties.as_object_mut() {
-        object.insert(
-            "language".to_string(),
-            serde_json::Value::String("objc".to_string()),
-        );
+    let key = (source.to_string(), target.to_string());
+    match resolved_calls.get_mut(&key) {
+        Some(agg) => {
+            agg.call_count += 1;
+            if !agg.lines.contains(&line) {
+                agg.lines.push(line);
+            }
+            // 优先保留置信度更高的调用点属性；同置信度下保留最早行号的属性。
+            if confidence > agg.confidence
+                || (confidence == agg.confidence && line < agg.first_line)
+            {
+                agg.confidence = confidence;
+                agg.first_line = line;
+                agg.properties = properties;
+            }
+        }
+        None => {
+            resolved_calls.insert(
+                key,
+                ObjcCallEdgeAgg {
+                    first_line: line,
+                    lines: vec![line],
+                    call_count: 1,
+                    confidence,
+                    properties,
+                },
+            );
+        }
     }
-    edges.push(ObjcGraphEdge {
-        kind: ObjcEdgeKind::Calls,
-        source: Some(source.to_string()),
-        target: target.to_string(),
-        properties: Some(properties),
-    });
     CallEmit::Emitted
 }
 

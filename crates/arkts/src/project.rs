@@ -25,6 +25,47 @@ pub fn find_arkts_project_root(start: &Path) -> Option<PathBuf> {
     }
 }
 
+/// 显式指定 `--language arkts` 时使用：先按 `oh-package.json5` 向上找根；
+/// 若未找到（如 OpenHarmony 系统仓 `arkui_ace_engine/advanced_ui_component`），
+/// 只要目录下含至少一个 `.ets` 文件即以该目录为根兜底。
+pub fn find_arkts_project_root_explicit(start: &Path) -> Option<PathBuf> {
+    if let Some(root) = find_arkts_project_root(start) {
+        return Some(root);
+    }
+    let dir = if start.is_dir() {
+        start.to_path_buf()
+    } else {
+        start.parent()?.to_path_buf()
+    };
+    has_ets_file(&dir).then_some(dir)
+}
+
+fn has_ets_file(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.starts_with('.')
+                || matches!(
+                    name,
+                    "node_modules" | "oh_modules" | "build" | ".preview" | "hvigor"
+                )
+            {
+                continue;
+            }
+            if has_ets_file(&path) {
+                return true;
+            }
+        } else if path.extension().and_then(|e| e.to_str()) == Some("ets") {
+            return true;
+        }
+    }
+    false
+}
+
 /// List all `.ets` source files under the given directory.
 ///
 /// Skips `node_modules/`, `.preview/`, `build/`, `oh_modules/`, and hidden directories.
@@ -71,6 +112,24 @@ mod tests {
         assert!(!detect_arkts_project(&dir));
         fs::write(dir.join("oh-package.json5"), "{}").unwrap();
         assert!(detect_arkts_project(&dir));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_root_falls_back_to_ets_directory_without_manifest() {
+        let dir = std::env::temp_dir().join(format!(
+            "codelattice-arkts-explicit-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub/Demo.ets"), "export struct Demo {}\n").unwrap();
+
+        assert!(find_arkts_project_root(&dir).is_none());
+        assert_eq!(find_arkts_project_root_explicit(&dir), Some(dir.clone()));
         let _ = fs::remove_dir_all(&dir);
     }
 }

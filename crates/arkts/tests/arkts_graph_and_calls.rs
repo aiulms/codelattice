@@ -430,4 +430,79 @@ struct Main {
             }
         }
     }
+
+    #[test]
+    fn arkts_strips_inline_block_comments_and_resolves_interface_implements() {
+        let dir = temp_project("inline-comment-implements");
+        std::fs::write(dir.join("oh-package.json5"), r#"{"name": "demo"}"#).unwrap();
+        std::fs::write(
+            dir.join("entry/src/main/ets/pages/Bridge.ets"),
+            r#"export interface TextBridge {
+  logInfo(msg: string): void;
+}
+
+export class RealBridge implements TextBridge {
+  logInfo(msg: string): void {}
+}
+
+export class UnrelatedHost {
+  logInfo(msg: string): void {}
+}
+
+export class ProxyRegistry {
+  private bridge: TextBridge = new RealBridge();
+
+  isCurrent(): boolean {
+    this.bridge.logInfo("ok");
+    return true;
+  }
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("entry/src/main/ets/pages/Main.ets"),
+            r#"import { ProxyRegistry } from "./Bridge";
+
+@Component
+struct Main {
+  /* package */ proxyRegistry: ProxyRegistry = new ProxyRegistry();
+
+  build() {
+    Column() {
+      this.proxyRegistry.isCurrent()
+    }
+  }
+}
+"#,
+        )
+        .unwrap();
+
+        let graph = analyze_arkts(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_graph_integrity(&graph);
+
+        let calls = call_pairs(&graph);
+        assert!(
+            calls.contains(&(
+                "Main.build".to_string(),
+                "ProxyRegistry.isCurrent".to_string()
+            )),
+            "/* package */ typed field should resolve: {calls:?}"
+        );
+        assert!(
+            calls.contains(&(
+                "ProxyRegistry.isCurrent".to_string(),
+                "RealBridge.logInfo".to_string()
+            )),
+            "interface receiver should resolve to sole implements class RealBridge.logInfo: {calls:?}"
+        );
+        assert!(
+            !calls.contains(&(
+                "ProxyRegistry.isCurrent".to_string(),
+                "UnrelatedHost.logInfo".to_string()
+            )),
+            "must not bind to unrelated class: {calls:?}"
+        );
+    }
 }

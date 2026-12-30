@@ -15,6 +15,8 @@ use crate::model::*;
 struct CargoToml {
     package: Option<CargoPackage>,
     workspace: Option<CargoWorkspace>,
+    lib: Option<CargoTargetSection>,
+    bin: Option<Vec<CargoTargetSection>>,
     features: Option<toml::value::Table>,
     /// [dependencies] 表，只提取 key（crate name），不解析 version/feature
     dependencies: Option<toml::value::Table>,
@@ -24,6 +26,12 @@ struct CargoToml {
     /// [build-dependencies]
     #[serde(rename = "build-dependencies")]
     build_dependencies: Option<toml::value::Table>,
+}
+
+#[derive(Debug, serde::Deserialize, Default)]
+struct CargoTargetSection {
+    name: Option<String>,
+    path: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize, Default)]
@@ -365,52 +373,102 @@ fn add_package_from_manifest(
     let manifest_rel = path_relative_to(&package_dir.join("Cargo.toml"), root);
     let package_root_rel = path_relative_to(package_dir, root);
 
-    // 发现 default targets
+    // 发现 targets（优先支持 Cargo.toml 显式声明的 [lib] path / [[bin]] path，再兜底 src/ 约定）
     let src_dir = package_dir.join("src");
     let mut target_count: u32 = 0;
+    let mut seen_target_roots: HashSet<String> = HashSet::new();
 
-    // lib target: src/lib.rs
-    let lib_rs = src_dir.join("lib.rs");
-    if lib_rs.exists() {
-        target_count += 1;
-        targets.push(TargetModel {
-            package_name: name.clone(),
-            name: name.clone().replace('-', "_"),
-            kind: TargetKind::Lib.as_str().to_string(),
-            crate_root_file: format!("{package_root_rel}/src/lib.rs"),
-            source_root_dir: format!("{package_root_rel}/src"),
-        });
-    } else {
-        // target 文件不存在不阻止输出，只发 info diagnostic
-        // 只有当没有其他 target 时才报告
-        let main_rs = src_dir.join("main.rs");
-        if !main_rs.exists() {
-            diagnostics.push(Diagnostic {
-                code: codes::TARGET_ROOT_MISSING.to_string(),
-                severity: "info".to_string(),
-                message: format!(
-                    "package {name} 未找到 default target（src/lib.rs 或 src/main.rs）"
-                ),
-                path: format!("{package_root_rel}/src"),
-                confidence: None,
-                reason: None,
-                related_paths: vec![],
-                suggested_action: Some("创建 src/lib.rs 或 src/main.rs".to_string()),
+    // lib target: [lib] path 或默认 src/lib.rs
+    let lib_target_name = cargo_toml
+        .lib
+        .as_ref()
+        .and_then(|l| l.name.clone())
+        .unwrap_or_else(|| name.clone().replace('-', "_"));
+    if let Some(ref rel_path) = cargo_toml.lib.as_ref().and_then(|l| l.path.as_ref()) {
+        if package_dir.join(rel_path).is_file() {
+            let crate_root_file = join_pkg_rel(&package_root_rel, rel_path);
+            if seen_target_roots.insert(crate_root_file.clone()) {
+                target_count += 1;
+                targets.push(TargetModel {
+                    package_name: name.clone(),
+                    name: lib_target_name,
+                    kind: TargetKind::Lib.as_str().to_string(),
+                    crate_root_file,
+                    source_root_dir: source_root_for_target(&package_root_rel, rel_path),
+                });
+            }
+        }
+    } else if src_dir.join("lib.rs").exists() {
+        let crate_root_file = join_pkg_rel(&package_root_rel, "src/lib.rs");
+        if seen_target_roots.insert(crate_root_file.clone()) {
+            target_count += 1;
+            targets.push(TargetModel {
+                package_name: name.clone(),
+                name: lib_target_name,
+                kind: TargetKind::Lib.as_str().to_string(),
+                crate_root_file,
+                source_root_dir: format!("{package_root_rel}/src"),
             });
+        }
+    }
+
+    // 显式 [[bin]] targets
+    if let Some(ref bins) = cargo_toml.bin {
+        for bin in bins {
+            let bin_path = bin.path.clone().or_else(|| {
+                let bn = bin.name.as_deref()?;
+                let p = format!("src/bin/{bn}.rs");
+                if package_dir.join(&p).is_file() {
+                    return Some(p);
+                }
+                if bn == name && package_dir.join("src/main.rs").is_file() {
+                    return Some("src/main.rs".to_string());
+                }
+                None
+            });
+            let Some(rel_path) = bin_path else {
+                continue;
+            };
+            if !package_dir.join(&rel_path).is_file() {
+                continue;
+            }
+            let bin_name = bin
+                .name
+                .clone()
+                .or_else(|| {
+                    Path::new(&rel_path)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                })
+                .unwrap_or_else(|| name.clone());
+            let crate_root_file = join_pkg_rel(&package_root_rel, &rel_path);
+            if seen_target_roots.insert(crate_root_file.clone()) {
+                target_count += 1;
+                targets.push(TargetModel {
+                    package_name: name.clone(),
+                    name: bin_name,
+                    kind: TargetKind::Bin.as_str().to_string(),
+                    crate_root_file,
+                    source_root_dir: source_root_for_target(&package_root_rel, &rel_path),
+                });
+            }
         }
     }
 
     // bin target: src/main.rs
     let main_rs = src_dir.join("main.rs");
     if main_rs.exists() {
-        target_count += 1;
-        targets.push(TargetModel {
-            package_name: name.clone(),
-            name: name.clone().replace('-', "_"),
-            kind: TargetKind::Bin.as_str().to_string(),
-            crate_root_file: format!("{package_root_rel}/src/main.rs"),
-            source_root_dir: format!("{package_root_rel}/src"),
-        });
+        let crate_root_file = join_pkg_rel(&package_root_rel, "src/main.rs");
+        if seen_target_roots.insert(crate_root_file.clone()) {
+            target_count += 1;
+            targets.push(TargetModel {
+                package_name: name.clone(),
+                name: name.clone().replace('-', "_"),
+                kind: TargetKind::Bin.as_str().to_string(),
+                crate_root_file,
+                source_root_dir: format!("{package_root_rel}/src"),
+            });
+        }
     }
 
     // named bin targets: src/bin/*.rs
@@ -420,17 +478,34 @@ fn add_package_from_manifest(
             if path.extension().map_or(false, |ext| ext == "rs") {
                 if let Some(file_stem) = path.file_stem() {
                     let bin_name = file_stem.to_string_lossy().to_string();
-                    target_count += 1;
-                    targets.push(TargetModel {
-                        package_name: name.clone(),
-                        name: bin_name.clone(),
-                        kind: TargetKind::Bin.as_str().to_string(),
-                        crate_root_file: format!("{package_root_rel}/src/bin/{bin_name}.rs"),
-                        source_root_dir: format!("{package_root_rel}/src"),
-                    });
+                    let rel_path = format!("src/bin/{bin_name}.rs");
+                    let crate_root_file = join_pkg_rel(&package_root_rel, &rel_path);
+                    if seen_target_roots.insert(crate_root_file.clone()) {
+                        target_count += 1;
+                        targets.push(TargetModel {
+                            package_name: name.clone(),
+                            name: bin_name,
+                            kind: TargetKind::Bin.as_str().to_string(),
+                            crate_root_file,
+                            source_root_dir: format!("{package_root_rel}/src"),
+                        });
+                    }
                 }
             }
         }
+    }
+
+    if target_count == 0 {
+        diagnostics.push(Diagnostic {
+            code: codes::TARGET_ROOT_MISSING.to_string(),
+            severity: "info".to_string(),
+            message: format!("package {name} 未找到 default target（src/lib.rs 或 src/main.rs）"),
+            path: format!("{package_root_rel}/src"),
+            confidence: None,
+            reason: None,
+            related_paths: vec![],
+            suggested_action: Some("创建 src/lib.rs 或 src/main.rs".to_string()),
+        });
     }
 
     // feature names
@@ -474,6 +549,27 @@ fn add_package_from_manifest(
         is_workspace_member,
         discovery_reason: discovery_reason.as_str().to_string(),
     });
+}
+
+fn normalize_manifest_rel(rel_path: &str) -> String {
+    rel_path
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn join_pkg_rel(package_root_rel: &str, rel_path: &str) -> String {
+    let clean = normalize_manifest_rel(rel_path);
+    format!("{package_root_rel}/{clean}")
+}
+
+fn source_root_for_target(package_root_rel: &str, rel_path: &str) -> String {
+    let clean = normalize_manifest_rel(rel_path);
+    match clean.rsplit_once('/') {
+        Some((parent, _)) if !parent.is_empty() => format!("{package_root_rel}/{parent}"),
+        _ => package_root_rel.to_string(),
+    }
 }
 
 /// 递归扫描子目录发现 package（支持嵌套 package 如 backend/tools/）

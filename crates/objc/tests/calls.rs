@@ -914,3 +914,63 @@ fn multi_declarator_and_for_in_bindings_shadow_class() {
         "for-in 循环变量不得产类方法 CALLS"
     );
 }
+
+#[test]
+fn repeated_calls_aggregate_without_duplicate_edge_triples() {
+    let dir = std::env::temp_dir().join(format!(
+        "codelattice-objc-dedupe-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Foo.m"),
+        r#"@interface Foo
+- (void)ping;
+- (void)run;
+@end
+@implementation Foo
+- (void)ping {}
+- (void)run {
+    [self ping];
+    [self ping];
+}
+@end
+"#,
+    )
+    .unwrap();
+    let analysis = gitnexus_objc::analyze_objc_project(&dir).expect("analyze objc");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut triples = std::collections::HashSet::new();
+    for e in &analysis.graph.edges {
+        assert!(
+            triples.insert((e.kind, e.source.clone(), e.target.clone())),
+            "duplicate ObjC edge triple: {e:?}"
+        );
+    }
+    let ping_edges: Vec<_> = analysis
+        .graph
+        .edges
+        .iter()
+        .filter(|e| {
+            e.kind == ObjcEdgeKind::Calls
+                && e.properties
+                    .as_ref()
+                    .and_then(|p| p.get("selector"))
+                    .and_then(|v| v.as_str())
+                    == Some("ping")
+        })
+        .collect();
+    assert_eq!(
+        ping_edges.len(),
+        1,
+        "repeated [self ping] must aggregate into 1 CALLS edge"
+    );
+    let props = ping_edges[0].properties.as_ref().unwrap();
+    assert_eq!(props["callCount"].as_u64(), Some(2));
+    assert_eq!(props["lines"].as_array().unwrap().len(), 2);
+}

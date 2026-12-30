@@ -10,7 +10,8 @@
 use std::collections::BTreeMap;
 
 use crate::extractors::builder::{
-    brace_delta_in_line, find_matching_brace_line, split_leading_decorator, strip_line_comment,
+    brace_delta_in_line, find_matching_brace_line, split_leading_decorator, strip_inline_comments,
+    strip_line_comment,
 };
 use crate::extractors::state::{is_state_decorator, normalize_decorator_name, ArkTsStateProperty};
 use crate::extractors::ui::extract_arkui_calls_from_slice;
@@ -208,7 +209,8 @@ fn build_component(
 
     while idx < end_idx {
         let raw_line = lines[idx];
-        let trimmed = strip_line_comment(raw_line).trim();
+        let stripped = strip_inline_comments(raw_line);
+        let trimmed = stripped.trim();
 
         if body_depth == 1 && !in_block_comment {
             if trimmed.is_empty() {

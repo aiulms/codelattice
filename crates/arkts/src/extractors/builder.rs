@@ -38,6 +38,55 @@ pub struct ArkTsDecoratedFn {
     pub ui_calls: Vec<String>,
 }
 
+/// 剥离行内 `/* ... */` 与行尾 `//` 注释（跳过引号字符串内部），
+/// 避免 `/* package */ field: Type = ...` 之类的修饰性块注释遮挡字段解析。
+pub(crate) fn strip_inline_comments(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                let ch_end = i + 2;
+                out.push_str(&line[i..ch_end]);
+                i = ch_end;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            let ch = line[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if matches!(b, b'\'' | b'"' | b'`') {
+            quote = Some(b);
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            break;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            if let Some(end_rel) = line[i + 2..].find("*/") {
+                out.push(' ');
+                i = i + 2 + end_rel + 2;
+                continue;
+            }
+            break;
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// 剥离行尾 `//` 注释（跳过引号字符串内部，避免误截断 URL 等字面量）。
 pub(crate) fn strip_line_comment(line: &str) -> &str {
     let bytes = line.as_bytes();

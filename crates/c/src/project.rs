@@ -92,6 +92,15 @@ const EXCLUDE_DIRS: &[&str] = &[
 ///
 /// Fallback: if no marker but .c/.h files exist without C++ files, returns Plain.
 pub fn find_c_project_root(start: &Path) -> Option<CProject> {
+    find_c_project_root_impl(start, false)
+}
+
+/// 显式指定 `--language c` 时使用：允许在 C/C++ 混合仓库（如 SDL）中识别 C 项目根。
+pub fn find_c_project_root_explicit(start: &Path) -> Option<CProject> {
+    find_c_project_root_impl(start, true)
+}
+
+fn find_c_project_root_impl(start: &Path, allow_mixed_cpp: bool) -> Option<CProject> {
     let mut current = if start.is_dir() {
         start.to_path_buf()
     } else {
@@ -125,8 +134,8 @@ pub fn find_c_project_root(start: &Path) -> Option<CProject> {
             });
 
         if let Some(project_kind) = kind {
-            // Found a marker — check for C++ files before accepting
-            if has_cpp_files_in_tree(&current) {
+            // 自动探测保持严格拒绝混合仓；显式 `--language c` 允许放行。
+            if !allow_mixed_cpp && has_cpp_files_in_tree(&current) {
                 return None; // Ambiguous — C/C++ mixed, require explicit --language c
             }
             let (source_files, header_files, build_files) = scan_c_files(&current);
@@ -147,7 +156,7 @@ pub fn find_c_project_root(start: &Path) -> Option<CProject> {
         // Fallback: check if this directory has .c/.h files (no marker needed)
         let (source_files, header_files, build_files) = scan_c_files(&current);
         if !source_files.is_empty() || !header_files.is_empty() {
-            if has_cpp_files_in_tree(&current) {
+            if !allow_mixed_cpp && has_cpp_files_in_tree(&current) {
                 return None; // Ambiguous
             }
             return Some(CProject {
@@ -241,4 +250,35 @@ fn walk_dir_filtered(root: &Path, predicate: impl Fn(&std::fs::DirEntry) -> bool
 
     result.sort();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_root_allows_mixed_c_and_cpp_tree() {
+        let dir = std::env::temp_dir().join(format!(
+            "codelattice-c-mixed-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("CMakeLists.txt"), "project(demo C)\n").unwrap();
+        std::fs::write(dir.join("main.c"), "int main(void) { return 0; }\n").unwrap();
+        std::fs::write(dir.join("glue.cpp"), "extern \"C\" void glue() {}\n").unwrap();
+
+        assert!(
+            find_c_project_root(&dir).is_none(),
+            "strict auto-detect must still reject mixed C/C++"
+        );
+        let explicit = find_c_project_root_explicit(&dir)
+            .expect("explicit --language c must accept mixed C/C++ repo");
+        assert_eq!(explicit.root, dir);
+        assert_eq!(explicit.source_files.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

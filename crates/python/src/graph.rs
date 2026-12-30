@@ -163,9 +163,14 @@ pub fn build_python_graph(
     }
 
     // 3. Symbol nodes + DEFINES / CONTAINS edges
+    // 防御性去重：同一 sym.id 若重复出现则不再重复写入节点，保证 duplicate_nodes == 0。
+    let mut seen_sym_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (file, symbols) in symbols_by_file {
         let file_id = file_id_map.get(file).cloned().unwrap_or_default();
         for sym in symbols {
+            if !seen_sym_ids.insert(sym.id.clone()) {
+                continue;
+            }
             let mut props = serde_json::json!({
                 "name": sym.name,
                 "fileId": file_id,
