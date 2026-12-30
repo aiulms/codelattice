@@ -465,6 +465,11 @@ function buildSectors(buckets) {
       shortLabel: b.label,
       fullLabel: b.label,
       count: b.count,
+      fullSymbols: b.fullSymbols != null ? b.fullSymbols : b.count,
+      fullFiles: b.fullFiles != null ? b.fullFiles : 0,
+      isOther: !!b.isOther,
+      pinned: !!b.pinned,
+      hiddenModules: Array.isArray(b.hiddenModules) ? b.hiddenModules : [],
       c0: pal.c0,
       c1: pal.c1,
       rgb0: hexToRgb(pal.c0),
@@ -478,6 +483,205 @@ function buildSectors(buckets) {
   const shorts = computeSectorShortLabels(secs.map(s => s.label));
   secs.forEach((sec, i) => { sec.shortLabel = shorts[i]; sec.short = shorts[i]; });
   return secs;
+}
+
+/**
+ * 按指定排序模式（'dep' 被依赖优先 / 'size' 全量符号体量）与置顶模块构建星环扇区与全量模块清单。
+ * 保持节点原始归属 origBucketKey 不被破坏，允许用户随时无损重排或展开「其他 N 个模块」。
+ */
+function computeSectorLayout(baseBuckets, nodesById, ctx, moduleDepById, opts = {}) {
+  const sortMode = opts.sortMode === 'size' ? 'size' : 'dep';
+  const pinnedList = Array.isArray(opts.pinnedKeys) ? opts.pinnedKeys.filter(Boolean) : [];
+  const pinnedSet = new Set(pinnedList);
+
+  const starBuckets = baseBuckets.filter(b => b.hasSampledStars);
+  const moreThanSeven = starBuckets.length > 7;
+
+  const compareBuckets = (a, b) => {
+    const ap = pinnedSet.has(a.key) ? 0 : 1;
+    const bp = pinnedSet.has(b.key) ? 0 : 1;
+    if (ap !== bp) return ap - bp;
+    // 多模块仓库下，本地真实模块优先于「外部与标准库」进入前 6 彩色扇区
+    if (moreThanSeven && a.isExternal !== b.isExternal) return a.isExternal ? 1 : -1;
+    if (sortMode === 'size') {
+      return (b.fullSymbols - a.fullSymbols)
+        || (b.count - a.count)
+        || (b.transitiveDependents - a.transitiveDependents)
+        || (b.directDependents - a.directDependents)
+        || a.key.localeCompare(b.key);
+    }
+    // 默认 'dep'：传递被依赖数优先 -> 直接被依赖数 -> 全量真实符号数 -> 抽样节点数
+    return (b.transitiveDependents - a.transitiveDependents)
+      || (b.directDependents - a.directDependents)
+      || (b.fullSymbols - a.fullSymbols)
+      || (b.count - a.count)
+      || a.key.localeCompare(b.key);
+  };
+
+  const rankedStar = starBuckets.slice().sort(compareBuckets);
+  const rankedAll = baseBuckets.slice().sort(compareBuckets);
+
+  let sectors;
+  let otherBucket = null;
+  const topKeys = new Set();
+
+  if (rankedStar.length > 7) {
+    const top6 = rankedStar.slice(0, 6).map((b, i) => {
+      topKeys.add(b.key);
+      return { ...b, colorIdx: i, pinned: pinnedSet.has(b.key) };
+    });
+    const tail = rankedStar.slice(6);
+    const tailKeys = new Set(tail.map(b => b.key));
+    const otherCount = tail.reduce((acc, b) => acc + b.count, 0);
+    const otherFullSyms = tail.reduce((acc, b) => acc + b.fullSymbols, 0);
+    const otherFullFiles = tail.reduce((acc, b) => acc + b.fullFiles, 0);
+    // 合并未抽入星环的极小兄弟项目到折叠清单中（总数诚实反映全部非前 6 模块）
+    const extraHidden = rankedAll.filter(b => !b.hasSampledStars && !topKeys.has(b.key));
+    const hiddenAll = [...tail, ...extraHidden];
+    otherBucket = {
+      key: '__other_modules__',
+      label: hiddenAll.length > 1 ? `其他 ${hiddenAll.length} 个模块` : '其他模块',
+      count: Math.max(1, otherCount),
+      fullSymbols: otherFullSyms + extraHidden.reduce((acc, b) => acc + b.fullSymbols, 0),
+      fullFiles: otherFullFiles + extraHidden.reduce((acc, b) => acc + b.fullFiles, 0),
+      colorIdx: 6,
+      isOther: true,
+      hiddenModules: hiddenAll.map(b => ({
+        key: b.key, label: b.label, count: b.count,
+        fullSymbols: b.fullSymbols, fullFiles: b.fullFiles,
+        directDependents: b.directDependents, transitiveDependents: b.transitiveDependents,
+        depWeight: b.depWeight, languages: b.languages, hasSampledStars: b.hasSampledStars
+      }))
+    };
+    sectors = buildSectors([...top6, otherBucket]);
+    for (const n of nodesById.values()) {
+      const ok = n.origBucketKey || n.bucketKey;
+      n.bucketKey = tailKeys.has(ok) ? otherBucket.key : ok;
+    }
+  } else {
+    const kept = rankedStar.map((b, i) => {
+      topKeys.add(b.key);
+      return { ...b, colorIdx: i, pinned: pinnedSet.has(b.key) };
+    });
+    sectors = buildSectors(kept);
+    for (const n of nodesById.values()) {
+      const ok = n.origBucketKey || n.bucketKey;
+      n.bucketKey = ok;
+    }
+  }
+
+  const sectorIndexByKey = new Map(sectors.map(s => [s.key, s.index]));
+  const defaultSector = sectors.length ? sectors[0].index : 0;
+  for (const n of nodesById.values()) {
+    let bi = sectorIndexByKey.get(n.bucketKey);
+    if (bi == null) {
+      const ok = n.origBucketKey || deriveRawBucket(n, ctx).key;
+      bi = sectorIndexByKey.get(ok);
+      if (bi == null && otherBucket) bi = sectorIndexByKey.get(otherBucket.key);
+    }
+    n.sectorIndex = bi != null ? bi : defaultSector;
+    n.sectorId = sectors[n.sectorIndex] ? sectors[n.sectorIndex].id : '';
+    n.sectorLabel = sectors[n.sectorIndex] ? sectors[n.sectorIndex].label : '';
+  }
+
+  // 扇区级反向依赖聚合（仅对非「其他模块」聚合或如实取该扇区最大值）
+  const secDepAgg = new Map();
+  for (const n of nodesById.values()) {
+    if (n.sectorIndex == null || !(n.depWeight > 0)) continue;
+    const cur = secDepAgg.get(n.sectorIndex) || { w: 0, direct: 0, trans: 0 };
+    cur.w = Math.max(cur.w, n.depWeight || 0);
+    cur.direct = Math.max(cur.direct, n.directDependents || 0);
+    cur.trans = Math.max(cur.trans, n.transitiveDependents || 0);
+    secDepAgg.set(n.sectorIndex, cur);
+  }
+  for (const sec of sectors) {
+    if (sec.isOther) {
+      // 折叠桶不冒充单一高依赖底座，避免视觉误导
+      sec.depWeight = 0;
+      sec.directDependents = 0;
+      sec.transitiveDependents = 0;
+      continue;
+    }
+    const tailKey = sec.key.includes('/') ? sec.key.split('/').pop() : sec.key;
+    const directMod = moduleDepById.get(sec.key) || moduleDepById.get(tailKey);
+    const agg = secDepAgg.get(sec.index);
+    sec.depWeight = clamp(Math.max(agg ? agg.w : 0, directMod ? directMod.weight : 0), 0, 1);
+    sec.directDependents = Math.max(agg ? agg.direct : 0, directMod ? directMod.direct : 0);
+    sec.transitiveDependents = Math.max(agg ? agg.trans : 0, directMod ? directMod.trans : 0);
+  }
+
+  // 预选每个原始模块的最佳代表真实符号（供模块清单与搜索直达模块使用）
+  const topNodeByBucket = new Map();
+  for (const n of nodesById.values()) {
+    if (n.kind === 'package') continue;
+    const ok = n.origBucketKey || n.bucketKey;
+    if (!ok) continue;
+    const score = (n.kind === 'symbol' ? 100000 : 0)
+      + (n.isHotspot || n.hotspotRank >= 0 ? 50000 : 0)
+      + (n.entryPoint ? 20000 : 0)
+      + (n.inDegree + n.outDegree) * 10
+      + (n.inGraph ? 5 : 0);
+    const prev = topNodeByBucket.get(ok);
+    if (!prev || score > prev.score) topNodeByBucket.set(ok, { id: n.id, score });
+  }
+
+  const allModules = rankedAll.map((b, rank) => {
+    const inTopRing = topKeys.has(b.key);
+    const secIdx = inTopRing ? (sectorIndexByKey.get(b.key) ?? defaultSector) : (otherBucket ? sectorIndexByKey.get(otherBucket.key) : defaultSector);
+    const sec = sectors[secIdx];
+    const topRec = topNodeByBucket.get(b.key);
+    return {
+      rank: rank + 1,
+      key: b.key,
+      label: b.label,
+      shortLabel: (inTopRing && sec) ? sec.shortLabel : compactLongLabel(b.label, 24),
+      count: b.count,
+      fullSymbols: b.fullSymbols,
+      fullFiles: b.fullFiles,
+      directDependents: b.directDependents,
+      transitiveDependents: b.transitiveDependents,
+      depWeight: b.depWeight,
+      languages: b.languages,
+      isExternal: b.isExternal,
+      hasSampledStars: b.hasSampledStars,
+      inTopRing,
+      pinned: pinnedSet.has(b.key),
+      sectorIndex: secIdx,
+      color: inTopRing && sec ? sec.c0 : '#64748b',
+      topNodeId: topRec ? topRec.id : null
+    };
+  });
+
+  return { sectors, allModules };
+}
+
+/**
+ * 动态重排已有快照模型的星环扇区（切换「按被依赖 / 按体量」或置顶某个原本折叠在「其他」里的模块）。
+ */
+export function rebuildSectorsForModel(model, opts = {}) {
+  if (!model || !Array.isArray(model._baseBuckets)) return null;
+  const sortMode = opts.sortMode === 'size' ? 'size' : (opts.sortMode === 'dep' ? 'dep' : (model.sectorSortMode || 'dep'));
+  const pinnedKeys = Array.isArray(opts.pinnedKeys) ? opts.pinnedKeys.slice(0, 3) : (model.pinnedModuleKeys || []);
+  const res = computeSectorLayout(model._baseBuckets, model.nodesById, model._bucketCtx || { modules: [], multiLang: false }, model._moduleDepById || new Map(), {
+    sortMode,
+    pinnedKeys
+  });
+  model.sectors = res.sectors;
+  model.allModules = res.allModules;
+  model.sectorSortMode = sortMode;
+  model.pinnedModuleKeys = pinnedKeys;
+  model.ambientChords = buildAmbientChords({ sectors: model.sectors, nodesById: model.nodesById, edges: model.edges });
+  // 同步搜索目录中的 sectorIndex
+  const defaultSector = model.sectors.length ? model.sectors[0].index : 0;
+  for (const item of (model.searchCatalog || [])) {
+    const n = model.nodesById.get(item.id);
+    if (n) item.sectorIndex = n.sectorIndex;
+    else if (item.type === 'file' && item.file) {
+      const idx = model.sectors.findIndex(s => !s.isOther && item.file.startsWith(s.key));
+      item.sectorIndex = idx >= 0 ? idx : defaultSector;
+    }
+  }
+  return res;
 }
 
 /**
@@ -526,11 +730,15 @@ export function buildSnapshotModel(rawSnapshot, metaOverride = {}) {
   };
 
   const ctx = { modules, multiLang };
-  // B4 模块反向依赖权重索引（id -> { weight, direct, trans }）
+  // B4 模块全量元信息与反向依赖权重索引（id -> { id, symbols, files, languages, weight, direct, trans }）
   const moduleDepById = new Map();
   for (const m of modules) {
     if (!m || m.id == null) continue;
     moduleDepById.set(String(m.id), {
+      id: String(m.id),
+      symbols: Number(m.symbols) || 0,
+      files: Number(m.files) || 0,
+      languages: Array.isArray(m.languages) ? m.languages.slice() : [],
       weight: clamp(Number(m.depWeight) || 0, 0, 1),
       direct: Number(m.directDependents) || 0,
       trans: Number(m.transitiveDependents) || 0
@@ -624,6 +832,8 @@ export function buildSnapshotModel(rawSnapshot, metaOverride = {}) {
     }
     rec.bucketKey = b.key;
     rec.bucketLabel = b.label;
+    rec.origBucketKey = b.key;
+    rec.origBucketLabel = b.label;
     rec.moduleKey = b.key; // 细粒度语义模块键（用于跨模块边诚实判定）
     return rec;
   }
@@ -723,106 +933,125 @@ export function buildSnapshotModel(rawSnapshot, metaOverride = {}) {
     }
   }
 
-  // 4) 动态模块扇区：统计候选星点桶（symbol / file / risk + explore 补充符号）
+  // 4) 动态模块扇区：保留原始模块归属与全量指标，支持按「被依赖优先 / 全量符号体量」无损重排与置顶展开
   const starEligible = [...nodesById.values()].filter(n => n.kind === 'symbol' || n.kind === 'file' || n.kind === 'risk');
-  const bucketCountMap = new Map();
+  const bucketStatsMap = new Map();
   for (const n of starEligible) {
-    bucketCountMap.set(n.bucketKey, (bucketCountMap.get(n.bucketKey) || 0) + 1);
+    let rec = bucketStatsMap.get(n.origBucketKey);
+    if (!rec) {
+      rec = {
+        key: n.origBucketKey,
+        label: n.origBucketLabel || n.origBucketKey,
+        count: 0,
+        sampledSymbols: 0,
+        fileSet: new Set(),
+        langs: new Set(),
+        maxNodeDepW: 0,
+        maxNodeDirect: 0,
+        maxNodeTrans: 0
+      };
+      bucketStatsMap.set(n.origBucketKey, rec);
+    }
+    rec.count++;
+    if (n.kind === 'symbol') rec.sampledSymbols++;
+    if (n.file) rec.fileSet.add(n.file);
+    if (n.language) rec.langs.add(n.language);
+    if (n.depWeight > rec.maxNodeDepW) rec.maxNodeDepW = n.depWeight;
+    if (n.directDependents > rec.maxNodeDirect) rec.maxNodeDirect = n.directDependents;
+    if (n.transitiveDependents > rec.maxNodeTrans) rec.maxNodeTrans = n.transitiveDependents;
   }
-  let rawBuckets = [...bucketCountMap.entries()].map(([key, count]) => {
-    const sample = starEligible.find(n => n.bucketKey === key);
-    return { key, label: sample ? sample.bucketLabel : key, count };
-  }).sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
 
   // 小项目增强：若只剩 1 个桶但存在 >= 2 个真实源文件，按真实文件拆成 2~6 个扇区，避免单色素环
-  if (rawBuckets.length === 1 && starEligible.length > 0) {
+  if (bucketStatsMap.size === 1 && starEligible.length > 0) {
     const fileKeys = new Set(starEligible.map(n => n.file).filter(Boolean));
     if (fileKeys.size >= 2) {
-      const byFile = new Map();
-      for (const n of starEligible) {
-        const fk = n.file || `@no-file`;
-        if (!byFile.has(fk)) {
-          const lbl = n.file ? basename(n.file).replace(/\.[^.]+$/, '') : '外部与标准库';
-          byFile.set(fk, { key: `file::${fk}`, label: lbl, count: 0, memberIds: new Set() });
-        }
-        const b = byFile.get(fk);
-        b.count++;
-        b.memberIds.add(n.id);
-      }
-      const fileBuckets = [...byFile.values()].sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
-      const keep = fileBuckets.slice(0, 6);
-      const tail = fileBuckets.slice(6);
+      bucketStatsMap.clear();
       for (const n of starEligible) {
         const fk = n.file || '@no-file';
-        const match = keep.find(k => k.key === `file::${fk}`);
-        n.bucketKey = match ? match.key : (tail.length ? '__other_files__' : match?.key || n.bucketKey);
-        n.bucketLabel = match ? match.label : '其他文件';
+        const fKey = `file::${fk}`;
+        const fLbl = n.file ? basename(n.file).replace(/\.[^.]+$/, '') : '外部与标准库';
+        n.origBucketKey = fKey;
+        n.origBucketLabel = fLbl;
+        n.bucketKey = fKey;
+        n.bucketLabel = fLbl;
         n.moduleKey = n.file ? `file:${n.file}` : n.moduleKey;
-      }
-      rawBuckets = keep.map(({ key, label, count }) => ({ key, label, count }));
-      if (tail.length) {
-        const tailIds = new Set(tail.flatMap(t => [...t.memberIds]));
-        const tc = starEligible.filter(n => tailIds.has(n.id)).length;
-        rawBuckets.push({ key: '__other_files__', label: '其他文件', count: tc, colorIdx: 6 });
+        let rec = bucketStatsMap.get(fKey);
+        if (!rec) {
+          rec = {
+            key: fKey, label: fLbl, count: 0, sampledSymbols: 0,
+            fileSet: new Set(), langs: new Set(),
+            maxNodeDepW: 0, maxNodeDirect: 0, maxNodeTrans: 0
+          };
+          bucketStatsMap.set(fKey, rec);
+        }
+        rec.count++;
+        if (n.kind === 'symbol') rec.sampledSymbols++;
+        if (n.file) rec.fileSet.add(n.file);
+        if (n.language) rec.langs.add(n.language);
       }
     }
   }
 
-  // 折叠超过 6 个桶的尾部到第 7 扇区「其他模块」
-  let sectors;
-  let otherBucket = null;
-  if (rawBuckets.length > 7) {
-    const top6 = rawBuckets.slice(0, 6).map((b, i) => ({ ...b, colorIdx: i }));
-    const tail = rawBuckets.slice(6);
-    const tailKeys = new Set(tail.map(b => b.key));
-    const otherCount = starEligible.reduce((acc, n) => acc + (tailKeys.has(n.bucketKey) ? 1 : 0), 0);
-    otherBucket = {
-      key: '__other_modules__',
-      label: tail.length > 1 ? `其他 ${tail.length} 个模块` : '其他模块',
-      count: otherCount,
-      colorIdx: 6
+  const lookupModMeta = (key) => {
+    if (!key) return null;
+    if (moduleDepById.has(key)) return moduleDepById.get(key);
+    const tailKey = key.includes('/') ? key.split('/').pop() : key;
+    if (tailKey && moduleDepById.has(tailKey)) return moduleDepById.get(tailKey);
+    return null;
+  };
+
+  const matchedModIds = new Set();
+  const baseBuckets = [...bucketStatsMap.values()].map(b => {
+    const md = lookupModMeta(b.key);
+    if (md) matchedModIds.add(md.id);
+    const fullSymbols = (md && md.symbols > 0) ? md.symbols : (b.sampledSymbols || b.count);
+    const fullFiles = (md && md.files > 0) ? md.files : b.fileSet.size;
+    const directDependents = Math.max(b.maxNodeDirect, md ? md.direct : 0);
+    const transitiveDependents = Math.max(b.maxNodeTrans, md ? md.trans : 0);
+    const depWeight = clamp(Math.max(b.maxNodeDepW, md ? md.weight : 0), 0, 1);
+    const languages = (md && md.languages.length) ? md.languages.slice() : [...b.langs].sort();
+    return {
+      key: b.key,
+      label: b.label,
+      count: b.count,
+      fullSymbols,
+      fullFiles,
+      directDependents,
+      transitiveDependents,
+      depWeight,
+      languages,
+      isExternal: b.key === '@external',
+      hasSampledStars: b.count > 0
     };
-    for (const n of starEligible) {
-      if (tailKeys.has(n.bucketKey)) n.bucketKey = otherBucket.key;
-    }
-    sectors = buildSectors([...top6, otherBucket]);
-  } else {
-    sectors = buildSectors(rawBuckets.map((b, i) => ({ ...b, colorIdx: i })));
+  });
+
+  // 补录仅存在于 moduleGraph.modules（如 manifest 兄弟工程或未抽入 3,200 星环的小模块），确保项目清单不漏项
+  for (const md of moduleDepById.values()) {
+    if (matchedModIds.has(md.id)) continue;
+    if (md.id === '(unknown)') continue;
+    baseBuckets.push({
+      key: md.id,
+      label: md.id,
+      count: 0,
+      fullSymbols: md.symbols,
+      fullFiles: md.files,
+      directDependents: md.direct,
+      transitiveDependents: md.trans,
+      depWeight: md.weight,
+      languages: md.languages.slice(),
+      isExternal: false,
+      hasSampledStars: false
+    });
   }
 
-  const sectorIndexByKey = new Map(sectors.map(s => [s.key, s.index]));
+  const hasDependencyRanking = baseBuckets.some(b => b.transitiveDependents > 0);
+  const initialSortMode = 'dep';
+  const sectorBuildRes = computeSectorLayout(baseBuckets, nodesById, ctx, moduleDepById, {
+    sortMode: initialSortMode,
+    pinnedKeys: []
+  });
+  const sectors = sectorBuildRes.sectors;
   const defaultSector = sectors.length ? sectors[0].index : 0;
-  for (const n of nodesById.values()) {
-    let bi = sectorIndexByKey.get(n.bucketKey);
-    if (bi == null) {
-      // 折叠后 bucketKey 已更新；若该节点是后续新增的 explore 符号则回退匹配
-      const b = deriveRawBucket(n, ctx);
-      bi = sectorIndexByKey.get(b.key);
-      if (bi == null && otherBucket) bi = sectorIndexByKey.get(otherBucket.key);
-    }
-    n.sectorIndex = bi != null ? bi : defaultSector;
-    n.sectorId = sectors[n.sectorIndex] ? sectors[n.sectorIndex].id : '';
-    n.sectorLabel = sectors[n.sectorIndex] ? sectors[n.sectorIndex].label : '';
-  }
-
-  // B4 扇区级反向依赖聚合：取扇区内成员节点及同键模块的最大反向依赖强度，驱动扇区外晕与核心星亮度梯度
-  const secDepAgg = new Map();
-  for (const n of nodesById.values()) {
-    if (n.sectorIndex == null || !(n.depWeight > 0)) continue;
-    const cur = secDepAgg.get(n.sectorIndex) || { w: 0, direct: 0, trans: 0 };
-    cur.w = Math.max(cur.w, n.depWeight || 0);
-    cur.direct = Math.max(cur.direct, n.directDependents || 0);
-    cur.trans = Math.max(cur.trans, n.transitiveDependents || 0);
-    secDepAgg.set(n.sectorIndex, cur);
-  }
-  for (const sec of sectors) {
-    const tailKey = sec.key.includes('/') ? sec.key.split('/').pop() : sec.key;
-    const directMod = moduleDepById.get(sec.key) || moduleDepById.get(tailKey);
-    const agg = secDepAgg.get(sec.index);
-    sec.depWeight = clamp(Math.max(agg ? agg.w : 0, directMod ? directMod.weight : 0), 0, 1);
-    sec.directDependents = Math.max(agg ? agg.direct : 0, directMod ? directMod.direct : 0);
-    sec.transitiveDependents = Math.max(agg ? agg.trans : 0, directMod ? directMod.trans : 0);
-  }
 
   // 5) 搜索目录：覆盖全部真实 graph 符号/文件/风险点 + explore 补充符号 + 真实源文件
   const searchCatalog = [];
@@ -877,7 +1106,8 @@ export function buildSnapshotModel(rawSnapshot, metaOverride = {}) {
 
   const defaultFocalId = (() => {
     const inGraphNodes = [...nodesById.values()].filter(n => n.inGraph && n.kind !== 'package');
-    const pool = inGraphNodes.length ? inGraphNodes : [...nodesById.values()];
+    const localPool = inGraphNodes.filter(n => n.file && n.file !== '?' && !n.isExternal);
+    const pool = localPool.length ? localPool : (inGraphNodes.length ? inGraphNodes : [...nodesById.values()]);
     const scoreOf = (n) => (n.kind === 'symbol' ? 100 : 0)
       + (n.file && n.file !== '?' && !n.isExternal ? 350 : -450)
       + n.callOut * 22 + n.callIn * 16
@@ -892,6 +1122,51 @@ export function buildSnapshotModel(rawSnapshot, metaOverride = {}) {
 
   const truncated = !!(graph.truncated === true);
   const exploreTruncated = !!(explore.truncated === true);
+
+  // 6) 全量本地函数/符号被依赖排行（按真实 fanIn / callIn 与跨模块调用数排序，供「排行 -> 函数排行」一眼看清谁被依赖最多）
+  const rankedSymbols = [];
+  for (const n of nodesById.values()) {
+    if (n.kind !== 'symbol' || !n.file || n.file === '?' || n.isExternal) continue;
+    const ins = inEdges.get(n.id) || [];
+    const extMods = new Set();
+    let confirmedIn = 0;
+    let candidateIn = 0;
+    for (const e of ins) {
+      if (e.kind !== 'calls') continue;
+      const src = nodesById.get(e.source);
+      const srcMod = src ? (src.origBucketKey || src.moduleKey) : '';
+      if (srcMod && srcMod !== (n.origBucketKey || n.moduleKey)) extMods.add(srcMod);
+      const isCand = (e.confidence != null && e.confidence < LOW_CONF_THRESHOLD) || hasBadReasonKeyword(e.reason);
+      if (isCand) candidateIn++;
+      else confirmedIn++;
+    }
+    const fanIn = Math.max(typeof n.fanIn === 'number' ? n.fanIn : 0, n.callIn || 0);
+    const fanOut = Math.max(typeof n.fanOut === 'number' ? n.fanOut : 0, n.callOut || 0);
+    if (fanIn <= 0 && fanOut <= 0 && (n.inDegree + n.outDegree) <= 0) continue;
+    rankedSymbols.push({
+      id: n.id,
+      name: n.name,
+      file: n.file,
+      line: n.line,
+      language: n.language,
+      moduleKey: n.origBucketKey || n.moduleKey || '',
+      moduleLabel: n.origBucketLabel || n.bucketLabel || '',
+      fanIn,
+      fanOut,
+      totalCalls: fanIn + fanOut,
+      extCallerModules: extMods.size,
+      confirmedIn,
+      candidateIn,
+      inDegree: n.inDegree || 0,
+      outDegree: n.outDegree || 0
+    });
+  }
+  rankedSymbols.sort((a, b) =>
+    (b.fanIn - a.fanIn)
+    || (b.extCallerModules - a.extCallerModules)
+    || (b.totalCalls - a.totalCalls)
+    || a.name.localeCompare(b.name)
+  );
 
   const model = {
     raw: rawSnapshot,
@@ -910,6 +1185,14 @@ export function buildSnapshotModel(rawSnapshot, metaOverride = {}) {
     exploreSymbolCount: exploreSymbols.length,
     exploreOnlyCount: exploreOnlyCount.n,
     sectors,
+    allModules: sectorBuildRes.allModules,
+    rankedSymbols: rankedSymbols.slice(0, 120),
+    sectorSortMode: initialSortMode,
+    pinnedModuleKeys: [],
+    hasDependencyRanking,
+    _baseBuckets: baseBuckets,
+    _bucketCtx: ctx,
+    _moduleDepById: moduleDepById,
     nodesById,
     exploreOnlyIds: new Set([...nodesById.values()].filter(n => !n.inGraph).map(n => n.id)),
     edges,
@@ -1610,7 +1893,7 @@ export function ensureRemoteNodeRegistered(model, rawNode, fallbackId) {
     transitiveDependents: Number(rawNode.transitiveDependents) || 0
   };
   const b = deriveRawBucket(rec, { modules: [], multiLang: (model.meta.languages || []).length > 1 });
-  rec.bucketKey = b.key; rec.bucketLabel = b.label; rec.moduleKey = b.key;
+  rec.bucketKey = b.key; rec.bucketLabel = b.label; rec.origBucketKey = b.key; rec.origBucketLabel = b.label; rec.moduleKey = b.key;
   let bi = null;
   const sec = model.sectors.find(s => s.key === b.key || (file && s.key && file.startsWith(s.key + '/')))
     || model.sectors.find(s => s.key === '__other_modules__')

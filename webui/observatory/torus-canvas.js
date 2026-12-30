@@ -54,6 +54,7 @@ export class TorusCanvas {
 
     this.onSelectNode = opts.onSelectNode || (() => {});
     this.onSelectSector = opts.onSelectSector || (() => {});
+    this.onOpenModules = opts.onOpenModules || (() => {});
     this.onFlyIn = opts.onFlyIn || (() => {});
 
     this.model = null;
@@ -294,11 +295,11 @@ export class TorusCanvas {
     // 构建全仓环境星丛连线（只连接静态池里真实存在的实体星，预缓存 3D 控制点，绝不虚构边）
     this._buildAmbientWeb(model.ambientChords || []);
 
-    // 动态生成无框模块路牌 DOM（短标签显示 + 完整标签 tooltip / data 属性）
+    // 动态生成无框模块路牌 DOM（短标签 + 依赖微读数 / 折叠桶可展开入口）
     this.roadsignLayer.innerHTML = '';
     this.roadsignEls = this.sectors.map((sec, s) => {
       const el = document.createElement('div');
-      el.className = 'roadsign';
+      el.className = sec.isOther ? 'roadsign roadsign-other' : 'roadsign';
       el.dataset.sector = String(s);
       const fullLbl = sec.fullLabel || sec.label;
       const shortLbl = sec.shortLabel || sec.label;
@@ -307,18 +308,36 @@ export class TorusCanvas {
       el.dataset.depWeight = String(sec.depWeight || 0);
       el.dataset.depTotal = String(sec.transitiveDependents || 0);
       const depN = sec.transitiveDependents || 0, depX = sec.directDependents || 0, depY = Math.max(0, depN - depX);
+      const symTotal = sec.fullSymbols != null ? sec.fullSymbols : sec.count;
       const depTip = depN > 0 ? `\n被 ${depN} 个模块/项目依赖（直接 ${depX} · 间接 ${depY}）` : '';
-      el.title = `${fullLbl}（${sec.count} 个节点）${depTip}\n单击聚焦该模块 · 双击飞入该代码邻域`;
-      el.innerHTML = `<span class="rs-dot" style="background:${sec.c0};color:${sec.c0};"></span><span class="rs-name">${escapeHtml(shortLbl)}</span><span class="rs-underline" style="background:${sec.c0};"></span>`;
-      el.addEventListener('click', () => {
-        if (this.view.flyInSector >= 0) this.exitFlyIn(true);
-        this.focusSector(s);
-      });
-      el.addEventListener('dblclick', (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        this.flyInToSector(s);
-      });
+      if (sec.isOther) {
+        const hiddenCnt = Array.isArray(sec.hiddenModules) ? sec.hiddenModules.length : 0;
+        el.title = `${fullLbl}（折叠了 ${hiddenCnt} 个模块 · 共 ${symTotal} 符号）\n单击展开完整模块清单，可切换排序或置顶到主星环`;
+        el.innerHTML = `<span class="rs-dot" style="background:${sec.c0};color:${sec.c0};"></span><span class="rs-name">${escapeHtml(shortLbl)}</span><span class="rs-meta rs-expand">展开</span><span class="rs-underline" style="background:${sec.c0};"></span>`;
+        el.addEventListener('click', () => {
+          if (this.view.flyInSector >= 0) this.exitFlyIn(true);
+          this.onOpenModules(sec);
+        });
+      } else {
+        const depLabel = depN > 0
+          ? (depX > 0 && depX !== depN ? `直${depX} · 总${depN}` : `${depN} 依赖`)
+          : '';
+        const topCls = (s === 0 && depN > 0 && !sec.pinned) ? ' is-top' : '';
+        const metaHtml = depLabel
+          ? `<span class="rs-meta${topCls}">${depLabel}</span>`
+          : (sec.pinned ? '<span class="rs-meta rs-pinned">置顶</span>' : '');
+        el.title = `${fullLbl}（${symTotal} 符号${sec.fullFiles ? ' · ' + sec.fullFiles + ' 文件' : ''}）${depTip}\n单击聚焦该模块 · 双击飞入该代码邻域`;
+        el.innerHTML = `<span class="rs-dot" style="background:${sec.c0};color:${sec.c0};"></span><span class="rs-name">${escapeHtml(shortLbl)}</span>${metaHtml}<span class="rs-underline" style="background:${sec.c0};"></span>`;
+        el.addEventListener('click', () => {
+          if (this.view.flyInSector >= 0) this.exitFlyIn(true);
+          this.focusSector(s);
+        });
+        el.addEventListener('dblclick', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.flyInToSector(s);
+        });
+      }
       this.roadsignLayer.appendChild(el);
       return el;
     });
@@ -851,7 +870,7 @@ export class TorusCanvas {
 
     // 精确相机平移补偿：旋转+缩放到目标姿态后，补偿量使扇区中心精确落在视野甜点位
     const scale = this._projScaleFor(1.88);
-    const cx = this.drawerOpen ? 0.41 : 0.50;
+    const cx = this.drawerOpen ? 0.395 : 0.50;
     const goalX = this.stageW * cx, goalY = this.stageH * 0.49;
     const pt = this._projectWith(
       (R_MAJOR + 6) * Math.cos(uMid), 18, (R_MAJOR + 6) * Math.sin(uMid),
@@ -885,7 +904,7 @@ export class TorusCanvas {
     this.view.spinHoldUntil = now + 1e9;
 
     const scale = this._projScaleFor(1.88);
-    const cx = this.drawerOpen ? 0.41 : 0.50;
+    const cx = this.drawerOpen ? 0.395 : 0.50;
     const goalX = this.stageW * cx, goalY = this.stageH * 0.49;
     const pt = this._projectWith(P.x[starIndex], P.y[starIndex], P.z[starIndex], tYaw, tPitch, this.view.roll, goalX, goalY, scale);
     this.targetPanX = clamp(goalX - pt[0], -380, 380);
@@ -994,8 +1013,8 @@ export class TorusCanvas {
     this._panX = lerp(this._panX, this.targetPanX, k);
     this._panY = lerp(this._panY, this.targetPanY, k);
 
-    // 抽屉开合驱动的空间相机中心横移：关 = W*0.50（正中），开 = W*0.41（开放左区居中）
-    const targetCxRatio = this.drawerOpen ? 0.41 : 0.50;
+    // 抽屉开合驱动的空间相机中心横移：关 = W*0.50（正中），开 = W*0.395（开放左区居中）
+    const targetCxRatio = this.drawerOpen ? 0.395 : 0.50;
     this._cxRatio = lerp(this._cxRatio, targetCxRatio, 1 - Math.exp(-dt * 7.5));
     if (Math.abs(this._cxRatio - targetCxRatio) < 0.00015) this._cxRatio = targetCxRatio;
     if (Math.abs(this._panX - this.targetPanX) < 0.02) this._panX = this.targetPanX;
@@ -1778,7 +1797,7 @@ export class TorusCanvas {
 
     const minSignY = state.flyInSector >= 0 ? 108 : 64, maxSignBottom = H - 48;
     const legendRect = { x: 12, y: H - 36, w: 340, h: 34 };
-    const drawerRect = this.drawerOpen ? { x: W - 14 - 348 - 8, y: 56, w: 356, h: H - 70 } : { x: -9999, y: -9999, w: 0, h: 0 };
+    const drawerRect = this.drawerOpen ? { x: W - 16 - 392 - 10, y: 56, w: 408, h: H - 70 } : { x: -9999, y: -9999, w: 0, h: 0 };
     const flyPillRect = state.flyInSector >= 0 ? { x: W * 0.5 - 270, y: 58, w: 540, h: 40 } : { x: -9999, y: -9999, w: 0, h: 0 };
     const signRects = [];
     for (const a of signAnchorDots) {
@@ -2195,7 +2214,7 @@ export class TorusCanvas {
       projCY: this.projCY,
       centerRatio: this._cxRatio,
       expectedClosedCenter: this.stageW * 0.50,
-      expectedOpenCenter: this.stageW * 0.41,
+      expectedOpenCenter: this.stageW * 0.395,
       ambientChordCount: this.ambientWeb.length,
       ambientPhotonCount: this.ambientPhotons.length,
       hop2Count: this.hop2Rays.length,

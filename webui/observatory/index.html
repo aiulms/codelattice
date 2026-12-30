@@ -11,7 +11,7 @@
 </head>
 <body>
 <div id="app">
-  <!-- 浮动半透明全屏 HUD 顶栏（无实色底边，渐变透明融入深空舞台） -->
+  <!-- 无框深空 HUD 顶栏：左侧项目、居中两块全屏主画布、右侧高频工具 -->
   <header class="topbar">
     <div class="brand-zone">
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -26,7 +26,9 @@
         <button class="repo-chip" id="repoChip" type="button" aria-haspopup="true" aria-expanded="false" title="切换项目 / 快照库 / 分析新目录 / 加载本地 JSON">
           <span class="dot" id="repoDot"></span>
           <span class="repo-chip-text" id="repoChipLabel">选择快照</span>
-          <span class="chip-caret">▾</span>
+          <svg class="chip-caret" width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4.5 6.5L8 10L11.5 6.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
         </button>
 
         <!-- 项目与快照切换浮层 -->
@@ -45,7 +47,7 @@
 
             <div class="fs-browser" id="fsBrowser" style="display:none;">
               <div class="fs-bar">
-                <button id="btnFsUp" class="pp-link" type="button">↑ 上一级</button>
+                <button id="btnFsUp" class="pp-link" type="button">上一级</button>
                 <span class="fs-path" id="fsCurrentPath" title=""></span>
                 <button id="btnFsUse" class="pp-link" type="button">用此目录</button>
               </div>
@@ -112,53 +114,47 @@
       <span class="backend-badge" id="backendBadge" style="display:none;">本地模式</span>
     </div>
 
+    <!-- 居中只保留 2 个真正的全屏画布切换 -->
     <nav class="view-switch" aria-label="主视图切换">
       <button id="btnViewTorus" class="view-btn active" type="button" aria-selected="true" title="快捷键 Tab：切换视图">全景星环</button>
       <button id="btnViewFlow" class="view-btn" type="button" aria-selected="false" title="快捷键 Tab：切换视图">调用流向<span class="tab-hint">Tab</span></button>
-      <button id="btnViewAudit" class="view-btn" type="button" aria-pressed="false" title="一键架构体检：模块互调环、高扇入爆炸半径枢纽、边界雷区与疑似孤岛">架构体检</button>
     </nav>
 
+    <!-- 右侧只留 3 个不重叠的高频入口：搜索、查改动、右侧面板开关 -->
     <div class="right-zone">
-      <div class="scenario-switch" id="quickSwitch">
-        <div class="sc-pill" id="scPill">
-          <button class="sc-current" id="btnQuickMenu" type="button" aria-haspopup="menu" aria-expanded="false" title="热点与 Git 变更符号快速切换（数字键 1–5 直达前 5 个）">
-            <span id="quickCurrent">热点 / 变更</span><span class="caret">▾</span>
-          </button>
-        </div>
-        <div class="sc-arrows">
-          <button class="sc-arrow" id="btnPrevHot" type="button" title="上一个热点 / 变更符号">‹</button>
-          <button class="sc-arrow" id="btnNextHot" type="button" title="下一个热点 / 变更符号">›</button>
-        </div>
-        <div class="sc-menu quick-menu" id="quickMenu" role="menu"></div>
-      </div>
-
-      <button id="btnDetectChanges" class="dc-btn" type="button" title="运行真实 detect-changes 检查当前项目未提交的 Git 改动">查本地改动</button>
-      <span class="topbar-sep" aria-hidden="true"></span>
-
       <div class="search-wrap">
         <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <circle cx="7" cy="7" r="4.5" stroke="#859bb5" stroke-width="1.4"/>
-          <path d="M10.5 10.5L14 14" stroke="#859bb5" stroke-width="1.4" stroke-linecap="round"/>
+          <circle cx="7" cy="7" r="4.5" stroke="#8ea3bc" stroke-width="1.5"/>
+          <path d="M10.5 10.5L14 14" stroke="#8ea3bc" stroke-width="1.5" stroke-linecap="round"/>
         </svg>
-        <input id="searchInput" class="search-box" type="text" autocomplete="off" spellcheck="false" placeholder="搜索符号…" aria-label="搜索符号或文件">
+        <input id="searchInput" class="search-box" type="text" autocomplete="off" spellcheck="false" placeholder="搜索模块或符号…" aria-label="搜索模块、符号或文件">
+        <span class="search-kbd" aria-hidden="true">/</span>
         <div id="searchDrop" class="search-drop" role="listbox"></div>
       </div>
 
       <span class="topbar-sep" aria-hidden="true"></span>
-      <button id="btnToggleDrawer" class="drawer-toggle-btn" type="button" aria-expanded="false" aria-controls="sidePanel" title="展开/收起右侧详情面板（快捷键 I，Esc 收起）">
-        <span class="dt-label">详情</span><span class="dt-key">I</span>
+
+      <button id="btnDetectChanges" class="dc-btn" type="button" title="运行真实 detect-changes 检查当前项目未提交的 Git 改动">查改动</button>
+
+      <span class="topbar-sep" aria-hidden="true"></span>
+      <button id="btnToggleDrawer" class="drawer-toggle-btn" type="button" aria-expanded="false" aria-controls="sidePanel" title="展开/收起右侧面板（含详情、排行、问题；快捷键 I，Esc 收起）">
+        <span class="dt-label">面板</span><span class="dt-key">I</span>
         <span class="drawer-cnt" id="drawerPendingCount" style="display:none;">0</span>
         <span class="drawer-dot" id="drawerPendingDot" style="display:none;"></span>
       </button>
     </div>
   </header>
 
-  <!-- 全屏工作区：100vw × 100vh 沉浸星环舞台 + 浮动毛玻璃详情抽屉 -->
+  <!-- 全屏工作区：100vw × 100vh 沉浸星环舞台 + 浮动毛玻璃面板 -->
   <main class="main-split">
     <section class="stage" id="stage">
       <canvas id="torusCanvas" aria-label="三维模块星环与真实调用光束"></canvas>
 
       <div class="canvas-pill" id="torusControls">
+        <button id="btnSortMode" class="cp-highlight" type="button" title="切换主星环前 6 个扇区的排序方式：按被依赖数量优先 / 按全量符号体量">排序: 被依赖</button>
+        <span class="cp-dot" aria-hidden="true">·</span>
+        <button id="btnOpenModules" type="button" title="展开模块与函数被依赖排行榜，查看谁被依赖最多及折叠模块">排行与模块</button>
+        <span class="cp-dot" aria-hidden="true">·</span>
         <button id="btnResetView" type="button">重置视角</button>
         <span class="cp-dot" aria-hidden="true">·</span>
         <button id="btnAutoSpin" type="button">缓转: 开</button>
@@ -174,6 +170,15 @@
 
       <div class="tactical-card focal-capsule" id="tacticalCard">
         <div class="hud-l1">
+          <span class="hud-hist" id="hudHistWrap">
+            <button type="button" class="hist-btn" id="btnHudBack" disabled title="返回上一个焦点（[）" aria-label="上一个焦点">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10 3.5L5.5 8L10 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <button type="button" class="hist-btn" id="btnHudFwd" disabled title="前进到下一个焦点（]）" aria-label="下一个焦点">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </span>
+          <span class="hud-risk-dot" id="tcRiskDot" aria-hidden="true"></span>
           <span class="hud-sym" id="tcSym">—</span>
           <span class="hud-stats" id="tcStats"></span>
           <span class="risk-badge risk-green" id="tcRisk">—</span>
@@ -181,8 +186,8 @@
         <div class="hud-l2">
           <span class="hud-file" id="tcFile" title="">—</span>
           <span class="hud-actions">
-            <button class="hud-link hud-detail-btn" id="btnOpenDetail" type="button" title="展开右侧详情面板（I）">展开详情 →</button>
-            <button class="hud-link" id="btnOpenFlow" type="button" title="切换到调用流向视图（Tab）">流向 →</button>
+            <button class="hud-link hud-detail-btn" id="btnOpenDetail" type="button" title="展开右侧详情面板（I）">详情</button>
+            <button class="hud-link" id="btnOpenFlow" type="button" title="切换到调用流向视图（Tab）">流向</button>
           </span>
         </div>
       </div>
@@ -211,13 +216,13 @@
               <div class="right-sections" id="flowRightSecs"></div>
             </div>
           </div>
-          <!-- 最短调用链 / 入口与 FFI 追踪链路分支（保留横向滚动，不挤进三列焦点辐射 SVG） -->
+          <!-- 最短调用链 / 入口与 FFI 追踪链路分支 -->
           <div class="flow-chain-wrap" id="flowChainWrap" style="display:none;"></div>
           <button class="flow-retarget" id="btnFlowRetarget" type="button"></button>
         </div>
       </div>
 
-      <!-- 零快照 / 未加载空态（仅在没有任何可用快照时显示） -->
+      <!-- 零快照 / 未加载空态 -->
       <div class="welcome-state" id="welcomeState">
         <div class="ws-inner">
           <svg class="ws-mark" width="64" height="64" viewBox="0 0 64 64" fill="none" aria-hidden="true">
@@ -239,64 +244,84 @@
       </div>
     </section>
 
-    <!-- 浮动暗色毛玻璃详情抽屉（默认收起，348px 悬浮于舞台右侧，不再焊接为实体侧墙） -->
-    <aside class="side-panel" id="sidePanel" aria-label="符号影响分析面板" aria-hidden="true">
+    <!-- 浮动毛玻璃侧面板（392px，清爽单行过滤 + 完整模块清单 + 架构体检） -->
+    <aside class="side-panel" id="sidePanel" aria-label="符号影响与模块分析面板" aria-hidden="true">
       <div class="sp-head-bar">
-        <span class="sp-head-title">符号详情</span>
-        <span class="sp-head-keys">I / Esc 收起</span>
-        <button id="btnCloseDrawer" class="sp-close" type="button" title="收起详情面板（Esc / I）" aria-label="收起详情面板">×</button>
+        <div class="sp-hist-group">
+          <button type="button" class="hist-btn" id="btnHistBack" disabled title="返回上一个焦点（[）" aria-label="上一个焦点">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10 3.5L5.5 8L10 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button type="button" class="hist-btn" id="btnHistFwd" disabled title="前进到下一个焦点（]）" aria-label="下一个焦点">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+
+        <div class="sp-mode-tabs" role="tablist" aria-label="面板模式">
+          <button type="button" class="sp-mode-tab active" data-dmode="symbol" id="btnDrawerModeSymbol" title="查看当前选中符号的上下游与源码">详情</button>
+          <button type="button" class="sp-mode-tab" data-dmode="modules" id="btnDrawerModeModules" title="查看模块与函数被依赖排行榜">排行<span class="smt-cnt" id="spModCount"></span></button>
+          <button type="button" class="sp-mode-tab" data-dmode="audit" id="btnDrawerModeAudit" title="排查架构隐患：模块循环互调、边界雷区与疑似孤岛">问题</button>
+          <button type="button" class="sp-mode-tab" data-dmode="impact" id="btnDrawerModeImpact" style="display:none;">冲击波</button>
+        </div>
+
+        <button id="btnCloseDrawer" class="sp-close" type="button" title="收起面板（Esc / I）" aria-label="收起面板">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
       </div>
+
       <div class="sp-summary">
-        <div class="sp-tag" id="spTag">未加载快照</div>
         <div class="sp-title-row">
           <div class="sp-sym" id="spSym">—</div>
           <span class="risk-badge risk-green" id="spRiskBadge">—</span>
         </div>
+        <div class="sp-sub-meta">
+          <span class="sp-mod-pill" id="spModPill"><i class="sp-mod-dot" id="spModDot"></i><span id="spModName">未加载</span></span>
+          <span class="sp-kind-pill" id="spKindPill">符号</span>
+          <span class="sp-lang-pill" id="spLangPill" style="display:none;"></span>
+        </div>
+        <div class="sp-src-pos-row"><span class="sp-src-pos" id="spSrcPos"></span></div>
         <div class="sp-oneliner" id="spOneLiner">选择左侧星点、搜索符号或加载快照以查看真实调用影响。</div>
-        <div class="hop2-line" id="spHop2Line" style="display:none;" title="从当前焦点的直接上下游再向外一跳的真实间接波及节点">
-          <span class="hop2-dot"></span><span>2 跳间接波及</span><strong id="spHop2Count">0</strong>
+        <div class="sp-facts-row" id="spFactsRow">
+          <span class="sp-fact-pill" id="spFactFiles" title="焦点与直接上下游节点共同涉及的去重源文件数">波及 <strong>0</strong> 文件</span>
+          <span class="sp-fact-pill" id="spFactTests" title="直接上下游边中连接到的真实测试符号/文件节点去重数">关联测试 <strong>0</strong></span>
+          <span class="sp-fact-pill is-hop" id="spHop2Line" style="display:none;" title="从当前焦点的直接上下游再向外一跳的真实间接波及节点">2跳波及 <strong id="spHop2Count">0</strong></span>
         </div>
         <div class="sp-action-row">
-          <button type="button" class="sp-action-chip" id="btnViewFocalSource" title="在抽屉中预览焦点定义位置前后 15 行源码">‹/› 查看源码</button>
-          <button type="button" class="sp-action-chip" id="btnQuickTracePath" title="从当前焦点一键追踪最近入口或跨语言 FFI 边界">⇢ 追入口/FFI</button>
-          <button type="button" class="sp-action-chip" id="btnQuickPickTarget" title="选择任意目标符号，追踪 A → B 最短调用链">◎ 选终点</button>
+          <button type="button" class="sp-action-chip" id="btnViewFocalSource" title="在抽屉中预览焦点定义位置前后 15 行源码">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5.5 4.5L2 8L5.5 11.5M10.5 4.5L14 8L10.5 11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="chip-lbl">查看源码</span>
+          </button>
+          <button type="button" class="sp-action-chip" id="btnQuickTracePath" title="从当前焦点一键追踪最近入口或跨语言 FFI 边界">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 8H13M9.5 4.5L13 8L9.5 11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>追入口/FFI</span>
+          </button>
+          <button type="button" class="sp-action-chip" id="btnQuickPickTarget" title="选择任意目标符号，追踪 A → B 最短调用链">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/></svg>
+            <span>选终点</span>
+          </button>
         </div>
-        <div class="sp-src-pos-line"><span class="sp-src-pos" id="spSrcPos"></span></div>
         <div class="sp-src-box" id="spInlineSourceBox" style="display:none;"></div>
       </div>
 
       <!-- detect-changes 真实汇总条（仅在运行后出现） -->
       <div class="git-strip" id="gitStrip" style="display:none;" title=""></div>
 
-      <!-- 提交前冲击波清单（drawerMode = impact 时展示，保留上方 #gitStrip 与「复制证据包」入口） -->
+      <!-- 提交前冲击波清单（drawerMode = impact） -->
       <div class="impact-panel" id="impactPanel" style="display:none;"></div>
 
-      <div class="metric-row">
-        <div class="mtile" title="焦点与直接上下游节点共同涉及的去重源文件数"><div class="mtile-num" id="mFiles">0</div><div class="mtile-lbl">波及文件</div></div>
-        <div class="mtile" title="kind 为 calls、置信度 >= 0.80 且原因干净的真实调用边数"><div class="mtile-num" id="mConf">0</div><div class="mtile-lbl">高置信</div></div>
-        <div class="mtile" title="低置信（<0.80）或启发式/歧义原因且尚未勾选核对的边数"><div class="mtile-num" id="mReview" style="color:#fbbf24;">0</div><div class="mtile-lbl">待核对</div></div>
-        <div class="mtile" title="直接上下游边中连接到的真实测试符号/文件节点去重数"><div class="mtile-num" id="mTests" style="color:#7dd3fc;">0</div><div class="mtile-lbl">关联测试</div></div>
-      </div>
-
-      <div class="filter-sec">
-        <div class="sp-sec-label">
-          <span>影响分类</span>
-          <button class="reset-filter" id="btnResetFilter" type="button">全部显示</button>
-        </div>
-        <div class="bars-wrap">
-          <button class="ebar" type="button" data-cat="confirmed" id="ebarConfirmed" title="高置信直接调用（纯白实线光束）">
-            <div class="ebar-top"><span class="ebar-lbl">高置信调用</span><span class="ebar-val" id="evVal1" style="color:#d7e8ff;">0</span></div>
-            <div class="ebar-track"><div class="ebar-fill" id="evFill1" style="background:linear-gradient(90deg,#bfe2ff,#ffffff);width:0%;"></div></div>
-          </button>
-          <button class="ebar" type="button" data-cat="candidate" id="ebarCandidate" title="低置信或启发式/歧义调用（琥珀虚线，核对后转翠绿）">
-            <div class="ebar-top"><span class="ebar-lbl">低置信待核对</span><span class="ebar-val" id="evVal2" style="color:#fbbf24;">0 待确认</span></div>
-            <div class="ebar-track"><div class="ebar-fill" id="evFill2" style="background:linear-gradient(90deg,#f59e0b,#fbbf24);width:0%;"></div></div>
-          </button>
-          <button class="ebar" type="button" data-cat="boundary" id="ebarBoundary" title="跨模块 / 跨语言 FFI / 测试 / 类型关联边界（青/红实线）">
-            <div class="ebar-top"><span class="ebar-lbl">跨模块与测试</span><span class="ebar-val" id="evVal3" style="color:#2dd4bf;">0</span></div>
-            <div class="ebar-track"><div class="ebar-fill" id="evFill3" style="background:linear-gradient(90deg,#0ea5e9,#2dd4bf);width:0%;"></div></div>
-          </button>
-        </div>
+      <!-- 合并后的紧凑单行聚光过滤条（取代占屏的 4 数字方格 + 3 粗进度条） -->
+      <div class="filter-strip" id="filterStrip" role="group" aria-label="光束聚光过滤">
+        <button class="fchip active" type="button" data-cat="all" id="fchipAll" title="显示全部真实调用光束">
+          <span>全部</span><span class="fchip-n" id="evValAll">0</span>
+        </button>
+        <button class="fchip" type="button" data-cat="confirmed" id="ebarConfirmed" title="高置信直接调用（纯白实线光束）">
+          <i class="fc-dot fc-white"></i><span>高置信</span><span class="fchip-n" id="evVal1">0</span>
+        </button>
+        <button class="fchip" type="button" data-cat="candidate" id="ebarCandidate" title="低置信或启发式/歧义调用（琥珀虚线，核对后转翠绿）">
+          <i class="fc-dot fc-amber"></i><span>待核对</span><span class="fchip-n" id="evVal2">0</span>
+        </button>
+        <button class="fchip" type="button" data-cat="boundary" id="ebarBoundary" title="跨模块 / 跨语言 FFI / 测试 / 类型关联边界（青/红实线）">
+          <i class="fc-dot fc-cyan" id="fcDotBoundary"></i><span>跨模块</span><span class="fchip-n" id="evVal3">0</span>
+        </button>
       </div>
 
       <div class="checklist-sec">
@@ -309,7 +334,31 @@
         <div class="cl-list" id="clList"></div>
       </div>
 
-      <!-- 一键架构体检结果面板（drawerMode = audit 时替代符号详情区，抽屉宽度保持 348px） -->
+      <!-- 被依赖排行榜（drawerMode = modules：模块排行 + 函数排行双视图，一眼看清谁被依赖最多） -->
+      <div class="modules-panel" id="modulesPanel" style="display:none;">
+        <div class="mp-scope-tabs" role="tablist" aria-label="排行对象">
+          <button type="button" class="mp-scope-tab active" id="btnRankModules" data-rank-tab="modules">模块排行</button>
+          <button type="button" class="mp-scope-tab" id="btnRankFunctions" data-rank-tab="functions">函数排行（谁被调最多）</button>
+        </div>
+        <div class="mp-controls">
+          <div class="seg-toggle mp-sort-toggle" id="mpModSortWrap" role="group" aria-label="模块排序方式">
+            <button type="button" class="seg-btn active" id="btnModSortDep" data-sort="dep">按被依赖</button>
+            <button type="button" class="seg-btn" id="btnModSortSize" data-sort="size">按符号体量</button>
+          </div>
+          <div class="seg-toggle mp-sort-toggle" id="mpFnSortWrap" role="group" aria-label="函数排序方式" style="display:none;">
+            <button type="button" class="seg-btn active" id="btnFnSortIn" data-fnsort="in">被调用最多</button>
+            <button type="button" class="seg-btn" id="btnFnSortTotal" data-fnsort="total">出入总热度</button>
+          </div>
+          <button type="button" class="au-link" id="btnClearPins" style="display:none;" title="取消手动置顶的模块，恢复纯排序结果">恢复默认</button>
+        </div>
+        <div class="mp-search-row">
+          <input id="modFilterInput" class="mp-filter-input" type="text" autocomplete="off" spellcheck="false" placeholder="筛选模块或项目名…" aria-label="筛选模块或函数名">
+        </div>
+        <div class="mp-meta" id="mpMetaLine"></div>
+        <div class="mp-list" id="modList"></div>
+      </div>
+
+      <!-- 一键架构体检结果面板（drawerMode = audit） -->
       <div class="audit-panel" id="auditPanel" style="display:none;"></div>
 
       <div class="sp-footer" id="spFooter">静态分析结果，非编译器/运行时证明</div>

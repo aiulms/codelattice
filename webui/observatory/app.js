@@ -11,13 +11,13 @@
  */
 
 import { createApiClient, ApiError, readLocalSnapshotFile, extractSnapshotPayload, fetchSnapshotFromUrl, loadCheckedMap, saveCheckedMap } from './api.js';
-import { buildSnapshotModel, buildStarPlan, getSymbolAnalysis, applyDetectChanges, computeOneLiner, escapeHtml, shortFileWithLine, mergeRemoteHop2, ensureRemoteNodeRegistered, hydrateRemoteHop1, stableCheckKey, isTestPath, classifyRelation } from './snapshot-adapter.js';
+import { buildSnapshotModel, rebuildSectorsForModel, buildStarPlan, getSymbolAnalysis, applyDetectChanges, computeOneLiner, escapeHtml, shortFileWithLine, mergeRemoteHop2, ensureRemoteNodeRegistered, hydrateRemoteHop1, stableCheckKey, isTestPath, classifyRelation } from './snapshot-adapter.js';
 import { TorusCanvas } from './torus-canvas.js';
 import { FlowView } from './flow-view.js';
 
 const $ = (id) => document.getElementById(id);
 const api = createApiClient('');
-const DEFAULT_SEARCH_PLACEHOLDER = '搜索符号…';
+const DEFAULT_SEARCH_PLACEHOLDER = '搜索模块或符号…';
 
 const DEFAULT_LANGS = ['auto', 'rust', 'cangjie', 'typescript', 'javascript', 'arkts', 'c', 'cpp', 'python', 'shell', 'objc'];
 const CAT_NAMES = {
@@ -75,7 +75,14 @@ const state = {
   pathChain: null,
   pathSeq: 0,
   pathAbort: null,
-  dcSeq: 0
+  dcSeq: 0,
+  sectorSortMode: 'dep',
+  pinnedModuleKeys: [],
+  modFilterQuery: '',
+  rankTab: 'modules',
+  fnSortMode: 'in',
+  focusHistory: [],
+  focusHistoryIdx: -1
 };
 
 /* ==================== 通用提示 ==================== */
@@ -84,9 +91,6 @@ function showToast(msg, kind = '') {
   const el = $('toast');
   el.textContent = String(msg || '');
   el.className = kind ? kind : '';
-  const sr = $('stage').getBoundingClientRect();
-  const halfW = Math.min(el.offsetWidth || 260, sr.width - 32) / 2;
-  el.style.left = Math.round(sr.left + sr.width / 2 - halfW) + 'px';
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
@@ -146,24 +150,330 @@ function setDrawerOpen(open, opts = {}) {
 }
 
 function syncDrawerModeUi() {
-  const isAudit = state.drawerMode === 'audit' && !!state.model;
+  const hasModel = !!state.model;
+  const isAudit = state.drawerMode === 'audit' && hasModel;
+  const isModules = state.drawerMode === 'modules' && hasModel;
   const isImpact = state.drawerMode === 'impact' && !!(state.detectChanges && state.detectChanges.impact);
   if (state.drawerMode === 'impact' && !isImpact) state.drawerMode = 'symbol';
+  if ((state.drawerMode === 'audit' || state.drawerMode === 'modules') && !hasModel) state.drawerMode = 'symbol';
   const panel = $('sidePanel');
   panel.classList.toggle('audit-mode', isAudit);
+  panel.classList.toggle('modules-mode', isModules);
   panel.classList.toggle('impact-mode', isImpact);
-  const headTitle = panel.querySelector('.sp-head-title');
-  if (headTitle) headTitle.textContent = isAudit ? '架构体检' : (isImpact ? '提交前冲击波' : '符号详情');
-  const auditNav = $('btnViewAudit');
-  if (auditNav) {
-    const activeAudit = isAudit && state.drawerOpen;
-    auditNav.classList.toggle('active', activeAudit);
-    auditNav.setAttribute('aria-pressed', activeAudit ? 'true' : 'false');
-  }
+
+  const hasImpact = !!(state.detectChanges && state.detectChanges.impact);
+  const impTab = $('btnDrawerModeImpact');
+  if (impTab) impTab.style.display = hasImpact ? 'inline-flex' : 'none';
+  document.querySelectorAll('.sp-mode-tab').forEach(btn => {
+    const active = btn.dataset.dmode === state.drawerMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+
+  const modBtn = $('btnOpenModules');
+  if (modBtn) modBtn.classList.toggle('active', isModules && state.drawerOpen);
+
   $('auditPanel').style.display = isAudit ? 'flex' : 'none';
+  $('modulesPanel').style.display = isModules ? 'flex' : 'none';
   $('impactPanel').style.display = isImpact ? 'block' : 'none';
   if (isAudit) renderAuditPanel();
+  if (isModules) renderModulesPanel();
   if (isImpact) renderImpactPanel();
+}
+
+function updateHistoryButtons() {
+  const canBack = state.focusHistoryIdx > 0;
+  const canFwd = state.focusHistoryIdx >= 0 && state.focusHistoryIdx < state.focusHistory.length - 1;
+  ['btnHistBack', 'btnHudBack'].forEach(id => {
+    const el = $(id);
+    if (el) el.disabled = !canBack;
+  });
+  ['btnHistFwd', 'btnHudFwd'].forEach(id => {
+    const el = $(id);
+    if (el) el.disabled = !canFwd;
+  });
+  const wrap = $('hudHistWrap');
+  if (wrap) wrap.style.display = state.focusHistory.length > 1 ? 'inline-flex' : 'none';
+}
+
+function pushFocusHistory(nodeId) {
+  if (!nodeId) return;
+  const cur = state.focusHistory[state.focusHistoryIdx];
+  if (cur === nodeId) {
+    updateHistoryButtons();
+    return;
+  }
+  if (state.focusHistoryIdx < state.focusHistory.length - 1) {
+    state.focusHistory = state.focusHistory.slice(0, state.focusHistoryIdx + 1);
+  }
+  state.focusHistory.push(nodeId);
+  if (state.focusHistory.length > 50) {
+    state.focusHistory = state.focusHistory.slice(state.focusHistory.length - 50);
+  }
+  state.focusHistoryIdx = state.focusHistory.length - 1;
+  updateHistoryButtons();
+}
+
+function goFocusHistory(delta) {
+  const nextIdx = state.focusHistoryIdx + delta;
+  if (nextIdx < 0 || nextIdx >= state.focusHistory.length) return false;
+  state.focusHistoryIdx = nextIdx;
+  const targetId = state.focusHistory[nextIdx];
+  updateHistoryButtons();
+  focusTarget(targetId, { skipHistory: true, animateCamera: true });
+  return true;
+}
+
+function recomputeSectorTopTargets() {
+  const model = state.model;
+  if (!model) { state.sectorTopTarget = []; return; }
+  state.sectorTopTarget = model.sectors.map(sec => {
+    let best = null, bestScore = -1;
+    for (const n of model.nodesById.values()) {
+      if (n.sectorIndex !== sec.index) continue;
+      const score = (n.kind === 'symbol' ? 100000 : 0) + (n.isHotspot || n.hotspotRank >= 0 ? 50000 : 0)
+        + (n.entryPoint ? 20000 : 0) + (n.inDegree + n.outDegree) * 10;
+      if (score > bestScore) { bestScore = score; best = n; }
+    }
+    return best ? best.id : null;
+  });
+}
+
+function updateModuleSortControls() {
+  const m = state.model;
+  const mode = state.sectorSortMode === 'size' ? 'size' : 'dep';
+  const isFn = state.rankTab === 'functions';
+  const sortBtn = $('btnSortMode');
+  if (sortBtn) {
+    sortBtn.textContent = mode === 'size' ? '排序: 体量' : '排序: 被依赖';
+    sortBtn.title = mode === 'size'
+      ? '当前按全量符号体量排前 6 模块 · 点击切换为按被依赖数量优先'
+      : '当前按被依赖数量优先排前 6 模块（无依赖时回退按全量符号体量）· 点击切换为按体量';
+  }
+  const modBtn = $('btnOpenModules');
+  const totalMods = m && Array.isArray(m.allModules) ? m.allModules.length : 0;
+  if (modBtn) {
+    modBtn.textContent = totalMods > 0 ? `排行 · ${totalMods} 模块` : '排行与模块';
+  }
+  const cntBadge = $('spModCount');
+  if (cntBadge) cntBadge.textContent = totalMods > 1 ? String(totalMods) : '';
+
+  const tMod = $('btnRankModules'), tFn = $('btnRankFunctions');
+  if (tMod) tMod.classList.toggle('active', !isFn);
+  if (tFn) tFn.classList.toggle('active', isFn);
+  const modSortWrap = $('mpModSortWrap'), fnSortWrap = $('mpFnSortWrap');
+  if (modSortWrap) modSortWrap.style.display = isFn ? 'none' : 'grid';
+  if (fnSortWrap) fnSortWrap.style.display = isFn ? 'grid' : 'none';
+  const filterInp = $('modFilterInput');
+  if (filterInp) filterInp.placeholder = isFn ? '筛选函数名、模块或文件路径…' : '筛选模块或项目名…';
+
+  const bDep = $('btnModSortDep');
+  const bSize = $('btnModSortSize');
+  if (bDep) bDep.classList.toggle('active', mode === 'dep');
+  if (bSize) bSize.classList.toggle('active', mode === 'size');
+  const bFnIn = $('btnFnSortIn'), bFnTot = $('btnFnSortTotal');
+  if (bFnIn) bFnIn.classList.toggle('active', state.fnSortMode !== 'total');
+  if (bFnTot) bFnTot.classList.toggle('active', state.fnSortMode === 'total');
+
+  const clearBtn = $('btnClearPins');
+  if (clearBtn) clearBtn.style.display = (!isFn && state.pinnedModuleKeys.length > 0) ? 'inline' : 'none';
+}
+
+function applySectorSortAndPins(nextSortMode, nextPinnedKeys, opts = {}) {
+  if (!state.model) return false;
+  const mode = nextSortMode === 'size' ? 'size' : 'dep';
+  const pins = Array.isArray(nextPinnedKeys) ? nextPinnedKeys.filter(Boolean).slice(0, 2) : state.pinnedModuleKeys.slice();
+  state.sectorSortMode = mode;
+  state.pinnedModuleKeys = pins;
+  rebuildSectorsForModel(state.model, { sortMode: mode, pinnedKeys: pins });
+  recomputeSectorTopTargets();
+  torus.setData(state.model, buildStarPlan(state.model, state.detectChanges));
+  updateModuleSortControls();
+
+  const curFocalId = opts.focusNodeId || (state.analysis ? state.analysis.focal.id : state.model.defaultFocalId);
+  if (curFocalId) {
+    focusTarget(curFocalId, {
+      animateCamera: opts.animateCamera !== false,
+      keepDrawerMode: !!opts.keepDrawerMode,
+      skipHistory: !!opts.skipHistory,
+      silent: true
+    });
+  }
+  if (state.drawerMode === 'modules') renderModulesPanel();
+  return true;
+}
+
+function openModulesDrawer() {
+  if (!state.model) {
+    showToast('请先加载项目快照', 'warn');
+    return;
+  }
+  state.drawerMode = 'modules';
+  setDrawerOpen(true, { silent: true });
+  syncDrawerModeUi();
+}
+
+function focusModuleByKey(modKey, opts = {}) {
+  if (!state.model || !modKey) return false;
+  const mod = (state.model.allModules || []).find(x => x.key === modKey);
+  if (!mod) return false;
+
+  if (!mod.hasSampledStars && !mod.topNodeId) {
+    showToast(`模块「${mod.label}」暂无抽入图谱的符号节点，请先确认该目录已被语言分析器覆盖`, 'warn');
+    return false;
+  }
+
+  // 若模块当前被折叠在「其他 N 个模块」里，自动将其置顶请上主星环（保留最近 2 个置顶席位）
+  if (!mod.inTopRing && mod.hasSampledStars) {
+    const nextPins = [mod.key, ...state.pinnedModuleKeys.filter(k => k !== mod.key)].slice(0, 2);
+    applySectorSortAndPins(state.sectorSortMode, nextPins, {
+      focusNodeId: mod.topNodeId || undefined,
+      animateCamera: true,
+      keepDrawerMode: !!opts.keepDrawerMode
+    });
+    const updated = (state.model.allModules || []).find(x => x.key === modKey);
+    if (updated && updated.inTopRing) torus.focusSector(updated.sectorIndex);
+    showToast(`已将模块「${mod.label}」置顶至主星环并聚焦`);
+    return true;
+  }
+
+  if (state.view !== 0) setView(0);
+  if (mod.topNodeId) {
+    focusTarget(mod.topNodeId, { animateCamera: true, keepDrawerMode: !!opts.keepDrawerMode });
+  }
+  if (mod.inTopRing && mod.sectorIndex != null) {
+    torus.focusSector(mod.sectorIndex);
+  }
+  showToast(`已定位模块「${mod.label}」`);
+  return true;
+}
+
+function togglePinModule(modKey) {
+  if (!state.model || !modKey) return;
+  const exists = state.pinnedModuleKeys.includes(modKey);
+  const nextPins = exists
+    ? state.pinnedModuleKeys.filter(k => k !== modKey)
+    : [modKey, ...state.pinnedModuleKeys.filter(k => k !== modKey)].slice(0, 2);
+  applySectorSortAndPins(state.sectorSortMode, nextPins, { keepDrawerMode: true, animateCamera: false, skipHistory: true });
+  showToast(exists ? '已取消置顶，按当前排序重排星环' : '已置顶到主星环前排');
+}
+
+function renderModulesPanel() {
+  const listEl = $('modList');
+  const metaEl = $('mpMetaLine');
+  if (!listEl || !state.model) return;
+  updateModuleSortControls();
+
+  const q = String(state.modFilterQuery || '').trim().toLowerCase();
+
+  if (state.rankTab === 'functions') {
+    const baseList = Array.isArray(state.model.rankedSymbols) ? state.model.rankedSymbols.slice() : [];
+    const byTotal = state.fnSortMode === 'total';
+    if (byTotal) {
+      baseList.sort((a, b) => (b.totalCalls - a.totalCalls) || (b.fanIn - a.fanIn) || a.name.localeCompare(b.name));
+    }
+    const filtered = q
+      ? baseList.filter(s =>
+        s.name.toLowerCase().includes(q)
+        || (s.file || '').toLowerCase().includes(q)
+        || (s.moduleLabel || '').toLowerCase().includes(q))
+      : baseList;
+
+    metaEl.textContent = byTotal
+      ? `本地符号共列前 ${baseList.length} 名 · 按调用进出总热度排序（点击直接聚焦）`
+      : `本地符号共列前 ${baseList.length} 名 · 按被调用次数（被依赖最多）排序（点击直接聚焦）`;
+
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="cl-empty">${q ? `没有匹配「${escapeHtml(q)}」的函数或文件。` : '当前快照中没有可排行的本地函数调用记录。'}</div>`;
+      return;
+    }
+
+    const maxMetric = Math.max(1, ...filtered.map(s => byTotal ? s.totalCalls : s.fanIn));
+    listEl.innerHTML = filtered.slice(0, 60).map((s, idx) => {
+      const rank = idx + 1;
+      const metric = byTotal ? s.totalCalls : s.fanIn;
+      const pct = Math.max(6, Math.round((metric / maxMetric) * 100));
+      const topCls = rank <= 3 ? ' is-top3' : '';
+      const activeCls = state.analysis && state.analysis.focal.id === s.id ? ' is-cur' : '';
+      const mainPill = byTotal
+        ? `<span class="rk-pill${rank <= 3 ? ' is-hot' : ' is-sky'}">总调 ${s.totalCalls}</span>`
+        : `<span class="rk-pill${rank <= 3 ? ' is-hot' : ' is-sky'}">被调 ${s.fanIn}</span>`;
+      const modExtPill = s.extCallerModules > 0
+        ? `<span class="rk-pill is-cyan">跨 ${s.extCallerModules} 模块</span>`
+        : '';
+      const candWarn = s.candidateIn > 0 && s.candidateIn >= s.confirmedIn
+        ? '<span class="rk-pill is-amber">含待核对</span>'
+        : '';
+      const loc = s.file ? (s.line ? `${s.file}:${s.line}` : s.file) : '';
+      return `<div class="mp-row fn-row${topCls}${activeCls}" data-fn-id="${escapeHtml(s.id)}" style="--bar-pct:${pct}%;" role="button" tabindex="0" title="${escapeHtml(s.name)} · ${escapeHtml(loc)}">
+        <div class="mp-row-top">
+          <span class="mp-rank${topCls}">${rank}</span>
+          <span class="mp-name">${escapeHtml(s.name)}</span>
+          ${mainPill}${modExtPill}
+        </div>
+        <div class="mp-row-sub">
+          ${s.moduleLabel ? `<span class="rk-mod-tag">${escapeHtml(s.moduleLabel)}</span>` : ''}
+          ${candWarn}
+          <span class="mp-path" title="${escapeHtml(loc)}">${escapeHtml(loc)}</span>
+        </div>
+      </div>`;
+    }).join('');
+    return;
+  }
+
+  const all = state.model.allModules || [];
+  const filtered = q
+    ? all.filter(m => m.label.toLowerCase().includes(q) || m.key.toLowerCase().includes(q))
+    : all;
+
+  const topCount = all.filter(m => m.inTopRing).length;
+  const hiddenCount = Math.max(0, all.length - topCount);
+  const modeNote = state.sectorSortMode === 'size'
+    ? '按全量符号体量排序'
+    : (state.model.hasDependencyRanking ? '按被依赖数排序（同数按直接依赖优先）' : '当前无跨模块依赖，已按全量符号体量排序');
+  metaEl.textContent = `共 ${all.length} 个模块（主环 ${topCount}${hiddenCount > 0 ? ' · 折叠 ' + hiddenCount : ''}）· ${modeNote}`;
+
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="cl-empty">没有匹配「${escapeHtml(q)}」的模块或项目。</div>`;
+    return;
+  }
+
+  const isSize = state.sectorSortMode === 'size';
+  // 计算相对热度条：按被依赖模式优先用 directDependents 拉开区分度（若全为 0 再用 transitiveDependents）
+  const hasDirectSpread = !isSize && filtered.some(m => m.directDependents > 0);
+  const metricOf = (m) => isSize ? m.fullSymbols : (hasDirectSpread ? m.directDependents : m.transitiveDependents);
+  const maxVal = Math.max(1, ...filtered.map(metricOf));
+
+  listEl.innerHTML = filtered.map(m => {
+    const val = metricOf(m);
+    const pct = val > 0 ? Math.max(8, Math.round((val / maxVal) * 100)) : 0;
+    const topCls = m.rank <= 3 && val > 0 ? ' is-top3' : '';
+    const metricBadge = isSize
+      ? `<span class="rk-pill${m.rank <= 3 ? ' is-hot' : ' is-sky'}">${m.fullSymbols} 符号</span>`
+      : (m.transitiveDependents > 0
+        ? (m.directDependents > 0 && m.directDependents !== m.transitiveDependents
+          ? `<span class="rk-pill${m.rank <= 3 ? ' is-hot' : ' is-sky'}">直依 ${m.directDependents}</span><span class="rk-pill is-cyan">总 ${m.transitiveDependents}</span>`
+          : `<span class="rk-pill${m.rank <= 3 ? ' is-hot' : ' is-sky'}">被依 ${m.transitiveDependents}</span>`)
+        : '<span class="rk-pill is-muted">0 依赖</span>');
+    const sizeTxt = `${m.fullSymbols} 符号${m.fullFiles > 0 ? ' · ' + m.fullFiles + ' 文件' : ''}`;
+    const langTxt = m.languages && m.languages.length ? ` · ${m.languages.slice(0, 2).join('/')}` : '';
+    const stateBadge = m.pinned
+      ? '<span class="mp-badge is-pin">置顶</span>'
+      : (m.inTopRing ? '<span class="mp-badge is-ring">主环</span>' : '<span class="mp-badge is-fold">折叠</span>');
+    const pinBtn = m.hasSampledStars && (!m.inTopRing || m.pinned)
+      ? `<button type="button" class="mp-pin-btn" data-pin-mod="${escapeHtml(m.key)}" title="${m.pinned ? '取消置顶' : '固定到主星环前排'}">${m.pinned ? '取消' : '置顶'}</button>`
+      : '';
+    return `<div class="mp-row ${m.inTopRing ? 'in-ring' : ''}${topCls}" data-mod-key="${escapeHtml(m.key)}" style="--bar-pct:${pct}%;" role="button" tabindex="0" title="${escapeHtml(m.label)} · 点击定位并聚焦该模块">
+      <div class="mp-row-top">
+        <span class="mp-rank${topCls}">${m.rank}</span>
+        <span class="mp-dot" style="background:${m.color};"></span>
+        <span class="mp-name">${escapeHtml(m.label)}</span>
+        ${metricBadge}
+        ${pinBtn}
+      </div>
+      <div class="mp-row-sub">${stateBadge}<span class="mp-size">${escapeHtml(sizeTxt + langTxt)}</span></div>
+    </div>`;
+  }).join('');
 }
 
 function syncFlyInPill(info) {
@@ -222,6 +532,9 @@ const torus = new TorusCanvas({
     } else if (sec) {
       showToast(`已转到模块「${sec.label}」`);
     }
+  },
+  onOpenModules: () => {
+    openModulesDrawer();
   },
   onFlyIn: (info) => {
     syncFlyInPill(info);
@@ -325,6 +638,14 @@ function loadSnapshotObject(rawSnapshot, extraMeta = {}, opts = {}) {
   state.dcSeq += 1;
   state.pathFromId = null;
   state.pathChain = null;
+  state.sectorSortMode = model.sectorSortMode || 'dep';
+  state.pinnedModuleKeys = [];
+  state.modFilterQuery = '';
+  state.focusHistory = [];
+  state.focusHistoryIdx = -1;
+  const modInput = $('modFilterInput');
+  if (modInput) modInput.value = '';
+  updateHistoryButtons();
   if (state.pathAbort) { try { state.pathAbort.abort(); } catch (e) {} state.pathAbort = null; }
   $('searchInput').placeholder = DEFAULT_SEARCH_PLACEHOLDER;
   flow.setPicking(false);
@@ -345,18 +666,8 @@ function loadSnapshotObject(rawSnapshot, extraMeta = {}, opts = {}) {
 
   const starPlan = buildStarPlan(model, null);
   torus.setData(model, starPlan);
-
-  // 预计算每个模块扇区最值得聚焦的真实符号（用于路牌点击）
-  state.sectorTopTarget = model.sectors.map(sec => {
-    let best = null, bestScore = -1;
-    for (const n of model.nodesById.values()) {
-      if (n.sectorIndex !== sec.index) continue;
-      const score = (n.kind === 'symbol' ? 100000 : 0) + (n.isHotspot || n.hotspotRank >= 0 ? 50000 : 0)
-        + (n.entryPoint ? 20000 : 0) + (n.inDegree + n.outDegree) * 10;
-      if (score > bestScore) { bestScore = score; best = n; }
-    }
-    return best ? best.id : null;
-  });
+  recomputeSectorTopTargets();
+  updateModuleSortControls();
 
   // 顶栏徽标与提示
   $('repoChipLabel').textContent = model.meta.rootLabel || '当前快照';
@@ -368,7 +679,7 @@ function loadSnapshotObject(rawSnapshot, extraMeta = {}, opts = {}) {
 
   $('btnDetectChanges').classList.remove('has-git');
   $('btnDetectChanges').disabled = false;
-  $('btnDetectChanges').textContent = '查本地改动';
+  $('btnDetectChanges').textContent = '查改动';
   updateDrawerToggleBadge();
   $('gitStrip').style.display = 'none';
   $('gitBox').style.display = 'none';
@@ -424,9 +735,12 @@ function focusTarget(targetRef, opts = {}) {
   }
 
   state.analysis = analysis;
+  if (!options.skipHistory && analysis.focal && analysis.focal.id) {
+    pushFocusHistory(analysis.focal.id);
+  }
   if (!options.keepSpotlight) clearSpotlightState();
   if (!options.keepPath) clearPathStateOnly();
-  state.drawerMode = 'symbol';
+  if (!options.keepDrawerMode) state.drawerMode = 'symbol';
   resetFocalSourceBox();
   syncDrawerModeUi();
   if (!options.keepFilter) state.filter = 'all';
@@ -576,7 +890,10 @@ function renderHud() {
 
   $('tcFile').textContent = shortPathForHud(f.file, f.line);
   $('tcFile').title = shortPathForHud(f.file, f.line);
-  $('tacticalCard').style.borderLeftColor = a.riskLevel === 'high' ? 'rgba(255,77,109,0.78)' : (a.riskLevel === 'mid' ? 'rgba(251,191,36,0.72)' : 'rgba(16,185,129,0.72)');
+  const riskDot = $('tcRiskDot');
+  if (riskDot) {
+    riskDot.className = 'hud-risk-dot ' + (a.riskLevel === 'high' ? 'is-high' : (a.riskLevel === 'mid' ? 'is-mid' : 'is-low'));
+  }
   updateTacticalVisibility();
 
   $('lgBoundarySwatch').classList.toggle('red', a.boundaryAlert);
@@ -584,21 +901,33 @@ function renderHud() {
   $('lgBoundaryLabel').textContent = a.boundaryAlert ? '风险 / 跨模块与测试' : '跨模块与测试';
 }
 
+function formatOneLinerHtml(text) {
+  let s = escapeHtml(String(text || ''));
+  s = s.replace(/(\d+\s*处待核对)/g, '<strong class="ol-amber">$1</strong>');
+  s = s.replace(/(\d+\s*处高置信)/g, '<strong class="ol-sky">$1</strong>');
+  s = s.replace(/(涉\s*\d+\s*个文件|\d+\s*个改动文件)/g, '<strong class="ol-hi">$1</strong>');
+  s = s.replace(/(高风险|严重风险)/g, '<strong class="ol-red">$1</strong>');
+  return s;
+}
+
 function renderRightPanelEmpty(msg) {
-  $('spTag').textContent = state.model ? state.model.meta.rootLabel : '未加载快照';
+  $('spModName').textContent = state.model ? state.model.meta.rootLabel : '未加载';
+  $('spModDot').style.background = '#64748b';
+  $('spKindPill').textContent = '空态';
+  $('spLangPill').style.display = 'none';
+  $('spSrcPos').textContent = '';
   $('spSym').textContent = '—';
   $('spSym').title = '';
   $('spRiskBadge').textContent = '空态';
   $('spRiskBadge').className = 'risk-badge risk-blue';
-  $('spOneLiner').textContent = msg || '请从星环、搜索或快照列表中选择符号。';
-  $('mFiles').textContent = '0';
-  $('mConf').textContent = '0';
-  $('mReview').textContent = '0';
-  $('mTests').textContent = '0';
+  $('spOneLiner').innerHTML = formatOneLinerHtml(msg || '请从星环、搜索或快照列表中选择符号。');
+  $('spFactFiles').innerHTML = '波及 <strong>0</strong> 文件';
+  $('spFactTests').innerHTML = '关联测试 <strong>0</strong>';
+  $('spFactTests').classList.remove('is-ok');
+  $('evValAll').textContent = '0';
   $('evVal1').textContent = '0';
   $('evVal2').textContent = '0';
   $('evVal3').textContent = '0';
-  ['evFill1', 'evFill2', 'evFill3'].forEach(id => { $(id).style.width = '0%'; });
   $('tabReview').textContent = '待核对 (0)';
   $('tabIn').textContent = '上游调用 (0)';
   $('tabOut').textContent = '下游与测试 (0)';
@@ -629,10 +958,20 @@ function renderRightPanel() {
   const a = state.analysis;
   if (!a) return;
   const f = a.focal;
-  const secLabel = a.sector ? a.sector.label : (f.moduleKey || '模块');
-  const langLabel = f.language || (state.model.meta.language !== 'auto' ? state.model.meta.language : f.kindLabel);
-  $('spTag').textContent = `${secLabel} · ${f.kindLabel} · ${langLabel}`;
-  $('spTag').title = `模块键：${f.moduleKey || ''}${f.modulePath ? ' · modulePath: ' + f.modulePath : ''}`;
+  const secLabel = f.origBucketLabel || (a.sector ? a.sector.label : (f.moduleKey || '模块'));
+  const secColor = (a.sector && a.sector.c0) ? a.sector.c0 : '#38bdf8';
+  const langLabel = f.language || (state.model.meta.language !== 'auto' ? state.model.meta.language : '');
+  $('spModName').textContent = secLabel;
+  $('spModDot').style.background = secColor;
+  $('spModPill').title = `模块键：${f.moduleKey || ''}${f.modulePath ? ' · modulePath: ' + f.modulePath : ''}`;
+  $('spKindPill').textContent = f.kindLabel || '符号';
+  const langEl = $('spLangPill');
+  if (langLabel && langLabel !== f.kindLabel) {
+    langEl.textContent = langLabel;
+    langEl.style.display = 'inline-flex';
+  } else {
+    langEl.style.display = 'none';
+  }
 
   const spSym = $('spSym');
   spSym.textContent = f.name;
@@ -642,7 +981,7 @@ function renderRightPanel() {
   rb.textContent = a.badge.text;
   rb.className = 'risk-badge ' + a.badge.cls;
 
-  $('spOneLiner').textContent = a.oneLiner;
+  $('spOneLiner').innerHTML = formatOneLinerHtml(a.oneLiner);
   const fPos = f.file ? shortPathForHud(f.file, f.line) : '';
   $('spSrcPos').textContent = fPos;
   $('spSrcPos').title = fPos ? `${f.file}${f.line ? ':' + f.line : ''}` : '';
@@ -656,29 +995,25 @@ function renderMetricsAndBars() {
   const a = state.analysis;
   if (!a) return;
   const m = a.metrics;
-  $('mFiles').textContent = m.files;
-  $('mConf').textContent = m.confirmed;
-  $('mReview').textContent = m.review;
-  $('mReview').style.color = m.review === 0 ? '#34d399' : '#fbbf24';
-  $('mTests').textContent = m.tests;
-
-  $('evVal1').textContent = m.confirmed;
-  $('evVal2').textContent = `${m.review} 待确认`;
-  $('evVal2').style.color = m.review > 0 ? '#fbbf24' : '#34d399';
-  $('evVal3').textContent = m.boundary;
-  $('evVal3').style.color = a.boundaryAlert ? '#ff8fa0' : '#2dd4bf';
-  $('evVal3').title = `共 ${m.boundary} 条边界关联（其中关联测试符号/文件 ${m.tests} 个）`;
-  $('evFill3').style.background = a.boundaryAlert
-    ? 'linear-gradient(90deg,#e11d48,#fb7185)'
-    : 'linear-gradient(90deg,#0ea5e9,#2dd4bf)';
+  $('spFactFiles').innerHTML = `波及 <strong>${m.files}</strong> 文件`;
+  $('spFactTests').innerHTML = `关联测试 <strong>${m.tests}</strong>`;
+  $('spFactTests').classList.toggle('is-ok', m.tests > 0);
 
   const total = m.confirmed + m.review + m.boundary;
-  const w = (n) => (n > 0 && total > 0 ? Math.max(5, (n / total) * 100).toFixed(1) + '%' : '0%');
-  $('evFill1').style.width = w(m.confirmed);
-  $('evFill2').style.width = w(m.review);
-  $('evFill3').style.width = w(m.boundary);
+  $('evValAll').textContent = String(total);
+  $('evVal1').textContent = String(m.confirmed);
+  $('evVal2').textContent = String(m.review);
+  $('evVal2').style.color = m.review > 0 ? '#fbbf24' : '#34d399';
+  $('evVal3').textContent = String(m.boundary);
+  $('evVal3').style.color = a.boundaryAlert ? '#ff8fa0' : '#2dd4bf';
+  $('ebarBoundary').title = `跨模块 / 跨语言 FFI / 测试边界共 ${m.boundary} 条（含关联测试 ${m.tests} 个）`;
+  const bDot = $('fcDotBoundary');
+  if (bDot) {
+    bDot.classList.toggle('fc-red', !!a.boundaryAlert);
+    bDot.classList.toggle('fc-cyan', !a.boundaryAlert);
+  }
 
-  $('spOneLiner').textContent = a.oneLiner;
+  $('spOneLiner').innerHTML = formatOneLinerHtml(a.oneLiner);
   const hop2 = m.hop2Count || a.hop2Count || 0;
   $('spHop2Count').textContent = hop2;
   $('spHop2Line').style.display = hop2 > 0 ? 'inline-flex' : 'none';
@@ -742,18 +1077,20 @@ function renderGitBox() {
 
 function renderFilterUi() {
   const f = state.filter;
-  document.querySelectorAll('.ebar').forEach(btn => {
+  document.querySelectorAll('.fchip').forEach(btn => {
     const c = btn.dataset.cat;
     btn.classList.toggle('active', f === c);
-    btn.classList.toggle('muted', f !== 'all' && f !== c);
   });
-  $('btnResetFilter').classList.toggle('show', f !== 'all');
   torus.setFilter(f);
   flow.setFilter(f);
 }
 
 function setFilterCategory(cat) {
-  state.filter = (state.filter === cat) ? 'all' : cat;
+  if (cat === 'all') {
+    state.filter = 'all';
+  } else {
+    state.filter = (state.filter === cat) ? 'all' : cat;
+  }
   renderFilterUi();
   showToast(state.filter === 'all' ? '已恢复显示全部真实光束' : `已聚光：${CAT_NAMES[state.filter]}（再点一次恢复全部）`);
 }
@@ -774,6 +1111,10 @@ function buildCrowHtml(item, tabKind) {
   const rightTag = tabKind === 'review'
     ? (item.direction === 'in' ? '上游' : '下游')
     : (item.isTest ? '测试' : (item.isFfi ? 'FFI' : (item.category === 'candidate' ? '待核对' : (item.crossModule ? '跨模块' : (item.edgeKind === 'related' ? '关联' : '调用')))));
+  const tagTone = item.isTest ? 'is-green'
+    : (item.isFfi ? 'is-cyan'
+      : (item.category === 'candidate' ? 'is-amber'
+        : (item.crossModule ? 'is-sky' : 'is-neutral')));
 
   const fileShort = item.fileLine || '';
   const reasonText = item.reviewed ? `${item.reasonZh}（已核对）` : item.reasonZh;
@@ -785,10 +1126,11 @@ function buildCrowHtml(item, tabKind) {
     <div class="crow-top">
       <span class="c-dot ${dotCls}"></span>
       <span class="crow-sym" title="${escapeHtml(item.fullLabel || item.name)}">${escapeHtml(item.name)}</span>
+      <span class="crow-dir ${tagTone}">${rightTag}</span>
       ${checkBtn}
       <span class="crow-chevron">▾</span>
     </div>
-    <div class="crow-sub"><span class="crow-file" title="${escapeHtml(fileShort)}">${escapeHtml(fileShort)}</span><span class="crow-dir">${rightTag}</span></div>
+    <div class="crow-sub"><span class="crow-file" title="${escapeHtml(fileShort)}">${escapeHtml(fileShort)}</span></div>
     <div class="crow-detail"><div>
       <div class="crow-reason" title="${escapeHtml(tipReason)}">${escapeHtml(reasonText)}</div>
       <div class="crow-raw" title="${escapeHtml(tipReason)}">${escapeHtml(rawLine)}</div>
@@ -973,23 +1315,22 @@ function createSourceView(data, noteLabel) {
   copyBtn.type = 'button';
   copyBtn.className = 'src-op src-copy-btn';
   copyBtn.textContent = '复制位置';
-  copyBtn.textContent = '⧉ 复制位置';
   copyBtn.title = `复制相对位置 ${posText}`;
   copyBtn.addEventListener('click', async (e) => {
     e.stopPropagation();
     e.preventDefault();
     await copyTextToClipboard(posText);
     box.dataset.copied = posText;
-    copyBtn.textContent = '✓ 已复制';
+    copyBtn.textContent = '已复制';
     showToast(`已复制位置：${posText}`);
-    setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = '⧉ 复制位置'; }, 1200);
+    setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = '复制位置'; }, 1200);
   });
   const openLink = document.createElement('a');
   openLink.className = 'src-op src-vscode-link';
   openLink.href = data.editorUrl || '#';
   openLink.target = '_blank';
   openLink.rel = 'noopener noreferrer';
-  openLink.textContent = '↗ VS Code';
+  openLink.textContent = 'VS Code 打开';
   openLink.title = data.editorUrl || '';
   openLink.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1081,7 +1422,8 @@ function resetFocalSourceBox() {
   if (box) { box.style.display = 'none'; box.innerHTML = ''; box._srcToken = {}; }
   const btn = $('btnViewFocalSource');
   if (btn) {
-    btn.textContent = '‹/› 查看源码';
+    const lbl = btn.querySelector('.chip-lbl');
+    if (lbl) lbl.textContent = '查看源码';
     btn.classList.remove('active');
   }
   const a = state.analysis;
@@ -1103,7 +1445,8 @@ function toggleFocalSource() {
     return;
   }
   state.focalSourceOpen = true;
-  btn.textContent = '‹/› 收起源码';
+  const lbl = btn.querySelector('.chip-lbl');
+  if (lbl) lbl.textContent = '收起源码';
   btn.classList.add('active');
   box.style.display = 'block';
   const focalId = f.id;
@@ -1111,12 +1454,11 @@ function toggleFocalSource() {
     () => state.focalSourceOpen && !!state.analysis && state.analysis.focal.id === focalId);
 }
 
-/* ==================== 热点 / 变更快速切换器 ==================== */
+/* ==================== 数字键 1–5 快捷跳转列表（Git 变更优先，其次被调排行前 5） ==================== */
 function buildQuickList() {
   const m = state.model;
   if (!m) {
     state.quickList = [];
-    $('quickCurrent').textContent = '热点 / 变更';
     return;
   }
   const dc = state.detectChanges;
@@ -1128,124 +1470,30 @@ function buildQuickList() {
       const node = m.nodesById.get(nodeId);
       if (!node || seen.has(nodeId)) continue;
       seen.add(nodeId);
-      const cs = dc.getChangeByNodeId(nodeId);
-      const high = (cs && cs.risk && (cs.risk === 'high' || cs.risk === 'critical')) || dc.risk === 'high' || dc.risk === 'critical';
-      gitItems.push({
-        id: nodeId,
-        name: node.name,
-        isGit: true,
-        high,
-        kindText: cs ? cs.changeKindZh : '修改',
-        meta: cs && cs.callerCount != null ? `${cs.callerCount} 调用方` : (cs ? cs.kind : 'Git'),
-        fileLine: shortFileWithLine(node.file, node.line),
-        fullTitle: `${node.name}\n${node.file || ''}${node.line ? ':' + node.line : ''}\nGit 改动：${cs ? cs.changeKindZh + ' · ' + cs.changePartZh : '变更文件内符号'}\n快照整体 Git 风险：${dc.riskLabel}`
-      });
+      gitItems.push({ id: nodeId, name: node.name, isGit: true });
     }
   }
 
   const hotItems = [];
-  for (const n of m.quickHotspots) {
-    if (n.kind !== 'symbol' || seen.has(n.id)) continue; // 快速切换器专注真实符号热点
-    seen.add(n.id);
-    const meta = n.fanIn != null || n.fanOut != null
-      ? `入${n.fanIn ?? 0} 出${n.fanOut ?? 0}`
-      : `${n.inDegree}入 ${n.outDegree}出`;
-    hotItems.push({
-      id: n.id,
-      name: n.name,
-      isGit: false,
-      kindText: '热点',
-      meta,
-      fileLine: shortFileWithLine(n.file, n.line),
-      fullTitle: `${n.fullLabel || n.name}\n${n.file || ''}${n.line ? ':' + n.line : ''}\n真实扇入/扇出：fanIn=${n.fanIn ?? n.inDegree} fanOut=${n.fanOut ?? n.outDegree}`
-    });
+  for (const s of (m.rankedSymbols || [])) {
+    if (seen.has(s.id)) continue;
+    seen.add(s.id);
+    hotItems.push({ id: s.id, name: s.name, isGit: false });
+    if (hotItems.length >= 8) break;
+  }
+  if (hotItems.length < 8) {
+    for (const n of (m.quickHotspots || [])) {
+      if (n.kind !== 'symbol' || seen.has(n.id)) continue;
+      seen.add(n.id);
+      hotItems.push({ id: n.id, name: n.name, isGit: false });
+      if (hotItems.length >= 8) break;
+    }
   }
 
-  // 前 4 个 Git 变更符号置顶 + 真实热点补齐到 8 个（无 Git 改动时展示 8 个真实热点）
-  const gitHead = gitItems.slice(0, 4);
-  const restHot = hotItems.filter(h => !gitHead.some(g => g.id === h.id));
-  const navList = [...gitHead, ...restHot].slice(0, 8);
-
+  const navList = [...gitItems.slice(0, 4), ...hotItems].slice(0, 8);
   state.quickList = navList;
-  state.quickMenuData = { gitItems: gitItems.slice(0, 8), hotItems: m.quickHotspots.filter(n => n.kind === 'symbol').map(n => ({
-    id: n.id, name: n.name, isGit: false, kindText: '热点',
-    meta: n.fanIn != null || n.fanOut != null ? `入${n.fanIn ?? 0} 出${n.fanOut ?? 0}` : `${n.inDegree}入 ${n.outDegree}出`,
-    fileLine: shortFileWithLine(n.file, n.line),
-    fullTitle: `${n.fullLabel || n.name}\n${n.file || ''}${n.line ? ':' + n.line : ''}`
-  })) };
-
   const idx = state.analysis ? navList.findIndex(q => q.id === state.analysis.focal.id) : -1;
   state.quickIndex = idx >= 0 ? idx : 0;
-  renderQuickMenu();
-  updateQuickActiveUi();
-}
-
-function renderQuickMenu() {
-  const menu = $('quickMenu');
-  const m = state.model;
-  // 首行固定为「架构体检」无框下拉项，不新增任何顶栏按钮盒
-  const auditHeadHtml = `<button type="button" class="sc-menu-item qm-audit-item" id="qmAuditItem" role="menuitem" title="基于全量真实 CALLS 边检测模块互调、高扇入枢纽、边界聚集与疑似孤岛">
-      <span class="qmi-left"><span class="qmi-name">架构体检</span></span><span class="qmi-right">全量 CALLS</span>
-    </button><div class="qm-sep"></div>`;
-  const bindAuditEntry = () => {
-    const ab = $('qmAuditItem');
-    if (ab) ab.addEventListener('click', (e) => {
-      e.stopPropagation();
-      closeQuickMenu();
-      runAudit();
-    });
-  };
-  if (!m) {
-    menu.innerHTML = auditHeadHtml + '<div class="qm-head">请先加载快照</div>';
-    bindAuditEntry();
-    return;
-  }
-  const dc = state.detectChanges;
-  const navList = state.quickList || [];
-  const renderItem = (q, i, showKey) => {
-    const active = state.analysis && q.id === state.analysis.focal.id;
-    const badge = q.isGit ? `<span class="git-badge-mini ${q.high ? 'high' : ''}">Git 改动</span>` : '';
-    const kHtml = showKey && i < 5 ? `<span class="qmi-right" title="快捷键 ${i + 1}">${i + 1}</span>` : `<span class="qmi-right">${escapeHtml(q.meta)}</span>`;
-    return `<button type="button" class="sc-menu-item ${active ? 'active' : ''}" data-qid="${escapeHtml(q.id)}" role="menuitem" title="${escapeHtml(q.fullTitle || q.name)}">
-      <span class="qmi-left">${badge}<span class="qmi-name">${escapeHtml(q.name)}</span></span>
-      ${kHtml}
-    </button>`;
-  };
-
-  let html = '';
-  const gitCountInNav = navList.filter(q => q.isGit).length;
-  if (gitCountInNav > 0) html += `<div class="qm-head">Git 本地改动符号（风险：${escapeHtml(dc.riskLabel)} · 共 ${dc.changedFileCount} 改动文件）</div>`;
-  navList.forEach((q, i) => {
-    if (i === gitCountInNav && gitCountInNav > 0) html += `<div class="qm-head" style="border-top:1px solid var(--line);margin-top:3px;">连接热点符号</div>`;
-    html += renderItem(q, i, true);
-  });
-
-  if (dc && dc.changedFileCount === 0 && !dc.changedSymbolCount) {
-    html += `<div class="qm-foot">已检查本地 Git：当前无未提交改动（风险 ${escapeHtml(dc.riskLabel)}）。</div>`;
-  } else if (!dc) {
-    html += `<div class="qm-foot"><button type="button" class="pp-link" id="qmRunDc">运行 detect-changes 查本地 Git 改动 →</button></div>`;
-  }
-
-  menu.innerHTML = auditHeadHtml + html;
-  bindAuditEntry();
-  menu.querySelectorAll('[data-qid]').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.qid;
-      closeQuickMenu();
-      focusTarget(id);
-      const idx = navList.findIndex(q => q.id === id);
-      if (idx >= 0) state.quickIndex = idx;
-    });
-  });
-  const runBtn = $('qmRunDc');
-  if (runBtn) {
-    runBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      closeQuickMenu();
-      runDetectChanges();
-    });
-  }
 }
 
 function updateQuickActiveUi() {
@@ -1254,36 +1502,6 @@ function updateQuickActiveUi() {
   const curId = state.analysis ? state.analysis.focal.id : '';
   const idx = navList.findIndex(q => q.id === curId);
   if (idx >= 0) state.quickIndex = idx;
-  const cur = state.quickList[state.quickIndex];
-  $('quickCurrent').textContent = cur && cur.isGit ? 'Git 改动' : '热点 / 变更';
-  $('quickMenu').querySelectorAll('.sc-menu-item[data-qid]').forEach(el => {
-    el.classList.toggle('active', el.dataset.qid === curId);
-  });
-}
-
-function stepQuick(delta) {
-  const list = state.quickList || [];
-  if (!list.length) {
-    if (!state.model) showToast('请先加载项目快照');
-    return;
-  }
-  const curIdx = state.analysis ? list.findIndex(q => q.id === state.analysis.focal.id) : -1;
-  const base = curIdx >= 0 ? curIdx : state.quickIndex;
-  const next = ((base + delta) % list.length + list.length) % list.length;
-  state.quickIndex = next;
-  focusTarget(list[next].id, { keepFilter: false });
-}
-
-function openQuickMenu() {
-  renderQuickMenu();
-  $('quickMenu').classList.add('open');
-  $('scPill').classList.add('open');
-  $('btnQuickMenu').setAttribute('aria-expanded', 'true');
-}
-function closeQuickMenu() {
-  $('quickMenu').classList.remove('open');
-  $('scPill').classList.remove('open');
-  $('btnQuickMenu').setAttribute('aria-expanded', 'false');
 }
 
 /* ==================== 一键架构体检（/audit -> 右抽屉 4 类问题 -> 星环 setSpotlight） ==================== */
@@ -1378,13 +1596,21 @@ function renderAuditPanel() {
   for (const n of (d.nodes || [])) {
     if (n && n.id) labelById.set(n.id, n.label || n.name || n.id);
   }
+  // 问题排查专注 3 类真实架构隐患（不再与「排行 → 函数排行」重复列高扇入枢纽）
+  const hubsCount = Array.isArray(d.hubs) ? d.hubs.length : 0;
+  if (hubsCount > 0) {
+    html += `<div class="au-rank-banner">
+      <span class="arb-txt">另有 <strong>${hubsCount}</strong> 个跨多模块高频被调函数</span>
+      <button type="button" class="au-link" id="auGoRankFn">去「排行」查看 →</button>
+    </div>`;
+  }
+
   const groups = [
-    { key: 'cycles', title: '模块互调', tag: '双向调用', hint: '模块 A→B 与 B→A 真实 CALLS 均大于 0（已排除 imports / related）', dot: 'amber', items: Array.isArray(d.cycles) ? d.cycles : [] },
-    { key: 'hubs', title: '高扇入枢纽', tag: '核心依赖', hint: '去重外部调用模块数 ≥ 4（同模块多符号只计一次）', dot: 'blue', items: Array.isArray(d.hubs) ? d.hubs : [] },
-    { key: 'risks', title: '边界聚集', tag: '边界 / 待核对', hint: '按调用方模块统计 FFI、已知跨语言、低置信及启发式调用', dot: 'cyan', items: Array.isArray(d.risks) ? d.risks : [] },
-    { key: 'islands', title: '疑似孤岛', tag: '静态线索，非死代码证明', hint: '静态线索，非死代码证明（含本地符号且外部模块 CALLS 入边为 0）', dot: 'muted', items: Array.isArray(d.islands) ? d.islands : [] }
+    { key: 'cycles', title: '模块循环互调', tag: '双向依赖', hint: '模块 A→B 与 B→A 真实 CALLS 均大于 0（已排除 imports / related）', dot: 'amber', items: Array.isArray(d.cycles) ? d.cycles : [] },
+    { key: 'risks', title: '边界与待核对雷区', tag: 'FFI / 待核对', hint: '按调用方模块统计 FFI、跨语言、低置信及启发式调用', dot: 'cyan', items: Array.isArray(d.risks) ? d.risks : [] },
+    { key: 'islands', title: '疑似孤岛', tag: '静态线索，非死代码证明', hint: '外部模块 CALLS 入边为 0（仅作静态线索，非死代码证明）', dot: 'muted', items: Array.isArray(d.islands) ? d.islands : [] }
   ];
-  // 四组按问题数量降序排列（同数量保持固定顺序）
+  // 按问题数量降序排列（同数量保持固定顺序）
   groups.forEach((g, i) => { g._ord = i; });
   groups.sort((a, b) => (b.items.length - a.items.length) || (a._ord - b._ord));
 
@@ -1403,34 +1629,40 @@ function renderAuditPanel() {
       html += '<div class="au-more" style="padding:2px 8px 4px;">本次未发现该类线索</div>';
     } else {
       const cap = 40;
+      const maxHubFanIn = g.key === 'hubs' ? Math.max(1, ...g.items.map(x => Number(x.fanIn) || 0)) : 1;
       g.items.slice(0, cap).forEach((item, idx) => {
         const active = spotKey === `${g.key}:${idx}`;
-        let name = '', meta = '', sub = '', title = '';
+        let name = '', badgesHtml = '', sub = '', title = '', pct = 0;
         if (g.key === 'cycles') {
           name = `${item.a} ⇄ ${item.b}`;
-          meta = `${item.a}→${item.b} ${item.ab} 条 · ${item.b}→${item.a} ${item.ba} 条`;
-          sub = `共 ${item.ab + item.ba} 条跨模块互调 CALLS`;
+          badgesHtml = `<span class="rk-pill is-amber">互调 ${item.ab + item.ba}</span>`;
+          sub = `${item.a} → ${item.b} (${item.ab}) · ${item.b} → ${item.a} (${item.ba})`;
           title = `${name}\n双向琥珀光束：保证两个方向都有代表性真实边`;
         } else if (g.key === 'hubs') {
           name = labelById.get(item.id) || item.id;
-          meta = `扇入 ${item.fanIn} · ${item.callerModules} 个外部调用模块`;
+          pct = Math.max(8, Math.round(((Number(item.fanIn) || 0) / maxHubFanIn) * 100));
+          badgesHtml = `<span class="rk-pill${idx < 3 ? ' is-hot' : ' is-sky'}">被调 ${item.fanIn}</span><span class="rk-pill is-cyan">${item.callerModules} 模块</span>`;
           const nb = (d.nodes || []).find(n => n && n.id === item.id);
           sub = nb && nb.file ? `${nb.file}${nb.line ? ':' + nb.line : ''}` : item.id;
           title = `${name}\n${sub}\n多方向真实汇入光束`;
         } else if (g.key === 'risks') {
           name = item.module;
-          meta = `FFI ${item.ffi} · 跨语言 ${item.crossLang} · 待核对 ${item.review}`;
+          const parts = [];
+          if (item.ffi > 0) parts.push(`<span class="rk-pill is-cyan">FFI ${item.ffi}</span>`);
+          if (item.crossLang > 0) parts.push(`<span class="rk-pill is-sky">跨语言 ${item.crossLang}</span>`);
+          if (item.review > 0 || !parts.length) parts.push(`<span class="rk-pill is-amber">待核对 ${item.review}</span>`);
+          badgesHtml = parts.join('');
           sub = `按调用方模块统计 · 代表证据 ${item.edges ? item.edges.length : 0} 条`;
           title = `${item.module} 边界聚集\n青色边界光束高亮代表性 CALLS 证据`;
         } else {
           name = item.module;
-          meta = `${item.symbolCount} 个本地符号 · 外部 CALLS 入边 0`;
-          sub = '静态线索，非死代码证明（仅高亮模块星点）';
+          badgesHtml = `<span class="rk-pill is-muted">${item.symbolCount} 符号</span>`;
+          sub = '外部 CALLS 入边为 0 · 静态线索，非死代码证明';
           title = `${item.module} 疑似孤岛\n静态线索，非死代码证明：仅点亮该模块真实星点，不绘制虚构边`;
         }
-        html += `<button type="button" class="au-item ${active ? 'active' : ''}" data-au-kind="${g.key}" data-au-idx="${idx}" title="${escapeHtml(title)}">
-          <div class="au-item-top"><i class="au-dot ${g.dot}"></i><span class="au-item-name">${escapeHtml(name)}</span></div>
-          <div class="au-item-meta">${escapeHtml(meta)}</div>
+        const rankHtml = g.key === 'hubs' ? `<span class="mp-rank${idx < 3 ? ' is-top3' : ''}">${idx + 1}</span>` : `<i class="au-dot ${g.dot}"></i>`;
+        html += `<button type="button" class="au-item ${active ? 'active' : ''}${pct > 0 ? ' has-bar' : ''}" data-au-kind="${g.key}" data-au-idx="${idx}"${pct > 0 ? ` style="--bar-pct:${pct}%;"` : ''} title="${escapeHtml(title)}">
+          <div class="au-item-top">${rankHtml}<span class="au-item-name">${escapeHtml(name)}</span><span class="au-badges">${badgesHtml}</span></div>
           <div class="au-item-sub">${escapeHtml(sub)}</div>
         </button>`;
       });
@@ -1499,6 +1731,14 @@ function spotlightAuditItem(kind, idx) {
 
 function bindAuditPanelEvents() {
   $('auditPanel').addEventListener('click', (e) => {
+    const goRankBtn = e.target.closest('#auGoRankFn');
+    if (goRankBtn) {
+      e.stopPropagation();
+      state.rankTab = 'functions';
+      state.drawerMode = 'modules';
+      syncDrawerModeUi();
+      return;
+    }
     const clearBtn = e.target.closest('#auClearSpot');
     if (clearBtn) {
       e.stopPropagation();
@@ -2036,7 +2276,7 @@ async function runDetectChanges() {
     if (seq === state.dcSeq) {
       state.dcRunning = false;
       btn.disabled = false;
-      btn.textContent = '查本地改动';
+      btn.textContent = '查改动';
     }
   }
 }
@@ -2433,13 +2673,45 @@ function bindDragAndDrop() {
   });
 }
 
-/* ==================== 搜索（/ 聚焦，全量真实符号与文件） ==================== */
+/* ==================== 搜索（/ 聚焦，支持模块/项目 + 全量真实符号与文件） ==================== */
 function computeSearchMatches(rawQuery) {
   const q = String(rawQuery || '').trim().toLowerCase();
   if (!q || !state.model) return [];
   const scored = [];
   const catalog = state.model.searchCatalog;
   const focalSec = state.analysis ? state.analysis.sectorIndex : -1;
+
+  // 非路径终点选择时，优先匹配模块/项目名，允许直接搜索并定位到任意模块（含被折叠进「其他」的项目）
+  if (!state.pathFromId && Array.isArray(state.model.allModules)) {
+    for (const mod of state.model.allModules) {
+      if (mod.isExternal) continue;
+      const lblLc = String(mod.label || '').toLowerCase();
+      const keyLc = String(mod.key || '').toLowerCase();
+      let score = -1;
+      if (lblLc === q || keyLc === q) score = 136;
+      else if (lblLc.startsWith(q) || keyLc.startsWith(q)) score = 104;
+      else if (lblLc.includes(q) || keyLc.includes(q)) score = 74;
+      if (score >= 0) {
+        const depBoost = Math.min(mod.transitiveDependents || 0, 20) * 0.5;
+        scored.push({
+          item: {
+            id: `module::${mod.key}`,
+            moduleKey: mod.key,
+            name: mod.label,
+            file: mod.transitiveDependents > 0
+              ? `被依赖 ${mod.transitiveDependents} · ${mod.fullSymbols} 符号`
+              : `${mod.fullSymbols} 符号${mod.fullFiles ? ' · ' + mod.fullFiles + ' 文件' : ''}`,
+            line: null,
+            kindLabel: mod.inTopRing ? '模块 · 主环' : '模块 · 折叠',
+            type: 'module',
+            sectorIndex: mod.sectorIndex,
+            inGraph: true
+          },
+          score: score + depBoost
+        });
+      }
+    }
+  }
 
   for (let i = 0; i < catalog.length; i++) {
     const item = catalog[i];
@@ -2481,15 +2753,16 @@ function renderSearchDrop(query, opts = {}) {
     drop.classList.add('open');
     return;
   }
-  const kindTag = (m) => m.type === 'file' ? '文件' : (m.kindLabel || '符号');
+  const kindTag = (m) => m.type === 'module' ? (m.kindLabel || '模块') : (m.type === 'file' ? '文件' : (m.kindLabel || '符号'));
   const scopeLabel = state.searchRemoteTotal > state.model.searchCatalog.length
     ? `全仓索引（${state.searchRemoteTotal} 项）`
     : '全量搜索';
   let html = `<div class="sd-head">${scopeLabel} · 命中前 ${ms.length} 项 · ↑↓ 选择，回车聚焦</div>`;
   ms.forEach((m, i) => {
-    const loc = m.file ? (m.line ? `${m.file}:${m.line}` : m.file) : '外部符号';
-    const srcTag = m.inGraph ? '' : (m.fromSidecar ? ' · 全仓索引' : ' · explore');
-    html += `<button type="button" class="sd-item ${i === state.searchSel ? 'sel' : ''}" data-sidx="${i}" title="${escapeHtml(m.name)} · ${escapeHtml(loc)}">
+    const loc = m.type === 'module' ? m.file : (m.file ? (m.line ? `${m.file}:${m.line}` : m.file) : '外部符号');
+    const srcTag = m.type === 'module' ? '' : (m.inGraph ? '' : (m.fromSidecar ? ' · 全仓索引' : ' · explore'));
+    const modCls = m.type === 'module' ? ' is-mod' : '';
+    html += `<button type="button" class="sd-item${modCls} ${i === state.searchSel ? 'sel' : ''}" data-sidx="${i}" title="${escapeHtml(m.name)} · ${escapeHtml(loc)}">
       <div class="sd-sym">${escapeHtml(m.name.length > 44 ? m.name.slice(0, 44) + '…' : m.name)}</div>
       <div class="sd-meta"><span>${escapeHtml(kindTag(m))}${srcTag}</span><span class="sd-file">${escapeHtml(loc)}</span></div>
     </button>`;
@@ -2586,6 +2859,11 @@ function chooseSearchResult(i) {
   $('searchInput').blur();
   if (state.view !== 0) setView(0);
 
+  if (m.type === 'module' && m.moduleKey) {
+    focusModuleByKey(m.moduleKey);
+    return;
+  }
+
   // 若该符号/文件来自服务端全仓 sidecar 检索、尚未注册进 3,200 主图节点表，先登记再聚焦并自动拉取 /neighbors
   if (state.model && m.id && !state.model.nodesById.has(m.id)) {
     ensureRemoteNodeRegistered(state.model, {
@@ -2638,17 +2916,6 @@ function bindSearch() {
 function bindEvents() {
   $('btnViewTorus').addEventListener('click', () => setView(0));
   $('btnViewFlow').addEventListener('click', () => setView(1));
-  const auditNavBtn = $('btnViewAudit');
-  if (auditNavBtn) {
-    auditNavBtn.addEventListener('click', () => {
-      if (state.drawerOpen && state.drawerMode === 'audit') {
-        setDrawerOpen(false);
-        return;
-      }
-      if (state.view !== 0) setView(0);
-      runAudit();
-    });
-  }
   const quickTraceBtn = $('btnQuickTracePath');
   if (quickTraceBtn) {
     quickTraceBtn.addEventListener('click', (e) => {
@@ -2670,15 +2937,6 @@ function bindEvents() {
     setView(1);
   });
   $('btnToggleDrawer').addEventListener('click', () => {
-    if (state.drawerOpen && state.drawerMode !== 'symbol') {
-      state.drawerMode = 'symbol';
-      syncDrawerModeUi();
-      return;
-    }
-    if (!state.drawerOpen) {
-      state.drawerMode = 'symbol';
-      syncDrawerModeUi();
-    }
     setDrawerOpen(!state.drawerOpen);
   });
   $('btnCloseDrawer').addEventListener('click', () => setDrawerOpen(false));
@@ -2695,6 +2953,105 @@ function bindEvents() {
   $('flyinPill').addEventListener('click', (e) => {
     e.stopPropagation();
     exitFlyIn();
+  });
+  $('btnSortMode').addEventListener('click', () => {
+    if (!state.model) return;
+    const next = state.sectorSortMode === 'dep' ? 'size' : 'dep';
+    applySectorSortAndPins(next, state.pinnedModuleKeys, { keepDrawerMode: true, animateCamera: false, skipHistory: true });
+    showToast(next === 'dep' ? '已按被依赖数量优先排序主星环' : '已按全量符号体量排序主星环');
+  });
+  $('btnOpenModules').addEventListener('click', () => {
+    if (state.drawerOpen && state.drawerMode === 'modules') {
+      setDrawerOpen(false);
+      return;
+    }
+    openModulesDrawer();
+  });
+  ['btnHistBack', 'btnHudBack'].forEach(id => {
+    const el = $(id);
+    if (el) el.addEventListener('click', (e) => { e.stopPropagation(); goFocusHistory(-1); });
+  });
+  ['btnHistFwd', 'btnHudFwd'].forEach(id => {
+    const el = $(id);
+    if (el) el.addEventListener('click', (e) => { e.stopPropagation(); goFocusHistory(1); });
+  });
+  document.querySelectorAll('.sp-mode-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const dm = btn.dataset.dmode;
+      if (!dm) return;
+      if (dm === 'audit') {
+        if (state.auditResult) {
+          state.drawerMode = 'audit';
+          syncDrawerModeUi();
+        } else {
+          runAudit();
+        }
+        return;
+      }
+      state.drawerMode = dm;
+      syncDrawerModeUi();
+    });
+  });
+  ['btnRankModules', 'btnRankFunctions'].forEach(id => {
+    const el = $(id);
+    if (el) el.addEventListener('click', () => {
+      const next = el.dataset.rankTab;
+      if (next && next !== state.rankTab) {
+        state.rankTab = next;
+        renderModulesPanel();
+      }
+    });
+  });
+  ['btnFnSortIn', 'btnFnSortTotal'].forEach(id => {
+    const el = $(id);
+    if (el) el.addEventListener('click', () => {
+      const mode = el.dataset.fnsort;
+      if (mode && mode !== state.fnSortMode) {
+        state.fnSortMode = mode;
+        renderModulesPanel();
+      }
+    });
+  });
+  ['btnModSortDep', 'btnModSortSize'].forEach(id => {
+    const el = $(id);
+    if (el) el.addEventListener('click', () => {
+      const mode = el.dataset.sort;
+      if (mode && mode !== state.sectorSortMode) {
+        applySectorSortAndPins(mode, state.pinnedModuleKeys, { keepDrawerMode: true, animateCamera: false, skipHistory: true });
+        showToast(mode === 'dep' ? '已按被依赖数量优先排序' : '已按全量符号体量排序');
+      }
+    });
+  });
+  $('btnClearPins').addEventListener('click', () => {
+    applySectorSortAndPins(state.sectorSortMode, [], { keepDrawerMode: true, animateCamera: false, skipHistory: true });
+    showToast('已取消置顶，恢复纯排序结果');
+  });
+  $('modFilterInput').addEventListener('input', (e) => {
+    state.modFilterQuery = e.target.value || '';
+    renderModulesPanel();
+  });
+  $('modList').addEventListener('click', (e) => {
+    const pinBtn = e.target.closest('[data-pin-mod]');
+    if (pinBtn) {
+      e.stopPropagation();
+      togglePinModule(pinBtn.dataset.pinMod);
+      return;
+    }
+    const fnRow = e.target.closest('[data-fn-id]');
+    if (fnRow) {
+      e.stopPropagation();
+      const fnId = fnRow.dataset.fnId;
+      if (fnId && state.model) {
+        if (state.view !== 0) setView(0);
+        focusTarget(fnId, { animateCamera: true, openDrawer: true });
+        showToast(`已聚焦被调热点：${state.analysis ? state.analysis.focal.name : fnId}`);
+      }
+      return;
+    }
+    const row = e.target.closest('[data-mod-key]');
+    if (!row) return;
+    e.stopPropagation();
+    focusModuleByKey(row.dataset.modKey, { keepDrawerMode: false });
   });
   $('btnResetView').addEventListener('click', () => {
     torus.resetView();
@@ -2750,25 +3107,13 @@ function bindEvents() {
     if (f) handleLocalFile(f);
   });
 
-  // 热点切换器
-  $('btnQuickMenu').addEventListener('click', (e) => {
-    e.stopPropagation();
-    if ($('quickMenu').classList.contains('open')) closeQuickMenu();
-    else openQuickMenu();
-  });
-  $('btnPrevHot').addEventListener('click', () => stepQuick(-1));
-  $('btnNextHot').addEventListener('click', () => stepQuick(1));
   $('btnDetectChanges').addEventListener('click', () => {
     setDrawerOpen(true);
     runDetectChanges();
   });
 
-  // 过滤条与 Tab
-  $('btnResetFilter').addEventListener('click', () => {
-    state.filter = 'all';
-    renderFilterUi();
-  });
-  document.querySelectorAll('.ebar').forEach(btn => {
+  // 合并后的聚光过滤胶囊与 Tab
+  document.querySelectorAll('.fchip').forEach(btn => {
     btn.addEventListener('click', () => setFilterCategory(btn.dataset.cat));
   });
   document.querySelectorAll('.cl-tab').forEach(btn => {
@@ -2825,23 +3170,20 @@ function bindEvents() {
   // 点击外部关闭浮层
   document.addEventListener('click', (e) => {
     if (!$('repoPopWrap').contains(e.target)) closeProjectPopover();
-    if (!$('quickSwitch').contains(e.target)) closeQuickMenu();
     if (!e.target.closest('.search-wrap')) $('searchDrop').classList.remove('open');
   });
 
-  // 全局快捷键：Esc 严格分层（浮层/搜索 -> 飞入缩放 -> 右侧抽屉）；I 抽屉；Tab 视图；/ 搜索；1–5 热点/变更
+  // 全局快捷键：Esc 严格分层（浮层/搜索 -> 飞入缩放 -> 右侧抽屉）；I 抽屉；Tab 视图；/ 搜索；1–5 排行前 5
   window.addEventListener('keydown', (e) => {
     const tag = e.target && e.target.tagName;
     const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable);
     if (e.key === 'Escape') {
       const popOpen = $('projectPopover').classList.contains('open');
-      const quickOpen = $('quickMenu').classList.contains('open');
       const dropOpen = $('searchDrop').classList.contains('open');
       const searchFocused = document.activeElement === $('searchInput');
       e.preventDefault();
-      if (popOpen || quickOpen || dropOpen || searchFocused || state.pathFromId) {
+      if (popOpen || dropOpen || searchFocused || state.pathFromId) {
         closeProjectPopover();
-        closeQuickMenu();
         exitPathTargetPick();
         $('searchDrop').classList.remove('open');
         if (searchFocused) $('searchInput').blur();
@@ -2867,6 +3209,18 @@ function bindEvents() {
     } else if ((e.key === 'i' || e.key === 'I') && !inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault();
       setDrawerOpen(!state.drawerOpen);
+    } else if (e.key === '[' && !inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      goFocusHistory(-1);
+    } else if (e.key === ']' && !inInput && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      goFocusHistory(1);
+    } else if (e.altKey && e.key === 'ArrowLeft' && !inInput) {
+      e.preventDefault();
+      goFocusHistory(-1);
+    } else if (e.altKey && e.key === 'ArrowRight' && !inInput) {
+      e.preventDefault();
+      goFocusHistory(1);
     } else if (!inInput && !e.metaKey && !e.ctrlKey && !e.altKey && /^[1-5]$/.test(e.key)) {
       const idx = parseInt(e.key, 10) - 1;
       const item = (state.quickList || [])[idx];
@@ -2998,6 +3352,11 @@ window.__observatory = {
       sectorCount: state.model ? state.model.sectors.length : 0,
       sectorLabels: state.model ? state.model.sectors.map(s => s.label) : [],
       sectorShortLabels: state.model ? state.model.sectors.map(s => s.shortLabel || s.label) : [],
+      sectorSortMode: state.sectorSortMode,
+      allModulesCount: state.model && state.model.allModules ? state.model.allModules.length : 0,
+      pinnedModuleKeys: state.pinnedModuleKeys.slice(),
+      historyLength: state.focusHistory.length,
+      historyIndex: state.focusHistoryIdx,
       ambientChordCount: state.model && state.model.ambientChords ? state.model.ambientChords.length : 0,
       hop2Count: a ? (a.metrics.hop2Count || 0) : 0,
       metrics: a ? { ...a.metrics } : null,
@@ -3063,8 +3422,12 @@ window.__observatory = {
       testIds: b.testItems.map(t => t.id)
     };
   },
-  search(q) { return computeSearchMatches(q).map(m => ({ id: m.id, name: m.name, file: m.file, line: m.line, type: m.type })); },
+  search(q) { return computeSearchMatches(q).map(m => ({ id: m.id, name: m.name, file: m.file, line: m.line, type: m.type, moduleKey: m.moduleKey || null })); },
   focusNode(id, opts) { focusTarget(id, opts || {}); },
+  setSectorSortMode(mode) { return applySectorSortAndPins(mode, state.pinnedModuleKeys, { keepDrawerMode: true, animateCamera: false, skipHistory: true }); },
+  openModulesDrawer() { openModulesDrawer(); },
+  focusModuleByKey(k) { return focusModuleByKey(k); },
+  goFocusHistory(delta) { return goFocusHistory(delta); },
   setDrawerOpen(open) { setDrawerOpen(open); },
   exitFlyIn() { exitFlyIn(); },
   flyInSector(s) { torus.flyInToSector(s); },
