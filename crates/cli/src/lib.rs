@@ -4188,6 +4188,7 @@ fn run_c_analysis_with_trace(
         BTreeMap::new();
     let mut includes_by_file: BTreeMap<std::path::PathBuf, Vec<gitnexus_c::CInclude>> =
         BTreeMap::new();
+    let mut calls_by_file: BTreeMap<std::path::PathBuf, Vec<gitnexus_c::CCall>> = BTreeMap::new();
 
     for file in &all_files {
         let source = match std::fs::read_to_string(file) {
@@ -4202,6 +4203,9 @@ fn run_c_analysis_with_trace(
         }
         if !extraction.includes.is_empty() {
             includes_by_file.insert(file.clone(), extraction.includes);
+        }
+        if !extraction.calls.is_empty() {
+            calls_by_file.insert(file.clone(), extraction.calls);
         }
     }
     let extraction_ms = elapsed_ms(stage_start);
@@ -4221,10 +4225,11 @@ fn run_c_analysis_with_trace(
 
     // 4. Build graph
     let stage_start = std::time::Instant::now();
-    let graph = gitnexus_c::build_c_graph(
+    let graph = gitnexus_c::build_c_graph_with_calls(
         &project,
         &symbols_by_file,
         &includes_by_file,
+        &calls_by_file,
         Some(&c_resolver),
     );
     let graph_build_ms = elapsed_ms(stage_start);

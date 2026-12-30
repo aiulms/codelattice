@@ -26,6 +26,7 @@
 pub mod compile_commands;
 pub mod extractors;
 pub mod graph;
+mod graph_calls;
 pub mod include_resolution;
 pub mod project;
 
@@ -38,8 +39,8 @@ pub use extractors::{
     CppBaseExtraction,
 };
 pub use extractors::{
-    is_cpp_parser_available, CppCall, CppInclude, CppIncludeKind, CppSymbol, CppSymbolKind,
-    CppVisibility,
+    is_cpp_parser_available, is_cpp_stdlib_or_builtin, CppCall, CppInclude, CppIncludeKind,
+    CppSymbol, CppSymbolKind, CppVisibility,
 };
 pub use graph::{build_cpp_graph, CppEdgeKind, CppGraphOutput, CppNodeKind};
 pub use include_resolution::{CppIncludeResolver, CppResolvedInclude, CppResolvedIncludeKind};

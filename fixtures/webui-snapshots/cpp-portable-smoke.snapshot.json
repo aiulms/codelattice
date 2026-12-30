@@ -18,25 +18,35 @@
       {
         "language": "",
         "path": "src/logger.cpp",
-        "symbolCount": 0
+        "symbolCount": 8
       },
       {
         "language": "",
         "path": "src/main.cpp",
-        "symbolCount": 0
+        "symbolCount": 1
       },
       {
         "language": "",
         "path": "src/math_utils.cpp",
-        "symbolCount": 0
+        "symbolCount": 6
+      },
+      {
+        "language": "",
+        "path": "include/logger.hpp",
+        "symbolCount": 10
+      },
+      {
+        "language": "",
+        "path": "include/math_utils.hpp",
+        "symbolCount": 8
       }
     ],
     "status": "collected",
     "symbols": [
       {
         "endLine": 3,
-        "file": "?",
-        "id": "sym:7:LOGGER_HPP",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:macroDefinition:LOGGER_HPP:2",
         "kind": "macroDefinition",
         "kindLabel": "macroDefinition",
         "line": 2,
@@ -45,8 +55,8 @@
       },
       {
         "endLine": 13,
-        "file": "?",
-        "id": "sym:8:utils::LogLevel",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:enum:utils::LogLevel:8",
         "kind": "enum",
         "kindLabel": "Enum",
         "line": 8,
@@ -55,8 +65,8 @@
       },
       {
         "endLine": 30,
-        "file": "?",
-        "id": "sym:9:utils::Logger",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:class:utils::Logger:15",
         "kind": "class",
         "kindLabel": "Class",
         "line": 15,
@@ -66,8 +76,8 @@
       {
         "endLine": 17,
         "exported": true,
-        "file": "?",
-        "id": "sym:10:utils::Logger::Logger",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:methodDeclaration:utils::Logger::Logger:17",
         "kind": "methodDeclaration",
         "kindLabel": "methodDeclaration",
         "line": 17,
@@ -77,8 +87,8 @@
       {
         "endLine": 18,
         "exported": true,
-        "file": "?",
-        "id": "sym:11:utils::Logger::Logger",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:methodDeclaration:utils::Logger::Logger:18",
         "kind": "methodDeclaration",
         "kindLabel": "methodDeclaration",
         "line": 18,
@@ -88,8 +98,8 @@
       {
         "endLine": 19,
         "exported": true,
-        "file": "?",
-        "id": "sym:12:utils::Logger::~Logger",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:methodDeclaration:utils::Logger::~Logger:19",
         "kind": "methodDeclaration",
         "kindLabel": "methodDeclaration",
         "line": 19,
@@ -99,8 +109,8 @@
       {
         "endLine": 24,
         "exported": true,
-        "file": "?",
-        "id": "sym:13:utils::Logger::enable",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:globalVariable:utils::Logger::enable:24",
         "kind": "globalVariable",
         "kindLabel": "globalVariable",
         "line": 24,
@@ -110,8 +120,8 @@
       {
         "endLine": 25,
         "exported": true,
-        "file": "?",
-        "id": "sym:14:utils::Logger::disable",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:globalVariable:utils::Logger::disable:25",
         "kind": "globalVariable",
         "kindLabel": "globalVariable",
         "line": 25,
@@ -120,8 +130,8 @@
       },
       {
         "endLine": 29,
-        "file": "?",
-        "id": "sym:15:utils::Logger::enabled_",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:globalVariable:utils::Logger::enabled_:29",
         "kind": "globalVariable",
         "kindLabel": "globalVariable",
         "line": 29,
@@ -130,8 +140,8 @@
       },
       {
         "endLine": 32,
-        "file": "?",
-        "id": "sym:16:utils::initialize_logging",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:functionDeclaration:utils::initialize_logging:32",
         "kind": "functionDeclaration",
         "kindLabel": "functionDeclaration",
         "line": 32,
@@ -140,8 +150,8 @@
       },
       {
         "endLine": 3,
-        "file": "?",
-        "id": "sym:17:MATH_UTILS_HPP",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:macroDefinition:MATH_UTILS_HPP:2",
         "kind": "macroDefinition",
         "kindLabel": "macroDefinition",
         "line": 2,
@@ -150,8 +160,8 @@
       },
       {
         "endLine": 17,
-        "file": "?",
-        "id": "sym:18:utils::MathUtils",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:class:utils::MathUtils:8",
         "kind": "class",
         "kindLabel": "Class",
         "line": 8,
@@ -161,8 +171,8 @@
       {
         "endLine": 10,
         "exported": true,
-        "file": "?",
-        "id": "sym:19:utils::MathUtils::add",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:globalVariable:utils::MathUtils::add:10",
         "kind": "globalVariable",
         "kindLabel": "globalVariable",
         "line": 10,
@@ -172,8 +182,8 @@
       {
         "endLine": 11,
         "exported": true,
-        "file": "?",
-        "id": "sym:20:utils::MathUtils::multiply",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:globalVariable:utils::MathUtils::multiply:11",
         "kind": "globalVariable",
         "kindLabel": "globalVariable",
         "line": 11,
@@ -182,8 +192,8 @@
       },
       {
         "endLine": 24,
-        "file": "?",
-        "id": "sym:21:utils::Point",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:struct:utils::Point:19",
         "kind": "struct",
         "kindLabel": "Struct",
         "line": 19,
@@ -192,8 +202,8 @@
       },
       {
         "endLine": 31,
-        "file": "?",
-        "id": "sym:22:utils::Operation",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:enumClass:utils::Operation:26",
         "kind": "enumClass",
         "kindLabel": "enumClass",
         "line": 26,
@@ -202,8 +212,8 @@
       },
       {
         "endLine": 33,
-        "file": "?",
-        "id": "sym:23:utils::apply_operation",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:functionDeclaration:utils::apply_operation:33",
         "kind": "functionDeclaration",
         "kindLabel": "functionDeclaration",
         "line": 33,
@@ -212,8 +222,8 @@
       },
       {
         "endLine": 35,
-        "file": "?",
-        "id": "sym:24:utils::MathFunc",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:usingAlias:utils::MathFunc:35",
         "kind": "usingAlias",
         "kindLabel": "usingAlias",
         "line": 35,
@@ -222,78 +232,78 @@
       },
       {
         "endLine": 8,
-        "file": "?",
-        "id": "sym:25:utils::Logger",
-        "kind": "functionDefinition",
-        "kindLabel": "functionDefinition",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:constructorDefinition:utils::Logger::Logger():8",
+        "kind": "constructorDefinition",
+        "kindLabel": "constructorDefinition",
         "line": 8,
-        "name": "Logger",
+        "name": "Logger()",
         "visibility": "default"
       },
       {
         "endLine": 10,
-        "file": "?",
-        "id": "sym:26:utils::Logger",
-        "kind": "functionDefinition",
-        "kindLabel": "functionDefinition",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:constructorDefinition:utils::Logger::Logger():10",
+        "kind": "constructorDefinition",
+        "kindLabel": "constructorDefinition",
         "line": 10,
-        "name": "Logger",
+        "name": "Logger()",
         "visibility": "default"
       },
       {
         "endLine": 14,
-        "file": "?",
-        "id": "sym:27:utils::~Logger",
-        "kind": "functionDefinition",
-        "kindLabel": "functionDefinition",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:destructorDefinition:utils::Logger::~Logger():12",
+        "kind": "destructorDefinition",
+        "kindLabel": "destructorDefinition",
         "line": 12,
-        "name": "~Logger",
+        "name": "~Logger()",
         "visibility": "default"
       },
       {
         "endLine": 19,
-        "file": "?",
-        "id": "sym:28:utils::log",
-        "kind": "functionDefinition",
-        "kindLabel": "functionDefinition",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::log:16",
+        "kind": "methodDefinition",
+        "kindLabel": "methodDefinition",
         "line": 16,
         "name": "log",
         "visibility": "default"
       },
       {
         "endLine": 23,
-        "file": "?",
-        "id": "sym:29:utils::set_level",
-        "kind": "functionDefinition",
-        "kindLabel": "functionDefinition",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::set_level:21",
+        "kind": "methodDefinition",
+        "kindLabel": "methodDefinition",
         "line": 21,
         "name": "set_level",
         "visibility": "default"
       },
       {
         "endLine": 27,
-        "file": "?",
-        "id": "sym:30:utils::enable",
-        "kind": "functionDefinition",
-        "kindLabel": "functionDefinition",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::enable:25",
+        "kind": "methodDefinition",
+        "kindLabel": "methodDefinition",
         "line": 25,
         "name": "enable",
         "visibility": "default"
       },
       {
         "endLine": 31,
-        "file": "?",
-        "id": "sym:31:utils::disable",
-        "kind": "functionDefinition",
-        "kindLabel": "functionDefinition",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::disable:29",
+        "kind": "methodDefinition",
+        "kindLabel": "methodDefinition",
         "line": 29,
         "name": "disable",
         "visibility": "default"
       },
       {
         "endLine": 37,
-        "file": "?",
-        "id": "sym:32:utils::initialize_logging",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:functionDefinition:utils::initialize_logging:33",
         "kind": "functionDefinition",
         "kindLabel": "functionDefinition",
         "line": 33,
@@ -302,8 +312,8 @@
       },
       {
         "endLine": 32,
-        "file": "?",
-        "id": "sym:33:main",
+        "file": "src/main.cpp",
+        "id": "cpp:sym:src/main.cpp:functionDefinition:main:7",
         "kind": "functionDefinition",
         "kindLabel": "functionDefinition",
         "line": 7,
@@ -312,48 +322,48 @@
       },
       {
         "endLine": 9,
-        "file": "?",
-        "id": "sym:34:utils::add",
-        "kind": "functionDefinition",
-        "kindLabel": "functionDefinition",
+        "file": "src/math_utils.cpp",
+        "id": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::add:7",
+        "kind": "methodDefinition",
+        "kindLabel": "methodDefinition",
         "line": 7,
         "name": "add",
         "visibility": "default"
       },
       {
         "endLine": 13,
-        "file": "?",
-        "id": "sym:35:utils::multiply",
-        "kind": "functionDefinition",
-        "kindLabel": "functionDefinition",
+        "file": "src/math_utils.cpp",
+        "id": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::multiply:11",
+        "kind": "methodDefinition",
+        "kindLabel": "methodDefinition",
         "line": 11,
         "name": "multiply",
         "visibility": "default"
       },
       {
         "endLine": 17,
-        "file": "?",
-        "id": "sym:36:utils::compute",
-        "kind": "functionDefinition",
-        "kindLabel": "functionDefinition",
+        "file": "src/math_utils.cpp",
+        "id": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::compute:15",
+        "kind": "methodDefinition",
+        "kindLabel": "methodDefinition",
         "line": 15,
         "name": "compute",
         "visibility": "default"
       },
       {
         "endLine": 21,
-        "file": "?",
-        "id": "sym:37:utils::distance",
-        "kind": "functionDefinition",
-        "kindLabel": "functionDefinition",
+        "file": "src/math_utils.cpp",
+        "id": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::Point::distance:19",
+        "kind": "methodDefinition",
+        "kindLabel": "methodDefinition",
         "line": 19,
         "name": "distance",
         "visibility": "default"
       },
       {
         "endLine": 35,
-        "file": "?",
-        "id": "sym:38:utils::apply_operation",
+        "file": "src/math_utils.cpp",
+        "id": "cpp:sym:src/math_utils.cpp:functionDefinition:utils::apply_operation:23",
         "kind": "functionDefinition",
         "kindLabel": "functionDefinition",
         "line": 23,
@@ -362,8 +372,8 @@
       },
       {
         "endLine": 40,
-        "file": "?",
-        "id": "sym:39:utils::internal_helper",
+        "file": "src/math_utils.cpp",
+        "id": "cpp:sym:src/math_utils.cpp:functionDefinition:utils::internal_helper:38",
         "kind": "functionDefinition",
         "kindLabel": "functionDefinition",
         "line": 38,
@@ -371,19 +381,45 @@
         "visibility": "default"
       }
     ],
-    "topFiles": [],
+    "topFiles": [
+      {
+        "path": "include/logger.hpp",
+        "reason": "highest-symbol-count",
+        "symbolCount": 10
+      },
+      {
+        "path": "include/math_utils.hpp",
+        "reason": "highest-symbol-count",
+        "symbolCount": 8
+      },
+      {
+        "path": "src/logger.cpp",
+        "reason": "highest-symbol-count",
+        "symbolCount": 8
+      },
+      {
+        "path": "src/math_utils.cpp",
+        "reason": "highest-symbol-count",
+        "symbolCount": 6
+      },
+      {
+        "path": "src/main.cpp",
+        "reason": "highest-symbol-count",
+        "symbolCount": 1
+      }
+    ],
     "totalSourceFiles": 3,
     "totalSymbols": 33,
     "truncated": false
   },
-  "generatedAt": "2026-09-13T03:40:55Z",
+  "generatedAt": "2026-12-30T08:10:56Z",
   "generatedFrom": {
     "generationMethod": "cli-format-webui-snapshot",
     "runtimeVerified": false,
     "snapshotSchema": "webui.snapshot.v1",
     "staticAnalysis": true,
     "tool": "CodeLattice",
-    "toolVersion": "0.17.0-beta.2"
+    "toolVersion": "0.17.0-beta.3"
   },
   "graph": {
     "cautions": [
@@ -425,333 +461,351 @@
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:e0c1dd60f7dedf7bee70c0025cc7e9afef5e31dba044e1651039ccce5f37dd70",
+        "relationKey": "rel:sha256:033548d458dfa3a53b6b015941407e1d36e993578c88401345fa1b03898d6c01",
         "source": "file:4:include/logger.hpp",
-        "target": "sym:7:LOGGER_HPP"
+        "target": "cpp:sym:include/logger.hpp:macroDefinition:LOGGER_HPP:2"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:f5e3a0fd3958bd74a86d50559e68fab6220898f07b9aeabd36be09ede1be9d5e",
+        "relationKey": "rel:sha256:0911c5b2fb79c37f2ac2ecc9b2cfcc8ddb692f3d878baca3aec8dddb86f9c890",
         "source": "file:4:include/logger.hpp",
-        "target": "sym:8:utils::LogLevel"
+        "target": "cpp:sym:include/logger.hpp:enum:utils::LogLevel:8"
       },
       {
         "kind": "related",
-        "relationKey": "rel:sha256:30a1e3e1938b9f3189ca29d1682d96e56aa6d0d61831f7e388caf3830b7914fa",
+        "relationKey": "rel:sha256:0f97e22adb5ee1f259cee1d54c46fea6405667fb3fc9cc394e0eee70d9e4570a",
         "source": "ns:6:utils",
-        "target": "sym:8:utils::LogLevel"
+        "target": "cpp:sym:include/logger.hpp:enum:utils::LogLevel:8"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:e36c693b71abd5a37929c30c789fe40f1b44b9d443e1e58cdd3f82053c844762",
+        "relationKey": "rel:sha256:e30b83aa56a045ffd353147d345e8470cd055beda3987ce1ca801320ee4c66c9",
         "source": "file:4:include/logger.hpp",
-        "target": "sym:9:utils::Logger"
+        "target": "cpp:sym:include/logger.hpp:class:utils::Logger:15"
       },
       {
         "kind": "related",
-        "relationKey": "rel:sha256:ee18e51c4870b78ec0b8808a262f34514ad73feba5188b381aa1882a21c3ad88",
+        "relationKey": "rel:sha256:944fd7e9b0cce2030c969549f123d1a90d1d33e9bf8c97c679b755c635fd52f3",
         "source": "ns:6:utils",
-        "target": "sym:9:utils::Logger"
+        "target": "cpp:sym:include/logger.hpp:class:utils::Logger:15"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:9b8b949d6fdb54bd7d8372c2d6bc9d4fd1b18a53073d577b0b8fa2732981d17d",
+        "relationKey": "rel:sha256:8955ad7430c0a9c837e0fc3b1e2f691689b9d1de1ec7130723e1cc63b614007a",
         "source": "file:4:include/logger.hpp",
-        "target": "sym:10:utils::Logger::Logger"
+        "target": "cpp:sym:include/logger.hpp:methodDeclaration:utils::Logger::Logger:17"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:6585bacc4652db3d6c6011f5340bc5d9447ed17b75d10f7906661b7bc0f0b6d5",
+        "relationKey": "rel:sha256:f4c2f9793a12557ecba5d6a40821bffb86bd06c1110e0511e69ec3894997b976",
         "source": "file:4:include/logger.hpp",
-        "target": "sym:11:utils::Logger::Logger"
+        "target": "cpp:sym:include/logger.hpp:methodDeclaration:utils::Logger::Logger:18"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:d8b56f8aba7f514dfa1e7d785cbd0df84e71142712d032ab0730a746bca1f856",
+        "relationKey": "rel:sha256:3b97d4e013c56c48dc1948bc79cbbf5adae423ae8a8bb64253193ea1f0728a2f",
         "source": "file:4:include/logger.hpp",
-        "target": "sym:12:utils::Logger::~Logger"
+        "target": "cpp:sym:include/logger.hpp:methodDeclaration:utils::Logger::~Logger:19"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:7887522386918dabf43d976ccb033926314c0685a5c9c5b3995b9d116b5dac24",
+        "relationKey": "rel:sha256:8aa53d5eb53bf803f64617f2291240c3ea24fb0adbdd8db3bea83a444ed8fa2e",
         "source": "file:4:include/logger.hpp",
-        "target": "sym:13:utils::Logger::enable"
+        "target": "cpp:sym:include/logger.hpp:globalVariable:utils::Logger::enable:24"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:52ad5b751c3bafdfd212fedfd7b96c0cfc1bd23d9b6c0c268b2b2ddb8e8b1d9d",
+        "relationKey": "rel:sha256:d2ee0a20d38ee095ab582cf3d2eecc3b164756406114dd27eacdf6ebd471257b",
         "source": "file:4:include/logger.hpp",
-        "target": "sym:14:utils::Logger::disable"
+        "target": "cpp:sym:include/logger.hpp:globalVariable:utils::Logger::disable:25"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:f92953461a884ef14302b480fcfd8d6d268264caa211a73b9cbf4293796e7965",
+        "relationKey": "rel:sha256:00df96e1601d4fc38a54b852640a67ded02c2e876d4212349b69bc7aa1a1bb0d",
         "source": "file:4:include/logger.hpp",
-        "target": "sym:15:utils::Logger::enabled_"
+        "target": "cpp:sym:include/logger.hpp:globalVariable:utils::Logger::enabled_:29"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:f6cbeddfd7a58fb37c027cac2e9c426a57fa01b41ceffd281305f6d9530fc557",
+        "relationKey": "rel:sha256:17ab8d777fa6659ec6e75a55517c2fbdd60676b45de3ff2f69b1d949d995d952",
         "source": "file:4:include/logger.hpp",
-        "target": "sym:16:utils::initialize_logging"
+        "target": "cpp:sym:include/logger.hpp:functionDeclaration:utils::initialize_logging:32"
       },
       {
         "kind": "related",
-        "relationKey": "rel:sha256:7a1c7a041450f9c04edc3410ba7b2be13742107dedf2e5e9b20600e6f26c15bc",
+        "relationKey": "rel:sha256:813d68b15fdfeb6965122392521ecd7bd110f89554e9f3a733cb505cd1508565",
         "source": "ns:6:utils",
-        "target": "sym:16:utils::initialize_logging"
+        "target": "cpp:sym:include/logger.hpp:functionDeclaration:utils::initialize_logging:32"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:688c01aeedeb360a1cd471496d201763000ee2f6324eb72efd8b60a5906119b1",
+        "relationKey": "rel:sha256:812abb67e01552ca6cae0cf228a3d2f3e1e320ea847794df4616828a03671bfc",
         "source": "file:5:include/math_utils.hpp",
-        "target": "sym:17:MATH_UTILS_HPP"
+        "target": "cpp:sym:include/math_utils.hpp:macroDefinition:MATH_UTILS_HPP:2"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:5a567c4a572ca34dbae4ff35c44b5b175f7b08540635af128212aeb4530d97c1",
+        "relationKey": "rel:sha256:58c8c7c8abefe9f4813e5f7a843043765641a95f4b13ec1151d5b1654311ffd8",
         "source": "file:5:include/math_utils.hpp",
-        "target": "sym:18:utils::MathUtils"
+        "target": "cpp:sym:include/math_utils.hpp:class:utils::MathUtils:8"
       },
       {
         "kind": "related",
-        "relationKey": "rel:sha256:a99eb1dacedbb5a4f584b72156908180c1d0a25e994d5adccd88dce59e0d819d",
+        "relationKey": "rel:sha256:aac92ceb438cf48f02da971d598e8df77a2ce4a4ab3a736df1fee01f548ead9e",
         "source": "ns:6:utils",
-        "target": "sym:18:utils::MathUtils"
+        "target": "cpp:sym:include/math_utils.hpp:class:utils::MathUtils:8"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:caff74673bdaee763b8f2372960a3bb4f75003bfa198eb368ae7a9bb538570e7",
+        "relationKey": "rel:sha256:a13e575ecf3f35d032973b0c4a1c6ae4c06c17eb4d832434eb361e35badd029d",
         "source": "file:5:include/math_utils.hpp",
-        "target": "sym:19:utils::MathUtils::add"
+        "target": "cpp:sym:include/math_utils.hpp:globalVariable:utils::MathUtils::add:10"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:7ea74b0e15196768728987177878b7291c184fc3127b0b6ae1a09313086097a0",
+        "relationKey": "rel:sha256:268f5fa51443ada6ef01879f9423a275efbeb5a5e642032ea519da92042b1d50",
         "source": "file:5:include/math_utils.hpp",
-        "target": "sym:20:utils::MathUtils::multiply"
+        "target": "cpp:sym:include/math_utils.hpp:globalVariable:utils::MathUtils::multiply:11"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:73e793d94ee6b8a82ace81883a456f19f230074e7500d6e45243ff4e29312c84",
+        "relationKey": "rel:sha256:91a8f0f6a01967777c07de5385deffaacebc5cd1b7ab53910a3ae81901c956d0",
         "source": "file:5:include/math_utils.hpp",
-        "target": "sym:21:utils::Point"
+        "target": "cpp:sym:include/math_utils.hpp:struct:utils::Point:19"
       },
       {
         "kind": "related",
-        "relationKey": "rel:sha256:7b961bf6689bc0b8440031ecbfa0141bc2789953adcb1ef4e715afc99013ac00",
+        "relationKey": "rel:sha256:97465b4088dfb0651b8ffd06633111ca2f29a57c7c6af94308dd770484f6d065",
         "source": "ns:6:utils",
-        "target": "sym:21:utils::Point"
+        "target": "cpp:sym:include/math_utils.hpp:struct:utils::Point:19"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:f9372a8732940f1192ae83f79f6b8d01d394e62dc0ded4b3f352881e21d5ad75",
+        "relationKey": "rel:sha256:ee91403d0f82de04928069c9b991dc19d2c198245cb33241b4d2bc84e2c5067a",
         "source": "file:5:include/math_utils.hpp",
-        "target": "sym:22:utils::Operation"
+        "target": "cpp:sym:include/math_utils.hpp:enumClass:utils::Operation:26"
       },
       {
         "kind": "related",
-        "relationKey": "rel:sha256:5ad941c2abb0d1b7e315f6d29c62920a1899b62e8d9ca6bfb4d45bb8397810e6",
+        "relationKey": "rel:sha256:8e935cd2f1bd06113fc03c534fdd7dda2d42dabca6399e97cc147dc6121b3215",
         "source": "ns:6:utils",
-        "target": "sym:22:utils::Operation"
+        "target": "cpp:sym:include/math_utils.hpp:enumClass:utils::Operation:26"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:9cba9eac41dda89d7c1c0eefe6724e4ca8d1765d6ba605fb8dd8808199dc0638",
+        "relationKey": "rel:sha256:2839789e1c6d4dd2afc7f3f6926cc4b2ed9ce66f5122d7c21c5b856a6b589db1",
         "source": "file:5:include/math_utils.hpp",
-        "target": "sym:23:utils::apply_operation"
+        "target": "cpp:sym:include/math_utils.hpp:functionDeclaration:utils::apply_operation:33"
       },
       {
         "kind": "related",
-        "relationKey": "rel:sha256:e3c3866d04ac6cbb3254b86076986a5ef0519e2dfff46374653a33aeaeade04b",
+        "relationKey": "rel:sha256:08d83d9e8192a3501ea75fc60a1d8346c801e69f514867cdefb37eedafad04e5",
         "source": "ns:6:utils",
-        "target": "sym:23:utils::apply_operation"
+        "target": "cpp:sym:include/math_utils.hpp:functionDeclaration:utils::apply_operation:33"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:c3942542102853ebe337936224b12a4fa09b1f64ee2f0a68c10a7f87d48707c0",
+        "relationKey": "rel:sha256:f005a37cd316e67154cdf66c84d010130a4996f29c7ca5e9594f2a13b96b92c4",
         "source": "file:5:include/math_utils.hpp",
-        "target": "sym:24:utils::MathFunc"
+        "target": "cpp:sym:include/math_utils.hpp:usingAlias:utils::MathFunc:35"
       },
       {
         "kind": "related",
-        "relationKey": "rel:sha256:cf3a7d4f65319c6030799aefb677a96d277e3f1d3fc61cd2da504c2a5d64e6ab",
+        "relationKey": "rel:sha256:4a3418a43f38c36c79aa75fea09377a632ca2cc17b8a6906ca8844d92a2f326f",
         "source": "ns:6:utils",
-        "target": "sym:24:utils::MathFunc"
+        "target": "cpp:sym:include/math_utils.hpp:usingAlias:utils::MathFunc:35"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:4d362d8ea0eb9bdb1580eb1e88a114b656b720e31cd7aa18eb07c9284a43c421",
+        "relationKey": "rel:sha256:255e856c98fb9a54d0940b8a2a3c464cfc13e876f2cc8f14230b6e669e5bf19d",
         "source": "file:1:src/logger.cpp",
-        "target": "sym:25:utils::Logger"
-      },
-      {
-        "kind": "related",
-        "relationKey": "rel:sha256:512fb5be7fbccdd35cfabfb027f0d1154e7c084c168d19be4a15457909c7ef8b",
-        "source": "ns:6:utils",
-        "target": "sym:25:utils::Logger"
+        "target": "cpp:sym:src/logger.cpp:constructorDefinition:utils::Logger::Logger():8"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:25bbb1c131cd2b003c89817aac57a34032998089a687b78ff6dd04d2c707b120",
+        "relationKey": "rel:sha256:3fb8eb67c305fcbe4d212fd74dde56cde20c9644d40f9dac6e520b4af8516fd9",
         "source": "file:1:src/logger.cpp",
-        "target": "sym:26:utils::Logger"
-      },
-      {
-        "kind": "related",
-        "relationKey": "rel:sha256:ae2c0f8cbc3745ca2a36c7d8f6c9d3412916fb3316b9681c5420dab08e999466",
-        "source": "ns:6:utils",
-        "target": "sym:26:utils::Logger"
+        "target": "cpp:sym:src/logger.cpp:constructorDefinition:utils::Logger::Logger():10"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:1916a1ac4572ed78cac2d3b7a2274afa97cd015583cfbcfa63a143c6e3fe77f3",
+        "relationKey": "rel:sha256:9108978ea214d8d893a5dc6b5e4cc107088eee36e3a8c8532dc1194c7314a6b0",
         "source": "file:1:src/logger.cpp",
-        "target": "sym:27:utils::~Logger"
-      },
-      {
-        "kind": "related",
-        "relationKey": "rel:sha256:c1656d0fd4cad259525a337d6871cb480efa54d21963e20d59a89707c315a792",
-        "source": "ns:6:utils",
-        "target": "sym:27:utils::~Logger"
+        "target": "cpp:sym:src/logger.cpp:destructorDefinition:utils::Logger::~Logger():12"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:76cc9f3e25b06b938c8d289176b77d411240f10ec61014c9eeb0fc722672a394",
+        "relationKey": "rel:sha256:218d924b733123ed090d1f49a5ff8059725256e2f995f9dcacaf8e11757d26bf",
         "source": "file:1:src/logger.cpp",
-        "target": "sym:28:utils::log"
-      },
-      {
-        "kind": "related",
-        "relationKey": "rel:sha256:080b790ab2857d2f5826214bb10ba7c1606ce89831dd1fe59f322b38c43a11fd",
-        "source": "ns:6:utils",
-        "target": "sym:28:utils::log"
+        "target": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::log:16"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:bd3b7cf409791e1c77d790d3ee82eb58bf69c2832c06de7a8e6a7c71bd13455a",
+        "relationKey": "rel:sha256:57232035fd44fe008ba3767de3ce51f4a70fd8a96b072c70b40ee73cb4e4c803",
         "source": "file:1:src/logger.cpp",
-        "target": "sym:29:utils::set_level"
-      },
-      {
-        "kind": "related",
-        "relationKey": "rel:sha256:aa3c639b6f6a07b58a919ee4aaa9d4d167c6cc3dab52015d4297309c9ee8ebc5",
-        "source": "ns:6:utils",
-        "target": "sym:29:utils::set_level"
+        "target": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::set_level:21"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:2750f412e904a410c06f9e549af90ceeaaef127f8f373ed7a51d5dbe2b171ba7",
+        "relationKey": "rel:sha256:3646f67e02b489e9e8d3c8dfc50075fdad94d43cf524daf61d61f774b563c5f7",
         "source": "file:1:src/logger.cpp",
-        "target": "sym:30:utils::enable"
-      },
-      {
-        "kind": "related",
-        "relationKey": "rel:sha256:4e6de62f0bb938c5c0b9bae6416060df8e5087c670e12164324943530437bfdd",
-        "source": "ns:6:utils",
-        "target": "sym:30:utils::enable"
+        "target": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::enable:25"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:1f42ddc187b2dadf3e63a5e513b81778d472d633615f1059f46dadb98082efe3",
+        "relationKey": "rel:sha256:f7e1320a86ac5cbb0631e7c9f4c3201a6df84fc5df95ff900b04fc2bb7ca15a0",
         "source": "file:1:src/logger.cpp",
-        "target": "sym:31:utils::disable"
-      },
-      {
-        "kind": "related",
-        "relationKey": "rel:sha256:9390ac53bd0c836fbc7c95f8e85fd81b5c09c8353a627fea0c52904ab4da03d1",
-        "source": "ns:6:utils",
-        "target": "sym:31:utils::disable"
+        "target": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::disable:29"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:247fec3c20848314d658b2831f77446595737ce9871d75154f732706cba83fec",
+        "relationKey": "rel:sha256:04b497751928de372de98b04bf274e4d9f6538f746d03790babbefc0c32db82d",
         "source": "file:1:src/logger.cpp",
-        "target": "sym:32:utils::initialize_logging"
+        "target": "cpp:sym:src/logger.cpp:functionDefinition:utils::initialize_logging:33"
       },
       {
         "kind": "related",
-        "relationKey": "rel:sha256:e03e7687a983315e17c162f487552a59a753caca2c14236c51aa7a4e45aa815c",
+        "relationKey": "rel:sha256:eff769542d77209568dccd28cc1d8ed8a2dce2bf4e14b4fc4470ffd1755e6b74",
         "source": "ns:6:utils",
-        "target": "sym:32:utils::initialize_logging"
+        "target": "cpp:sym:src/logger.cpp:functionDefinition:utils::initialize_logging:33"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:5aa9d228c49ba1b81c592e440bf7835c3d663c2f228d5378c017454794ac9e4c",
+        "relationKey": "rel:sha256:c64a1a84ffeab23f613f2b73e46349f32325a3ab263042b99c4e12868a8862bc",
         "source": "file:2:src/main.cpp",
-        "target": "sym:33:main"
+        "target": "cpp:sym:src/main.cpp:functionDefinition:main:7"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:65a0386562c32b611daf2ae11a4a6a04dd9b97e2f2f93af3d788cf53572fdb76",
+        "relationKey": "rel:sha256:e5842383b75cb027e9a75b87c75928a5060311acf2b097a8c464a4904fc1454d",
         "source": "file:3:src/math_utils.cpp",
-        "target": "sym:34:utils::add"
-      },
-      {
-        "kind": "related",
-        "relationKey": "rel:sha256:9d17530da61eb552b8d17a5d0e073abab4043bfc3372930aed556b63a3853dca",
-        "source": "ns:6:utils",
-        "target": "sym:34:utils::add"
+        "target": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::add:7"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:5bd77e9cf5c3ca98f81699884febf85c55ebd3ecbbd312e3d4ad983495fda927",
+        "relationKey": "rel:sha256:cfbaee1d0eed3cc112062f445f83f79aa666abf051b26c2de0a90a2c1db15b6f",
         "source": "file:3:src/math_utils.cpp",
-        "target": "sym:35:utils::multiply"
-      },
-      {
-        "kind": "related",
-        "relationKey": "rel:sha256:29d4a543e902dc5f8b62997c0aee9ca1581002f517a9ad108072a5ecc4b5fd82",
-        "source": "ns:6:utils",
-        "target": "sym:35:utils::multiply"
+        "target": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::multiply:11"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:cbab1a7f24f42191d20ff586fce8c32a60ec1062399611f673d8215c2daeffdc",
+        "relationKey": "rel:sha256:cf0d02811f79ed13007f340273e561eefd76aa20bbf24e7a2133f41119bdb3a6",
         "source": "file:3:src/math_utils.cpp",
-        "target": "sym:36:utils::compute"
-      },
-      {
-        "kind": "related",
-        "relationKey": "rel:sha256:0bbaf75ab5fd0236da313503f707d57e0876ef5545cd0d549c10f9e539c1b595",
-        "source": "ns:6:utils",
-        "target": "sym:36:utils::compute"
+        "target": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::compute:15"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:14403e8c1e5f34eb2a1886922112acfb36369f8c8f948661bfb86d7ec61bc37e",
+        "relationKey": "rel:sha256:47aa1e2be6cb2f4d7d1e161c3ac2fa9caca52ed13ec3594d1b6db29ec587e2b6",
         "source": "file:3:src/math_utils.cpp",
-        "target": "sym:37:utils::distance"
-      },
-      {
-        "kind": "related",
-        "relationKey": "rel:sha256:f01627d35b1ab8c8787efd36fafae687f349641c0bf82dc3a957ef240fc2d9a1",
-        "source": "ns:6:utils",
-        "target": "sym:37:utils::distance"
+        "target": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::Point::distance:19"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:f720d40e32400ee159a63b12a03c976f09fdc526b5ad61954d660e0b6693c77c",
+        "relationKey": "rel:sha256:e409106fc9d9becfdb630a29d2f425900012dec63c35077b406410af53340da7",
         "source": "file:3:src/math_utils.cpp",
-        "target": "sym:38:utils::apply_operation"
+        "target": "cpp:sym:src/math_utils.cpp:functionDefinition:utils::apply_operation:23"
       },
       {
         "kind": "related",
-        "relationKey": "rel:sha256:86270a0eb04d5bc7397cdaa69ec94ff85582865adcc322b2ab13a2848161ae11",
+        "relationKey": "rel:sha256:f24e2c21ab3ef13e5207201fdf5f2760d6f30c9e3305246205ec121388008f2a",
         "source": "ns:6:utils",
-        "target": "sym:38:utils::apply_operation"
+        "target": "cpp:sym:src/math_utils.cpp:functionDefinition:utils::apply_operation:23"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:a28efe09409308bca73876a185fc1e874e0d4a9b36e59baf6ccf762b544e417d",
+        "relationKey": "rel:sha256:4b10974ee68bab340390fd064f9b0e7510956822f1a14704aa413f9006596f15",
         "source": "file:3:src/math_utils.cpp",
-        "target": "sym:39:utils::internal_helper"
+        "target": "cpp:sym:src/math_utils.cpp:functionDefinition:utils::internal_helper:38"
       },
       {
         "kind": "related",
-        "relationKey": "rel:sha256:19f0e34a023496182329e1ba301322a4515eddb370e7de9b5b2156cf551782f0",
+        "relationKey": "rel:sha256:75d5f8cec56d26381f356bf05384d43463b12b571f5048f7489e02532e3f42b5",
         "source": "ns:6:utils",
-        "target": "sym:39:utils::internal_helper"
+        "target": "cpp:sym:src/math_utils.cpp:functionDefinition:utils::internal_helper:38"
+      },
+      {
+        "kind": "related",
+        "relationKey": "rel:sha256:7ef1ff3505e706cb9d1c2f459812e1407d1d2a3a1caf97b592613dc92b9ba291",
+        "source": "cpp:sym:include/logger.hpp:class:utils::Logger:15",
+        "target": "cpp:sym:include/logger.hpp:methodDeclaration:utils::Logger::Logger:17"
+      },
+      {
+        "kind": "related",
+        "relationKey": "rel:sha256:37f551ad89560f8ae8e266247bfd107ea57a88439181000e25a03c33cbcd1150",
+        "source": "cpp:sym:include/logger.hpp:class:utils::Logger:15",
+        "target": "cpp:sym:include/logger.hpp:methodDeclaration:utils::Logger::Logger:18"
+      },
+      {
+        "kind": "related",
+        "relationKey": "rel:sha256:3a75dd7f97033ecb2f3c291d95689b88d35362fc82c6979a0f91c217e5522c67",
+        "source": "cpp:sym:include/logger.hpp:class:utils::Logger:15",
+        "target": "cpp:sym:include/logger.hpp:methodDeclaration:utils::Logger::~Logger:19"
+      },
+      {
+        "kind": "related",
+        "relationKey": "rel:sha256:23b2254830512123d46f9a3fcf2dc8b23585198b46a6808bb5050b91eeae0b91",
+        "source": "cpp:sym:include/logger.hpp:class:utils::Logger:15",
+        "target": "cpp:sym:src/logger.cpp:constructorDefinition:utils::Logger::Logger():8"
+      },
+      {
+        "kind": "related",
+        "relationKey": "rel:sha256:b65f22f0c5e3f2ee4748dea1afc85600b6f100ed0cd661afccea2bdb2d184b2b",
+        "source": "cpp:sym:include/logger.hpp:class:utils::Logger:15",
+        "target": "cpp:sym:src/logger.cpp:constructorDefinition:utils::Logger::Logger():10"
+      },
+      {
+        "kind": "related",
+        "relationKey": "rel:sha256:68fcb5c9c8ed6deadc5ae643c91c4ac77e7e6040ed5d909bd8840d2d1a418d3a",
+        "source": "cpp:sym:include/logger.hpp:class:utils::Logger:15",
+        "target": "cpp:sym:src/logger.cpp:destructorDefinition:utils::Logger::~Logger():12"
+      },
+      {
+        "kind": "related",
+        "relationKey": "rel:sha256:9997db0c062648f4237c4189b92b73aa4bb223afca2b045d46882cad209e75e9",
+        "source": "cpp:sym:include/logger.hpp:class:utils::Logger:15",
+        "target": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::log:16"
+      },
+      {
+        "kind": "related",
+        "relationKey": "rel:sha256:e99bb9cda1fa3b44e83cecba31f7104e60a47d06cd310b1141587077c74134e7",
+        "source": "cpp:sym:include/logger.hpp:class:utils::Logger:15",
+        "target": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::set_level:21"
+      },
+      {
+        "kind": "related",
+        "relationKey": "rel:sha256:1cb958188c64c50d85294ff018146672edee770e396d55e16ba9c919d919dae5",
+        "source": "cpp:sym:include/logger.hpp:class:utils::Logger:15",
+        "target": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::enable:25"
+      },
+      {
+        "kind": "related",
+        "relationKey": "rel:sha256:d37495090f47d9ffe826409ea2401e12d6fefb2196aa7f189cb393ad80d0b0c6",
+        "source": "cpp:sym:include/logger.hpp:class:utils::Logger:15",
+        "target": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::disable:29"
+      },
+      {
+        "kind": "related",
+        "relationKey": "rel:sha256:328976e6e026eb231b6834413ca493d478ff3ce9872191e774c411a7b074f41f",
+        "source": "cpp:sym:include/math_utils.hpp:class:utils::MathUtils:8",
+        "target": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::add:7"
+      },
+      {
+        "kind": "related",
+        "relationKey": "rel:sha256:3143d847f0293d16900bba6bd1cc4f76dbe7701b81e2e6fadc462232637bf0e7",
+        "source": "cpp:sym:include/math_utils.hpp:class:utils::MathUtils:8",
+        "target": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::multiply:11"
+      },
+      {
+        "kind": "related",
+        "relationKey": "rel:sha256:ebde529da38b5b44f92c33919a9907fcb6a77c91065e68596d7a717dad5d3e5f",
+        "source": "cpp:sym:include/math_utils.hpp:class:utils::MathUtils:8",
+        "target": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::compute:15"
+      },
+      {
+        "kind": "related",
+        "relationKey": "rel:sha256:af77c08573e8b80c2eb9b4455857a48d87ed983b792f012cb41dd8428ceb8e32",
+        "source": "cpp:sym:include/math_utils.hpp:struct:utils::Point:19",
+        "target": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::Point::distance:19"
       },
       {
         "confidence": 0.6,
@@ -796,98 +850,98 @@
       {
         "confidence": 0.9,
         "kind": "calls",
-        "reason": "direct-same-file-function-call",
-        "relationKey": "rel:sha256:6ca17685d0089156310d2d1d91afe57347f9e45ef31fe54e2d0d21ff05febec6",
-        "source": "file:1:src/logger.cpp",
-        "target": "sym:28:utils::log"
+        "reason": "implicit-this-class-method-call",
+        "relationKey": "rel:sha256:13cbe4a888d295496f903896e7d19a23e727342a777519a56a450e74b27684ad",
+        "source": "cpp:sym:src/logger.cpp:destructorDefinition:utils::Logger::~Logger():12",
+        "target": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::log:16"
       },
       {
-        "confidence": 0.8,
+        "confidence": 0.88,
         "kind": "calls",
-        "reason": "qualified-project-function-call",
-        "relationKey": "rel:sha256:f8f2d44528fcec7ff24beccf3cdd0ec1dfa8ecff63b532b518e47628172f9f66",
-        "source": "file:1:src/logger.cpp",
-        "target": "sym:13:utils::Logger::enable"
+        "reason": "qualified-cpp-call",
+        "relationKey": "rel:sha256:2e71988238481752915d1bdc4f3e6de171dff85b482fab36c01ad6b62c535f21",
+        "source": "cpp:sym:src/logger.cpp:functionDefinition:utils::initialize_logging:33",
+        "target": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::enable:25"
       },
       {
-        "confidence": 0.75,
+        "confidence": 0.85,
         "kind": "calls",
-        "reason": "receiver-method-project-match",
-        "relationKey": "rel:sha256:6ca17685d0089156310d2d1d91afe57347f9e45ef31fe54e2d0d21ff05febec6",
-        "source": "file:1:src/logger.cpp",
-        "target": "sym:28:utils::log"
+        "reason": "typed-receiver-method-call",
+        "relationKey": "rel:sha256:4435bc5be4b3f209bdde117361d6f941bf6b3a83485ebda04e53c2ce33bba9c8",
+        "source": "cpp:sym:src/logger.cpp:functionDefinition:utils::initialize_logging:33",
+        "target": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::log:16"
       },
       {
-        "confidence": 0.75,
+        "confidence": 0.85,
         "kind": "calls",
-        "reason": "receiver-method-project-match",
-        "relationKey": "rel:sha256:98817b9fc3e3638aa573af252b1f020916ef2134d3de8342d3ac3763b82a7f41",
-        "source": "file:2:src/main.cpp",
-        "target": "sym:28:utils::log"
+        "reason": "header-declared-definition-call",
+        "relationKey": "rel:sha256:af4b5f5745ee8cd16917a610ed05988cca172f28ebd1c3d56122388a530a251e",
+        "source": "cpp:sym:src/main.cpp:functionDefinition:main:7",
+        "target": "cpp:sym:src/logger.cpp:functionDefinition:utils::initialize_logging:33"
       },
       {
-        "confidence": 0.8,
+        "confidence": 0.85,
         "kind": "calls",
-        "reason": "qualified-project-function-call",
-        "relationKey": "rel:sha256:83a0c55ca653c0c8f12a7ca67f352e496cdfa42cbd2d2ff3cdd9d1b26067969d",
-        "source": "file:2:src/main.cpp",
-        "target": "sym:19:utils::MathUtils::add"
+        "reason": "typed-receiver-method-call",
+        "relationKey": "rel:sha256:6a977476f5b1b4f32b706b9f9f8d2f1a3e90efc840d4ac35f66e29204fa5daf9",
+        "source": "cpp:sym:src/main.cpp:functionDefinition:main:7",
+        "target": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::log:16"
       },
       {
-        "confidence": 0.8,
+        "confidence": 0.85,
         "kind": "calls",
-        "reason": "qualified-project-function-call",
-        "relationKey": "rel:sha256:23284a35a4e7b21324cbb832ce67eb2e8cd832e0c80a0ee12f3023682e322e3b",
-        "source": "file:2:src/main.cpp",
-        "target": "sym:20:utils::MathUtils::multiply"
+        "reason": "header-declared-definition-call",
+        "relationKey": "rel:sha256:420c6bdcc3bfd02551cf9e27b7da197ab3b00482b22c2113a1bed866e8de2b20",
+        "source": "cpp:sym:src/main.cpp:functionDefinition:main:7",
+        "target": "cpp:sym:src/math_utils.cpp:functionDefinition:utils::apply_operation:23"
       },
       {
-        "confidence": 0.75,
+        "confidence": 0.88,
         "kind": "calls",
-        "reason": "receiver-method-project-match",
-        "relationKey": "rel:sha256:47444a7f627a83e9690fc3051734625ca138827083b971219cac82fa7ddb2ec1",
-        "source": "file:2:src/main.cpp",
-        "target": "sym:37:utils::distance"
+        "reason": "qualified-cpp-call",
+        "relationKey": "rel:sha256:727e5b8a3f4041eec984ec2e0dcb889db20781bbf1873ab564b9dece367c800d",
+        "source": "cpp:sym:src/main.cpp:functionDefinition:main:7",
+        "target": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::add:7"
       },
       {
-        "confidence": 0.9,
+        "confidence": 0.85,
         "kind": "calls",
-        "reason": "direct-same-file-function-call",
-        "relationKey": "rel:sha256:63d84c02ea59c14c865950ea64adea372a9a6e150d5773f9b42a32ae67b7ff5d",
-        "source": "file:2:src/main.cpp",
-        "target": "sym:38:utils::apply_operation"
+        "reason": "typed-receiver-method-call",
+        "relationKey": "rel:sha256:01cf4d54e3435a1df4f93a6f7002e4fe36f464baeab8435b03bbd1cfdaf5aee3",
+        "source": "cpp:sym:src/main.cpp:functionDefinition:main:7",
+        "target": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::compute:15"
       },
       {
-        "confidence": 0.75,
+        "confidence": 0.88,
         "kind": "calls",
-        "reason": "receiver-method-project-match",
-        "relationKey": "rel:sha256:58d2093b3b219799260d40667f3babde4c52ce4f83bfffc116bc4d32ff8805a9",
-        "source": "file:2:src/main.cpp",
-        "target": "sym:36:utils::compute"
+        "reason": "qualified-cpp-call",
+        "relationKey": "rel:sha256:0901c59587416ceed4a0665dfa74cea3a72051b39e1222937938f027f27eb9b8",
+        "source": "cpp:sym:src/main.cpp:functionDefinition:main:7",
+        "target": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::multiply:11"
       },
       {
-        "confidence": 0.9,
+        "confidence": 0.85,
         "kind": "calls",
-        "reason": "direct-same-file-function-call",
-        "relationKey": "rel:sha256:78104d39ed2f1cfca70d526a270ec6517bb9ab0bcb3ca18432a1968110af43da",
-        "source": "file:2:src/main.cpp",
-        "target": "sym:32:utils::initialize_logging"
+        "reason": "typed-receiver-method-call",
+        "relationKey": "rel:sha256:2505d8d8687b4b376cfe180c9e00d253ed8045190c71b03bbd7b9f10ae00ec1c",
+        "source": "cpp:sym:src/main.cpp:functionDefinition:main:7",
+        "target": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::Point::distance:19"
       },
       {
-        "confidence": 0.8,
+        "confidence": 0.88,
         "kind": "calls",
-        "reason": "qualified-project-function-call",
-        "relationKey": "rel:sha256:27da0629d1036c80d8cf671680dbcfbd252adfdcba398563b97d95a1baa0f96d",
-        "source": "file:3:src/math_utils.cpp",
-        "target": "sym:19:utils::MathUtils::add"
+        "reason": "qualified-cpp-call",
+        "relationKey": "rel:sha256:ae5d328ecc97c446a858eb42718867bec47ee2077a233992931534504e9266b0",
+        "source": "cpp:sym:src/math_utils.cpp:functionDefinition:utils::apply_operation:23",
+        "target": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::add:7"
       },
       {
-        "confidence": 0.8,
+        "confidence": 0.88,
         "kind": "calls",
-        "reason": "qualified-project-function-call",
-        "relationKey": "rel:sha256:169bfe08280f8a64824e894eb61c4a9c10d5ae0be31f0d3f8a18b273252d3fce",
-        "source": "file:3:src/math_utils.cpp",
-        "target": "sym:20:utils::MathUtils::multiply"
+        "reason": "qualified-cpp-call",
+        "relationKey": "rel:sha256:7bd91f15c8fcdfa970abeabacb51694133114788dc776934fcfd78094d26b2a0",
+        "source": "cpp:sym:src/math_utils.cpp:functionDefinition:utils::apply_operation:23",
+        "target": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::multiply:11"
       }
     ],
     "nodes": [
@@ -901,281 +955,314 @@
         "file": "src/logger.cpp",
         "id": "file:1:src/logger.cpp",
         "kind": "src/logger.cpp",
-        "label": "file:1:src/logger.cpp"
+        "label": "src/logger.cpp"
       },
       {
         "file": "src/main.cpp",
         "id": "file:2:src/main.cpp",
         "kind": "src/main.cpp",
-        "label": "file:2:src/main.cpp"
+        "label": "src/main.cpp"
       },
       {
         "file": "src/math_utils.cpp",
         "id": "file:3:src/math_utils.cpp",
         "kind": "src/math_utils.cpp",
-        "label": "file:3:src/math_utils.cpp"
+        "label": "src/math_utils.cpp"
       },
       {
-        "file": "",
-        "id": "sym:7:LOGGER_HPP",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:macroDefinition:LOGGER_HPP:2",
         "kind": "symbol",
         "label": "LOGGER_HPP",
+        "language": "cpp",
         "line": 2,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:8:utils::LogLevel",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:enum:utils::LogLevel:8",
         "kind": "symbol",
         "label": "LogLevel",
+        "language": "cpp",
         "line": 8,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:9:utils::Logger",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:class:utils::Logger:15",
         "kind": "symbol",
         "label": "Logger",
+        "language": "cpp",
         "line": 15,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:10:utils::Logger::Logger",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:methodDeclaration:utils::Logger::Logger:17",
         "kind": "symbol",
         "label": "Logger",
+        "language": "cpp",
         "line": 17,
         "visibility": "public"
       },
       {
-        "file": "",
-        "id": "sym:11:utils::Logger::Logger",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:methodDeclaration:utils::Logger::Logger:18",
         "kind": "symbol",
         "label": "Logger",
+        "language": "cpp",
         "line": 18,
         "visibility": "public"
       },
       {
-        "file": "",
-        "id": "sym:12:utils::Logger::~Logger",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:methodDeclaration:utils::Logger::~Logger:19",
         "kind": "symbol",
         "label": "~Logger",
+        "language": "cpp",
         "line": 19,
         "visibility": "public"
       },
       {
-        "file": "",
-        "id": "sym:13:utils::Logger::enable",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:globalVariable:utils::Logger::enable:24",
         "kind": "symbol",
         "label": "enable",
+        "language": "cpp",
         "line": 24,
         "visibility": "public"
       },
       {
-        "file": "",
-        "id": "sym:14:utils::Logger::disable",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:globalVariable:utils::Logger::disable:25",
         "kind": "symbol",
         "label": "disable",
+        "language": "cpp",
         "line": 25,
         "visibility": "public"
       },
       {
-        "file": "",
-        "id": "sym:15:utils::Logger::enabled_",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:globalVariable:utils::Logger::enabled_:29",
         "kind": "symbol",
         "label": "enabled_",
+        "language": "cpp",
         "line": 29,
         "visibility": "private"
       },
       {
-        "file": "",
-        "id": "sym:16:utils::initialize_logging",
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:functionDeclaration:utils::initialize_logging:32",
         "kind": "symbol",
         "label": "initialize_logging",
+        "language": "cpp",
         "line": 32,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:17:MATH_UTILS_HPP",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:macroDefinition:MATH_UTILS_HPP:2",
         "kind": "symbol",
         "label": "MATH_UTILS_HPP",
+        "language": "cpp",
         "line": 2,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:18:utils::MathUtils",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:class:utils::MathUtils:8",
         "kind": "symbol",
         "label": "MathUtils",
+        "language": "cpp",
         "line": 8,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:19:utils::MathUtils::add",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:globalVariable:utils::MathUtils::add:10",
         "kind": "symbol",
         "label": "add",
+        "language": "cpp",
         "line": 10,
         "visibility": "public"
       },
       {
-        "file": "",
-        "id": "sym:20:utils::MathUtils::multiply",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:globalVariable:utils::MathUtils::multiply:11",
         "kind": "symbol",
         "label": "multiply",
+        "language": "cpp",
         "line": 11,
         "visibility": "public"
       },
       {
-        "file": "",
-        "id": "sym:21:utils::Point",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:struct:utils::Point:19",
         "kind": "symbol",
         "label": "Point",
+        "language": "cpp",
         "line": 19,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:22:utils::Operation",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:enumClass:utils::Operation:26",
         "kind": "symbol",
         "label": "Operation",
+        "language": "cpp",
         "line": 26,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:23:utils::apply_operation",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:functionDeclaration:utils::apply_operation:33",
         "kind": "symbol",
         "label": "apply_operation",
+        "language": "cpp",
         "line": 33,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:24:utils::MathFunc",
+        "file": "include/math_utils.hpp",
+        "id": "cpp:sym:include/math_utils.hpp:usingAlias:utils::MathFunc:35",
         "kind": "symbol",
         "label": "MathFunc",
+        "language": "cpp",
         "line": 35,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:25:utils::Logger",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:constructorDefinition:utils::Logger::Logger():8",
         "kind": "symbol",
-        "label": "Logger",
+        "label": "Logger()",
+        "language": "cpp",
         "line": 8,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:26:utils::Logger",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:constructorDefinition:utils::Logger::Logger():10",
         "kind": "symbol",
-        "label": "Logger",
+        "label": "Logger()",
+        "language": "cpp",
         "line": 10,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:27:utils::~Logger",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:destructorDefinition:utils::Logger::~Logger():12",
         "kind": "symbol",
-        "label": "~Logger",
+        "label": "~Logger()",
+        "language": "cpp",
         "line": 12,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:28:utils::log",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::log:16",
         "kind": "symbol",
         "label": "log",
+        "language": "cpp",
         "line": 16,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:29:utils::set_level",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::set_level:21",
         "kind": "symbol",
         "label": "set_level",
+        "language": "cpp",
         "line": 21,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:30:utils::enable",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::enable:25",
         "kind": "symbol",
         "label": "enable",
+        "language": "cpp",
         "line": 25,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:31:utils::disable",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:methodDefinition:utils::Logger::disable:29",
         "kind": "symbol",
         "label": "disable",
+        "language": "cpp",
         "line": 29,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:32:utils::initialize_logging",
+        "file": "src/logger.cpp",
+        "id": "cpp:sym:src/logger.cpp:functionDefinition:utils::initialize_logging:33",
         "kind": "symbol",
         "label": "initialize_logging",
+        "language": "cpp",
         "line": 33,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:33:main",
+        "file": "src/main.cpp",
+        "id": "cpp:sym:src/main.cpp:functionDefinition:main:7",
         "kind": "symbol",
         "label": "main",
+        "language": "cpp",
         "line": 7,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:34:utils::add",
+        "file": "src/math_utils.cpp",
+        "id": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::add:7",
         "kind": "symbol",
         "label": "add",
+        "language": "cpp",
         "line": 7,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:35:utils::multiply",
+        "file": "src/math_utils.cpp",
+        "id": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::multiply:11",
         "kind": "symbol",
         "label": "multiply",
+        "language": "cpp",
         "line": 11,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:36:utils::compute",
+        "file": "src/math_utils.cpp",
+        "id": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::MathUtils::compute:15",
         "kind": "symbol",
         "label": "compute",
+        "language": "cpp",
         "line": 15,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:37:utils::distance",
+        "file": "src/math_utils.cpp",
+        "id": "cpp:sym:src/math_utils.cpp:methodDefinition:utils::Point::distance:19",
         "kind": "symbol",
         "label": "distance",
+        "language": "cpp",
         "line": 19,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:38:utils::apply_operation",
+        "file": "src/math_utils.cpp",
+        "id": "cpp:sym:src/math_utils.cpp:functionDefinition:utils::apply_operation:23",
         "kind": "symbol",
         "label": "apply_operation",
+        "language": "cpp",
         "line": 23,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:39:utils::internal_helper",
+        "file": "src/math_utils.cpp",
+        "id": "cpp:sym:src/math_utils.cpp:functionDefinition:utils::internal_helper:38",
         "kind": "symbol",
         "label": "internal_helper",
+        "language": "cpp",
         "line": 38,
         "visibility": "default"
       },
@@ -1183,19 +1270,19 @@
         "file": "include/logger.hpp",
         "id": "file:4:include/logger.hpp",
         "kind": "include/logger.hpp",
-        "label": "file:4:include/logger.hpp"
+        "label": "include/logger.hpp"
       },
       {
         "file": "include/math_utils.hpp",
         "id": "file:5:include/math_utils.hpp",
         "kind": "include/math_utils.hpp",
-        "label": "file:5:include/math_utils.hpp"
+        "label": "include/math_utils.hpp"
       },
       {
         "file": "",
         "id": "ns:6:utils",
         "kind": "utils",
-        "label": "ns:6:utils",
+        "label": "utils",
         "line": 6
       }
     ],
@@ -1203,7 +1290,7 @@
     "status": "collected",
     "summary": {
       "callEdgeCount": 12,
-      "edgeCount": 77,
+      "edgeCount": 80,
       "fileNodeCount": 0,
       "nodeCount": 40,
       "symbolNodeCount": 33
@@ -1217,8 +1304,8 @@
     ],
     "entryPoints": [
       {
-        "file": "",
-        "id": "sym:33:main",
+        "file": "src/main.cpp",
+        "id": "cpp:sym:src/main.cpp:functionDefinition:main:7",
         "kind": "functionDefinition",
         "name": "main",
         "reason": "well-known-entry-point"
@@ -1227,35 +1314,19 @@
     "hotspots": [
       {
         "fanIn": 0,
-        "fanOut": 22,
+        "fanOut": 11,
         "file": "",
         "id": "ns:6:utils",
         "kind": "",
         "name": "ns:6:utils"
       },
       {
-        "fanIn": 1,
-        "fanOut": 12,
-        "file": "",
-        "id": "file:1:src/logger.cpp",
-        "kind": "",
-        "name": "file:1:src/logger.cpp"
-      },
-      {
-        "fanIn": 1,
+        "fanIn": 2,
         "fanOut": 10,
-        "file": "",
-        "id": "file:2:src/main.cpp",
-        "kind": "",
-        "name": "file:2:src/main.cpp"
-      },
-      {
-        "fanIn": 1,
-        "fanOut": 10,
-        "file": "",
-        "id": "file:3:src/math_utils.cpp",
-        "kind": "",
-        "name": "file:3:src/math_utils.cpp"
+        "file": "include/logger.hpp",
+        "id": "cpp:sym:include/logger.hpp:class:utils::Logger:15",
+        "kind": "class",
+        "name": "Logger"
       },
       {
         "fanIn": 4,
@@ -1264,6 +1335,22 @@
         "id": "file:4:include/logger.hpp",
         "kind": "",
         "name": "file:4:include/logger.hpp"
+      },
+      {
+        "fanIn": 1,
+        "fanOut": 9,
+        "file": "",
+        "id": "file:1:src/logger.cpp",
+        "kind": "",
+        "name": "file:1:src/logger.cpp"
+      },
+      {
+        "fanIn": 1,
+        "fanOut": 8,
+        "file": "",
+        "id": "file:3:src/math_utils.cpp",
+        "kind": "",
+        "name": "file:3:src/math_utils.cpp"
       }
     ],
     "reviewFirst": [
@@ -1272,7 +1359,7 @@
         "reason": "high-fan-out-hotspot"
       },
       {
-        "file": "",
+        "file": "include/logger.hpp",
         "reason": "high-fan-out-hotspot"
       },
       {
@@ -1304,27 +1391,31 @@
   "moduleGraph": {
     "edges": [
       {
-        "count": 18,
+        "count": 8,
         "kinds": [
-          "defines"
+          "related"
+        ],
+        "reasons": [],
+        "source": "(unknown)",
+        "target": "include"
+      },
+      {
+        "count": 3,
+        "kinds": [
+          "related"
+        ],
+        "reasons": [],
+        "source": "(unknown)",
+        "target": "src"
+      },
+      {
+        "count": 11,
+        "kinds": [
+          "related"
         ],
         "reasons": [],
         "source": "include",
-        "target": "(unknown)"
-      },
-      {
-        "count": 27,
-        "kinds": [
-          "calls",
-          "defines"
-        ],
-        "minConfidence": 0.75,
-        "reasons": [
-          "direct-same-file-function-call",
-          "qualified-project-function-call"
-        ],
-        "source": "src",
-        "target": "(unknown)"
+        "target": "src"
       },
       {
         "count": 5,
@@ -1341,18 +1432,24 @@
     ],
     "modules": [
       {
-        "files": 0,
-        "id": "(unknown)",
-        "symbols": 33
-      },
-      {
         "files": 2,
         "id": "include",
-        "symbols": 0
+        "languages": [
+          "cpp"
+        ],
+        "symbols": 18
       },
       {
         "files": 3,
         "id": "src",
+        "languages": [
+          "cpp"
+        ],
+        "symbols": 15
+      },
+      {
+        "files": 0,
+        "id": "(unknown)",
         "symbols": 0
       }
     ],
@@ -1364,8 +1461,13 @@
       "Pass/fail status does not guarantee runtime correctness.",
       "External crate resolution is bounded; stdlib-only."
     ],
-    "diagnosticsSummary": null,
-    "failedGateCount": 1,
+    "diagnosticsSummary": {
+      "error": 0,
+      "info": 0,
+      "total": 2,
+      "warning": 0
+    },
+    "failedGateCount": 0,
     "gates": [
       {
         "detail": "0 duplicate node IDs found",
@@ -1373,9 +1475,9 @@
         "passed": true
       },
       {
-        "detail": "1 duplicate edge triples found",
+        "detail": "0 duplicate edge triples found",
         "gateName": "duplicate_edges",
-        "passed": false
+        "passed": true
       },
       {
         "detail": "0 dangling source references found",
@@ -1403,8 +1505,8 @@
         "passed": true
       }
     ],
-    "overall": "fail",
-    "passedGateCount": 6
+    "overall": "pass",
+    "passedGateCount": 7
   },
   "releaseReview": {
     "breakingChangeRisk": "low",
@@ -1424,8 +1526,8 @@
   "root": "<redacted-root>",
   "schemaVersion": "webui.snapshot.v1",
   "summary": {
-    "edgeCount": 77,
-    "generatedAt": "2026-09-13T03:40:55Z",
+    "edgeCount": 80,
+    "generatedAt": "2026-12-30T08:10:56Z",
     "language": "cpp",
     "moduleCount": 0,
     "nodeCount": 40,
@@ -1433,7 +1535,7 @@
     "schemaVersion": "webui.snapshot.v1",
     "sourceFileCount": 3,
     "symbolCount": 33,
-    "toolVersion": "0.17.0-beta.2"
+    "toolVersion": "0.17.0-beta.3"
   },
   "workflowPresets": {
     "presets": [

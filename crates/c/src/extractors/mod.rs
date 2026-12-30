@@ -1,6 +1,10 @@
+pub mod call;
 pub mod include;
 pub mod symbol;
 
+#[cfg(feature = "tree-sitter-c")]
+pub use call::{extract_c_calls, extract_c_calls_from_root};
+pub use call::{is_c_stdlib_function, CCall};
 #[cfg(feature = "tree-sitter-c")]
 pub use include::{extract_c_includes, extract_c_includes_from_root};
 pub use include::{CInclude, CIncludeKind};
@@ -13,6 +17,7 @@ pub use symbol::{CSymbol, CSymbolKind, CVisibility};
 pub struct CExtraction {
     pub symbols: Vec<CSymbol>,
     pub includes: Vec<CInclude>,
+    pub calls: Vec<CCall>,
 }
 
 /// Check whether the tree-sitter-c parser is available at runtime.
@@ -68,6 +73,7 @@ pub fn extract_c_file(source: &str) -> CExtraction {
             return CExtraction {
                 symbols: vec![],
                 includes: vec![],
+                calls: vec![],
             };
         }
     };
@@ -77,13 +83,16 @@ pub fn extract_c_file(source: &str) -> CExtraction {
             return CExtraction {
                 symbols: vec![],
                 includes: vec![],
+                calls: vec![],
             };
         }
     };
     let root = tree.root_node();
+    // 复用同一次解析产出的 AST root 提取符号、include 与调用，严格保持 parsePassesPerFile == 1。
     CExtraction {
         symbols: extract_c_symbols_from_root(&root, source),
         includes: extract_c_includes_from_root(&root, source),
+        calls: extract_c_calls_from_root(&root, source),
     }
 }
 
@@ -120,6 +129,10 @@ int main(void) {
             extract_c_includes_from_root(&root, C_FIXTURE),
             extract_c_includes(C_FIXTURE)
         );
+        assert_eq!(
+            extract_c_calls_from_root(&root, C_FIXTURE),
+            extract_c_calls(C_FIXTURE)
+        );
     }
 
     #[test]
@@ -128,5 +141,6 @@ int main(void) {
 
         assert_eq!(extraction.symbols, extract_c_symbols(C_FIXTURE));
         assert_eq!(extraction.includes, extract_c_includes(C_FIXTURE));
+        assert_eq!(extraction.calls, extract_c_calls(C_FIXTURE));
     }
 }

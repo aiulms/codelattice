@@ -4,12 +4,13 @@
 //! with the project-model `GraphOutput` JSON schema.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use crate::extractors::call::CppCall;
 use crate::extractors::include::CppInclude;
-use crate::extractors::symbol::CppSymbol;
+use crate::extractors::symbol::{CppStorageClass, CppSymbol, CppSymbolKind};
+use crate::graph_calls::{append_cpp_call_edges, CppSymEntry};
 use crate::include_resolution::{CppIncludeResolver, CppResolvedIncludeKind};
 use crate::project::CppProject;
 
@@ -76,23 +77,6 @@ pub struct CppGraphOutput {
 }
 
 // ---------------------------------------------------------------------------
-// Confidence tiers for CALLS edges
-// ---------------------------------------------------------------------------
-
-/// Confidence for direct same-file function call.
-const CONFIDENCE_DIRECT_SAME_FILE: f64 = 0.90;
-/// Confidence for qualified project function call.
-const CONFIDENCE_QUALIFIED_PROJECT: f64 = 0.80;
-/// Confidence for call matching header-declared function.
-const CONFIDENCE_HEADER_DECLARED: f64 = 0.75;
-/// Confidence for static method name match.
-const CONFIDENCE_STATIC_METHOD_MATCH: f64 = 0.75;
-/// Confidence for name-only cross-file candidate.
-const CONFIDENCE_NAME_ONLY_CROSS_FILE: f64 = 0.60;
-/// Confidence for receiver method name only.
-const CONFIDENCE_RECEIVER_METHOD: f64 = 0.45;
-
-// ---------------------------------------------------------------------------
 // Build graph
 // ---------------------------------------------------------------------------
 
@@ -127,6 +111,7 @@ pub fn build_cpp_graph(
 
     // 2. Source and header file nodes
     let mut file_ids: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut file_rels: BTreeMap<PathBuf, String> = BTreeMap::new();
 
     for (files, node_kind, edge_kind) in [
         (
@@ -143,13 +128,15 @@ pub fn build_cpp_graph(
         for file in files {
             id_counter += 1;
             let rel = file.strip_prefix(root).unwrap_or(file);
-            let file_id = format!("file:{id_counter}:{}", rel.display());
+            let rel_str = rel.to_string_lossy().to_string();
+            let file_id = format!("file:{id_counter}:{rel_str}");
             nodes.push(CppGraphNode {
                 id: file_id.clone(),
                 kind: node_kind,
-                label: rel.to_string_lossy().to_string(),
+                label: rel_str.clone(),
                 properties: serde_json::json!({
-                    "path": rel.to_string_lossy(),
+                    "path": rel_str,
+                    "sourcePath": rel_str,
                 }),
             });
             edges.push(CppGraphEdge {
@@ -159,16 +146,17 @@ pub fn build_cpp_graph(
                 properties: None,
             });
             file_ids.insert(file.clone(), file_id);
+            file_rels.insert(file.clone(), rel_str);
         }
     }
 
     // 3. Namespace nodes
     let mut namespace_ids: BTreeMap<String, String> = BTreeMap::new();
-    let mut seen_namespaces = std::collections::HashSet::new();
+    let mut seen_namespaces = HashSet::new();
 
-    for (_file, symbols) in symbols_by_file {
+    for symbols in symbols_by_file.values() {
         for sym in symbols {
-            if sym.kind == crate::extractors::CppSymbolKind::Namespace
+            if sym.kind == CppSymbolKind::Namespace
                 && !seen_namespaces.contains(&sym.qualified_name)
             {
                 seen_namespaces.insert(sym.qualified_name.clone());
@@ -179,13 +167,13 @@ pub fn build_cpp_graph(
                     kind: CppNodeKind::Namespace,
                     label: sym.name.clone(),
                     properties: serde_json::json!({
+                        "name": sym.name,
                         "qualifiedName": sym.qualified_name,
                         "lineStart": sym.start_line,
                         "lineEnd": sym.end_line,
                     }),
                 });
 
-                // Namespace parent containment
                 if let Some(ref parent) = sym.parent_name {
                     if let Some(parent_id) = namespace_ids.get(parent) {
                         edges.push(CppGraphEdge {
@@ -202,49 +190,52 @@ pub fn build_cpp_graph(
         }
     }
 
-    // 4. Symbol nodes
-    let mut symbol_ids: BTreeMap<String, String> = BTreeMap::new();
-    let mut method_ids = BTreeMap::new();
-    // Track project function names for call resolution
-    let mut project_function_names: Vec<String> = Vec::new();
+    // 4. Symbol nodes（确定性无冲突 ID + 重载安全记录）
+    let mut used_sym_ids: HashSet<String> = HashSet::new();
+    let mut class_ids: BTreeMap<String, String> = BTreeMap::new();
+    let mut sym_entries: Vec<CppSymEntry> = Vec::new();
+    let mut pending_member_contains: Vec<(String, String)> = Vec::new();
 
     for (file, symbols) in symbols_by_file {
-        let file_id = match file_ids.get(file) {
-            Some(id) => id.clone(),
-            None => continue,
+        let Some(file_id) = file_ids.get(file).cloned() else {
+            continue;
         };
+        let rel_str = file_rels
+            .get(file)
+            .cloned()
+            .unwrap_or_else(|| file.to_string_lossy().to_string());
 
-        for sym in symbols {
-            if sym.kind == crate::extractors::CppSymbolKind::Namespace {
-                continue; // Already handled
+        for (idx, sym) in symbols.iter().enumerate() {
+            if sym.kind == CppSymbolKind::Namespace {
+                continue;
             }
 
-            id_counter += 1;
-            let sym_id = format!("sym:{id_counter}:{}", sym.qualified_name);
             let kind_str = sym.kind.to_string();
-
-            // Track function/method names for call resolution
-            match sym.kind {
-                crate::extractors::CppSymbolKind::FunctionDefinition
-                | crate::extractors::CppSymbolKind::FunctionDeclaration
-                | crate::extractors::CppSymbolKind::MethodDefinition
-                | crate::extractors::CppSymbolKind::MethodDeclaration
-                | crate::extractors::CppSymbolKind::ConstructorDefinition
-                | crate::extractors::CppSymbolKind::ConstructorDeclaration
-                | crate::extractors::CppSymbolKind::DestructorDefinition
-                | crate::extractors::CppSymbolKind::DestructorDeclaration => {
-                    project_function_names.push(sym.qualified_name.clone());
-                    project_function_names.push(sym.name.clone());
-                }
-                _ => {}
-            }
+            let base_id = format!(
+                "cpp:sym:{rel_str}:{kind_str}:{}:{}",
+                sym.qualified_name, sym.start_line
+            );
+            let sym_id = if used_sym_ids.insert(base_id.clone()) {
+                base_id
+            } else {
+                let disambig = format!("{base_id}:{idx}");
+                used_sym_ids.insert(disambig.clone());
+                disambig
+            };
 
             let mut props = serde_json::json!({
                 "name": sym.name,
                 "kind": kind_str,
+                "symbolKind": kind_str,
+                "fileId": file_id,
+                "sourcePath": rel_str,
                 "lineStart": sym.start_line,
                 "lineEnd": sym.end_line,
+                "startLine": sym.start_line,
+                "endLine": sym.end_line,
                 "isDefinition": sym.is_definition,
+                "visibility": sym.visibility.to_string(),
+                "storageClass": sym.storage_class.to_string(),
             });
 
             if !sym.qualified_name.is_empty() {
@@ -254,9 +245,6 @@ pub fn build_cpp_graph(
                 props["parentName"] = serde_json::json!(parent);
             }
 
-            props["visibility"] = serde_json::json!(sym.visibility.to_string());
-            props["storageClass"] = serde_json::json!(sym.storage_class.to_string());
-
             nodes.push(CppGraphNode {
                 id: sym_id.clone(),
                 kind: CppNodeKind::Symbol,
@@ -264,7 +252,6 @@ pub fn build_cpp_graph(
                 properties: props,
             });
 
-            // DEFINES edge: file -> symbol
             edges.push(CppGraphEdge {
                 kind: CppEdgeKind::Defines,
                 source: Some(file_id.clone()),
@@ -272,7 +259,12 @@ pub fn build_cpp_graph(
                 properties: None,
             });
 
-            // CONTAINS edge: namespace -> symbol
+            if matches!(sym.kind, CppSymbolKind::Class | CppSymbolKind::Struct) {
+                class_ids
+                    .entry(sym.qualified_name.clone())
+                    .or_insert_with(|| sym_id.clone());
+            }
+
             if let Some(ref parent) = sym.parent_name {
                 if let Some(ns_id) = namespace_ids.get(parent) {
                     edges.push(CppGraphEdge {
@@ -281,33 +273,45 @@ pub fn build_cpp_graph(
                         target: sym_id.clone(),
                         properties: None,
                     });
+                } else {
+                    pending_member_contains.push((parent.clone(), sym_id.clone()));
                 }
             }
 
-            // obj.f() 不能落到同名命名空间自由函数上；多声明也不能按覆盖顺序猜。
-            use crate::extractors::symbol::CppSymbolKind;
-            if matches!(
-                sym.kind,
-                CppSymbolKind::MethodDefinition | CppSymbolKind::MethodDeclaration
-            ) {
-                method_ids
-                    .entry(sym.name.clone())
-                    .or_insert_with(Vec::new)
-                    .push(sym_id.clone());
-            }
-            symbol_ids.insert(sym.qualified_name.clone(), sym_id);
+            sym_entries.push(CppSymEntry {
+                id: sym_id,
+                file: file.clone(),
+                name: sym.name.clone(),
+                qualified_name: sym.qualified_name.clone(),
+                kind: sym.kind,
+                start_line: sym.start_line,
+                end_line: sym.end_line,
+                is_definition: sym.is_definition,
+                is_static: sym.storage_class == CppStorageClass::Static,
+            });
         }
     }
 
-    // 5. Include edges
+    // 补充 Class/Struct -> 成员方法/构造/析构的 CONTAINS 边。
+    for (parent_qname, member_id) in pending_member_contains {
+        if let Some(cls_id) = class_ids.get(&parent_qname) {
+            edges.push(CppGraphEdge {
+                kind: CppEdgeKind::Contains,
+                source: Some(cls_id.clone()),
+                target: member_id,
+                properties: None,
+            });
+        }
+    }
+
+    // 5. Include edges（同步收集已解析边供 CALLS 消歧）
+    let mut resolved_include_pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (file, includes) in includes_by_file {
-        let file_id = match file_ids.get(file) {
-            Some(id) => id.clone(),
-            None => continue,
+        let Some(file_id) = file_ids.get(file).cloned() else {
+            continue;
         };
 
         if let Some(resolver) = include_resolver {
-            // Use compile_commands-aware resolution
             for inc in includes {
                 let resolved = resolver.resolve(file, inc);
 
@@ -318,6 +322,7 @@ pub fn build_cpp_graph(
                     | CppResolvedIncludeKind::ForcedInclude => {
                         if let Some(ref target_file) = resolved.target_file {
                             if let Some(target_id) = file_ids.get(target_file).cloned() {
+                                resolved_include_pairs.push((file.clone(), target_file.clone()));
                                 edges.push(CppGraphEdge {
                                     kind: CppEdgeKind::Includes,
                                     source: Some(file_id.clone()),
@@ -333,9 +338,7 @@ pub fn build_cpp_graph(
                             }
                         }
                     }
-                    CppResolvedIncludeKind::SystemExternal => {
-                        // No edge for system/external includes
-                    }
+                    CppResolvedIncludeKind::SystemExternal => {}
                     CppResolvedIncludeKind::Unresolved | CppResolvedIncludeKind::Ambiguous => {
                         diagnostics.push(serde_json::json!({
                             "kind": resolved.reason,
@@ -348,10 +351,10 @@ pub fn build_cpp_graph(
                 }
             }
 
-            // Forced includes
             for forced in resolver.resolve_forced_includes(file) {
                 if let Some(ref target_file) = forced.target_file {
                     if let Some(target_id) = file_ids.get(target_file).cloned() {
+                        resolved_include_pairs.push((file.clone(), target_file.clone()));
                         edges.push(CppGraphEdge {
                             kind: CppEdgeKind::Includes,
                             source: Some(file_id.clone()),
@@ -365,64 +368,40 @@ pub fn build_cpp_graph(
                 }
             }
         } else {
-            // Legacy behavior: simple filename-based matching (no compile_commands)
-            // IMPORTANT: Do NOT create `unresolved:` synthetic targets
             for inc in includes {
-                let target_file = find_include_target(file, &inc.path, project);
-                let target_id = match target_file {
-                    Some(ref tf) => file_ids.get(tf).cloned(),
-                    None => None,
-                };
-
-                if let Some(tid) = target_id {
-                    edges.push(CppGraphEdge {
-                        kind: CppEdgeKind::Includes,
-                        source: Some(file_id.clone()),
-                        target: tid,
-                        properties: Some(serde_json::json!({
-                            "includePath": inc.path,
-                            "includeKind": format!("{:?}", inc.kind),
-                            "line": inc.line,
-                        })),
-                    });
+                if let Some(tf) = find_include_target(file, &inc.path, project) {
+                    if let Some(tid) = file_ids.get(&tf).cloned() {
+                        resolved_include_pairs.push((file.clone(), tf));
+                        edges.push(CppGraphEdge {
+                            kind: CppEdgeKind::Includes,
+                            source: Some(file_id.clone()),
+                            target: tid,
+                            properties: Some(serde_json::json!({
+                                "includePath": inc.path,
+                                "includeKind": format!("{:?}", inc.kind),
+                                "line": inc.line,
+                            })),
+                        });
+                    }
                 }
-                // Unresolved includes: no edge, no synthetic target
             }
         }
     }
 
-    // 6. Call edges (using pre-extracted calls)
-    for (file, calls) in calls_by_file {
-        let file_id = match file_ids.get(file) {
-            Some(id) => id.clone(),
-            None => continue,
-        };
+    // 6. 重载安全、头文件感知的函数级 CALLS 边
+    append_cpp_call_edges(
+        &file_ids,
+        &file_rels,
+        &sym_entries,
+        &resolved_include_pairs,
+        calls_by_file,
+        &mut edges,
+        &mut diagnostics,
+    );
 
-        for call in calls {
-            // Try to resolve callee to a known symbol
-            let receiver = call.receiver.is_some();
-            let callee_id = if receiver {
-                unique_method(&method_ids, &call.callee_name)
-            } else {
-                resolve_callee(&call.callee_name, &call.callee_qualified, &symbol_ids)
-            };
-
-            if let Some(target_id) = callee_id {
-                edges.push(CppGraphEdge {
-                    kind: CppEdgeKind::Calls,
-                    source: Some(file_id.clone()),
-                    target: target_id,
-                    properties: Some(serde_json::json!({
-                        "confidence": call.confidence,
-                        "reason": call.reason,
-                        "line": call.line,
-                        "calleeName": call.callee_name,
-                    })),
-                });
-            }
-            // Unresolved calls are not emitted as edges in Phase A
-        }
-    }
+    // 7. 边三元组去重，确保 duplicate_edges == 0。
+    let mut seen_edges: HashSet<(CppEdgeKind, Option<String>, String)> = HashSet::new();
+    edges.retain(|e| seen_edges.insert((e.kind, e.source.clone(), e.target.clone())));
 
     CppGraphOutput {
         schema_version: "v0.2.0".to_string(),
@@ -441,20 +420,17 @@ fn find_include_target(
     include_path: &str,
     project: &CppProject,
 ) -> Option<PathBuf> {
-    // Try relative to the including file's directory
     let from_dir = from_file.parent()?;
     let candidate = from_dir.join(include_path);
     if candidate.is_file() {
         return Some(candidate);
     }
 
-    // Try relative to project root
     let root_candidate = project.root.join(include_path);
     if root_candidate.is_file() {
         return Some(root_candidate);
     }
 
-    // Try matching by filename in project header files
     let filename = std::path::Path::new(include_path)
         .file_name()
         .and_then(|n| n.to_str())?;
@@ -473,17 +449,7 @@ fn find_include_target(
     None
 }
 
-fn resolve_callee(
-    callee_name: &str,
-    callee_qualified: &Option<String>,
-    symbol_ids: &BTreeMap<String, String>,
-) -> Option<String> {
-    // 未限定名称不能据后缀绑定到任意命名空间，更不能忽略给定限定名。
-    symbol_ids
-        .get(callee_qualified.as_deref().unwrap_or(callee_name))
-        .cloned()
-}
-
+#[cfg(test)]
 fn unique_method(index: &BTreeMap<String, Vec<String>>, name: &str) -> Option<String> {
     let [id] = index.get(name)?.as_slice() else {
         return None;

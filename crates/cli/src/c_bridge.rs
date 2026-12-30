@@ -127,15 +127,20 @@ fn partition_c_nodes(
                 let name = props
                     .get("name")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("unknown")
+                    .unwrap_or(label)
                     .to_string();
                 let kind = props
                     .get("kind")
+                    .or_else(|| props.get("symbolKind"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("symbol")
                     .to_string();
                 let file_id = props
                     .get("fileId")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let source_path = props
+                    .get("sourcePath")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
                 let parent_id = props
@@ -146,7 +151,10 @@ fn partition_c_nodes(
                 let mut extra_props = HashMap::new();
                 if let Value::Object(map) = &props {
                     for (k, v) in map {
-                        if k != "name" && k != "fileId" && k != "parentId" && k != "kind" {
+                        if !matches!(
+                            k.as_str(),
+                            "name" | "fileId" | "parentId" | "kind" | "symbolKind" | "sourcePath"
+                        ) {
                             extra_props.insert(k.clone(), v.clone());
                         }
                     }
@@ -158,7 +166,7 @@ fn partition_c_nodes(
                     kind,
                     package_id: None,
                     file_id,
-                    source_path: None,
+                    source_path,
                     parent_id,
                     properties: extra_props,
                 });

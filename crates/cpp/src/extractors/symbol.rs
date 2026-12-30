@@ -147,6 +147,7 @@ pub fn extract_cpp_symbols_from_root(root: &tree_sitter::Node, source: &str) -> 
 }
 
 /// Tracks current class context for method/constructor/destructor extraction.
+#[cfg(feature = "tree-sitter-cpp")]
 #[derive(Debug, Clone)]
 struct ClassContext {
     name: String,
@@ -168,24 +169,22 @@ fn collect_symbols(
                 let ns_name = text_of(&name, source);
                 namespace_stack.push(ns_name.clone());
                 let qualified = qualified_name(namespace_stack, &[]);
+                let parent =
+                    visible_namespace_parent(&namespace_stack[..namespace_stack.len() - 1]);
                 symbols.push(CppSymbol {
                     kind: CppSymbolKind::Namespace,
                     name: ns_name,
-                    qualified_name: qualified.clone(),
-                    parent_name: if namespace_stack.len() > 1 {
-                        Some(qualified_name(
-                            &namespace_stack[..namespace_stack.len() - 1],
-                            &[],
-                        ))
-                    } else {
-                        None
-                    },
+                    qualified_name: qualified,
+                    parent_name: parent,
                     start_line: node.start_position().row + 1,
                     end_line: node.end_position().row + 1,
                     visibility: CppVisibility::Default,
                     storage_class: CppStorageClass::Default,
                     is_definition: true,
                 });
+            } else {
+                // 匿名命名空间压入占位标记，保证出栈配对且不破坏外层命名空间栈。
+                namespace_stack.push(ANON_NAMESPACE.to_string());
             }
 
             // Recurse into namespace body
@@ -199,9 +198,7 @@ fn collect_symbols(
                 }
             }
 
-            if !namespace_stack.is_empty() {
-                namespace_stack.pop();
-            }
+            namespace_stack.pop();
             return;
         }
 
@@ -444,6 +441,71 @@ fn extract_free_function(
     namespace_stack: &[String],
     is_definition: bool,
 ) {
+    let in_anonymous_ns = namespace_stack.iter().any(|n| n == ANON_NAMESPACE);
+    let mut storage = find_storage_class_visibility(node, source);
+    // 匿名命名空间内符号具有 C++ 内部链接语义，统一标为 Static 以隔离跨文件调用。
+    if in_anonymous_ns {
+        storage = CppStorageClass::Static;
+    }
+
+    if is_definition {
+        if let Some((scope_parts, leaf_name)) = extract_declarator_qualified_name(node, source) {
+            if !scope_parts.is_empty() {
+                let mut ns_parts: Vec<String> = namespace_stack
+                    .iter()
+                    .filter(|n| n.as_str() != ANON_NAMESPACE)
+                    .cloned()
+                    .collect();
+                // 避免 `namespace utils { void utils::Foo::bar() }` 重复拼接前缀。
+                let already_prefixed = !ns_parts.is_empty()
+                    && scope_parts.len() >= ns_parts.len()
+                    && scope_parts[..ns_parts.len()] == ns_parts[..];
+                if !already_prefixed {
+                    ns_parts.extend(scope_parts.iter().cloned());
+                } else {
+                    ns_parts = scope_parts.clone();
+                }
+                let owner_qname = ns_parts.join("::");
+                let is_dtor = leaf_name.starts_with('~');
+                let is_ctor = scope_parts.last().map(String::as_str) == Some(leaf_name.as_str());
+                let (kind, display_name, qname) = if is_dtor {
+                    let dn = format!("{leaf_name}()");
+                    (
+                        CppSymbolKind::DestructorDefinition,
+                        dn.clone(),
+                        format!("{owner_qname}::{dn}"),
+                    )
+                } else if is_ctor {
+                    let dn = format!("{leaf_name}()");
+                    (
+                        CppSymbolKind::ConstructorDefinition,
+                        dn.clone(),
+                        format!("{owner_qname}::{dn}"),
+                    )
+                } else {
+                    (
+                        CppSymbolKind::MethodDefinition,
+                        leaf_name.clone(),
+                        format!("{owner_qname}::{leaf_name}"),
+                    )
+                };
+
+                symbols.push(CppSymbol {
+                    kind,
+                    name: display_name,
+                    qualified_name: qname,
+                    parent_name: Some(owner_qname),
+                    start_line: node.start_position().row + 1,
+                    end_line: node.end_position().row + 1,
+                    visibility: CppVisibility::Default,
+                    storage_class: storage,
+                    is_definition: true,
+                });
+                return;
+            }
+        }
+    }
+
     let name = find_function_name_node(node)
         .map(|n| text_of(&n, source))
         .unwrap_or_default();
@@ -451,8 +513,8 @@ fn extract_free_function(
         return;
     }
 
-    let vis = find_storage_class_visibility(node);
     let qualified = qualified_name(namespace_stack, &[&name]);
+    let parent = visible_namespace_parent(namespace_stack);
     symbols.push(CppSymbol {
         kind: if is_definition {
             CppSymbolKind::FunctionDefinition
@@ -460,16 +522,12 @@ fn extract_free_function(
             CppSymbolKind::FunctionDeclaration
         },
         name,
-        qualified_name: qualified.clone(),
-        parent_name: if !namespace_stack.is_empty() {
-            Some(qualified_name(namespace_stack, &[]))
-        } else {
-            None
-        },
+        qualified_name: qualified,
+        parent_name: parent,
         start_line: node.start_position().row + 1,
         end_line: node.end_position().row + 1,
         visibility: CppVisibility::Default,
-        storage_class: vis,
+        storage_class: storage,
         is_definition,
     });
 }
@@ -492,7 +550,10 @@ fn extract_method_or_function(
 
     // Determine if this is a method (inside class body) or free function
     let class_name = class_stack.last().map(|c| c.name.clone());
-    let storage = detect_storage_class(node);
+    let mut storage = detect_storage_class(node, source);
+    if namespace_stack.iter().any(|n| n == ANON_NAMESPACE) {
+        storage = CppStorageClass::Static;
+    }
     let qualified = if let Some(ref cn) = class_name {
         qualified_name(namespace_stack, &[cn, &name])
     } else {
@@ -512,14 +573,10 @@ fn extract_method_or_function(
             CppSymbolKind::FunctionDeclaration
         },
         name,
-        qualified_name: qualified.clone(),
-        parent_name: class_name.or_else(|| {
-            if !namespace_stack.is_empty() {
-                Some(qualified_name(namespace_stack, &[]))
-            } else {
-                None
-            }
-        }),
+        qualified_name: qualified,
+        parent_name: class_name
+            .map(|cn| qualified_name(namespace_stack, &[&cn]))
+            .or_else(|| visible_namespace_parent(namespace_stack)),
         start_line: node.start_position().row + 1,
         end_line: node.end_position().row + 1,
         visibility,
@@ -531,7 +588,7 @@ fn extract_method_or_function(
 #[cfg(feature = "tree-sitter-cpp")]
 fn extract_constructor(
     node: &tree_sitter::Node,
-    source: &[u8],
+    _source: &[u8],
     symbols: &mut Vec<CppSymbol>,
     namespace_stack: &[String],
     class_stack: &[ClassContext],
@@ -566,7 +623,7 @@ fn extract_constructor(
 #[cfg(feature = "tree-sitter-cpp")]
 fn extract_destructor(
     node: &tree_sitter::Node,
-    source: &[u8],
+    _source: &[u8],
     symbols: &mut Vec<CppSymbol>,
     namespace_stack: &[String],
     class_stack: &[ClassContext],
@@ -761,7 +818,6 @@ fn extract_typedef(
     symbols: &mut Vec<CppSymbol>,
     namespace_stack: &[String],
 ) {
-    let text = text_of(node, source);
     // typedef <type> <name>;
     // Simple heuristic: last identifier before the semicolon
     let name = node
@@ -883,12 +939,93 @@ fn text_of(node: &tree_sitter::Node, source: &[u8]) -> String {
 }
 
 #[cfg(feature = "tree-sitter-cpp")]
+const ANON_NAMESPACE: &str = "(anonymous)";
+
+#[cfg(feature = "tree-sitter-cpp")]
+fn visible_namespace_parent(namespace_stack: &[String]) -> Option<String> {
+    let joined = qualified_name(namespace_stack, &[]);
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
+#[cfg(feature = "tree-sitter-cpp")]
 fn qualified_name(namespace_stack: &[String], extra: &[&String]) -> String {
-    let mut parts: Vec<&str> = namespace_stack.iter().map(|s| s.as_str()).collect();
+    let mut parts: Vec<&str> = namespace_stack
+        .iter()
+        .filter(|s| s.as_str() != ANON_NAMESPACE)
+        .map(|s| s.as_str())
+        .collect();
     for e in extra {
         parts.push(e.as_str());
     }
     parts.join("::")
+}
+
+/// 从 `function_definition` declarator 中提取 `(scope_parts, leaf_name)`，用于识别类外成员定义。
+#[cfg(feature = "tree-sitter-cpp")]
+fn extract_declarator_qualified_name(
+    node: &tree_sitter::Node,
+    source: &[u8],
+) -> Option<(Vec<String>, String)> {
+    let decl = node.child_by_field_name("declarator")?;
+    extract_qualified_from_declarator(&decl, source)
+}
+
+#[cfg(feature = "tree-sitter-cpp")]
+fn extract_qualified_from_declarator(
+    node: &tree_sitter::Node,
+    source: &[u8],
+) -> Option<(Vec<String>, String)> {
+    match node.kind() {
+        "qualified_identifier" => {
+            let mut parts = Vec::new();
+            flatten_qualified_identifier(node, source, &mut parts);
+            let leaf = parts.pop()?;
+            Some((parts, leaf))
+        }
+        "function_declarator"
+        | "pointer_declarator"
+        | "reference_declarator"
+        | "parenthesized_declarator" => {
+            if let Some(inner) = node.child_by_field_name("declarator") {
+                return extract_qualified_from_declarator(&inner, source);
+            }
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if let Some(found) = extract_qualified_from_declarator(&child, source) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        "identifier" | "field_identifier" | "destructor_name" => {
+            Some((vec![], text_of(node, source)))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(feature = "tree-sitter-cpp")]
+fn flatten_qualified_identifier(node: &tree_sitter::Node, source: &[u8], out: &mut Vec<String>) {
+    if node.kind() == "qualified_identifier" {
+        if let Some(scope) = node.child_by_field_name("scope") {
+            let s = text_of(&scope, source);
+            if !s.is_empty() {
+                out.push(s);
+            }
+        }
+        if let Some(name) = node.child_by_field_name("name") {
+            flatten_qualified_identifier(&name, source, out);
+        }
+    } else {
+        let t = text_of(node, source);
+        if !t.is_empty() {
+            out.push(t);
+        }
+    }
 }
 
 #[cfg(feature = "tree-sitter-cpp")]
@@ -956,19 +1093,22 @@ fn find_leaf_identifier(node: &tree_sitter::Node, source: &[u8]) -> Option<Strin
 }
 
 #[cfg(feature = "tree-sitter-cpp")]
-fn find_storage_class_visibility(node: &tree_sitter::Node) -> CppStorageClass {
-    detect_storage_class(node)
+fn find_storage_class_visibility(node: &tree_sitter::Node, source: &[u8]) -> CppStorageClass {
+    detect_storage_class(node, source)
 }
 
 #[cfg(feature = "tree-sitter-cpp")]
-fn detect_storage_class(node: &tree_sitter::Node) -> CppStorageClass {
-    // Check for storage class specifiers in the node's text
+fn detect_storage_class(node: &tree_sitter::Node, source: &[u8]) -> CppStorageClass {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         match child.kind() {
             "storage_class_specifier" => {
-                // Could be static, extern, mutable, etc.
-                return CppStorageClass::Static;
+                let text = text_of(&child, source);
+                match text.trim() {
+                    "static" => return CppStorageClass::Static,
+                    "extern" => return CppStorageClass::Extern,
+                    _ => {}
+                }
             }
             "virtual" => {
                 return CppStorageClass::Virtual;

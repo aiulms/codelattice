@@ -194,9 +194,13 @@ fn find_visibility(node: &tree_sitter::Node, source: &[u8]) -> CVisibility {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         if child.kind() == "storage_class_specifier" {
-            // Check if the text is "static" or "extern" without needing utf8_text
-            // Just return Default for now; can be refined with proper source access
-            return CVisibility::Default;
+            if let Ok(text) = child.utf8_text(source) {
+                match text.trim() {
+                    "static" => return CVisibility::Static,
+                    "extern" => return CVisibility::Extern,
+                    _ => {}
+                }
+            }
         }
     }
     CVisibility::Default

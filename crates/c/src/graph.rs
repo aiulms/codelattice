@@ -4,11 +4,13 @@
 //! with the project-model `GraphOutput` JSON schema.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
+use crate::extractors::call::CCall;
 use crate::extractors::include::CInclude;
 use crate::extractors::symbol::CSymbol;
+use crate::graph_calls::{append_c_call_edges, CSymEntry};
 use crate::include_resolution::{CIncludeResolver, CResolvedIncludeKind};
 use crate::project::CProject;
 
@@ -73,27 +75,26 @@ pub struct CGraphOutput {
 }
 
 // ---------------------------------------------------------------------------
-// Confidence tiers for CALLS edges
-// ---------------------------------------------------------------------------
-
-/// Confidence for direct same-file function call.
-const CONFIDENCE_DIRECT_SAME_FILE: f64 = 0.90;
-/// Confidence for call to function declared in project header.
-const CONFIDENCE_HEADER_DECLARED: f64 = 0.80;
-/// Confidence for call matching project function by name only.
-const CONFIDENCE_NAME_ONLY: f64 = 0.65;
-/// Confidence for unresolved external call.
-const CONFIDENCE_UNRESOLVED: f64 = 0.40;
-
-// ---------------------------------------------------------------------------
 // Build graph
 // ---------------------------------------------------------------------------
 
-/// Build a complete graph from a CProject and extracted per-file data.
+/// Build a C graph without call edges (kept for backward compatibility).
 pub fn build_c_graph(
     project: &CProject,
     symbols: &BTreeMap<PathBuf, Vec<CSymbol>>,
     includes: &BTreeMap<PathBuf, Vec<CInclude>>,
+    include_resolver: Option<&CIncludeResolver>,
+) -> CGraphOutput {
+    let empty_calls = BTreeMap::new();
+    build_c_graph_with_calls(project, symbols, includes, &empty_calls, include_resolver)
+}
+
+/// Build a complete C graph including header-aware, function-level `CALLS` edges.
+pub fn build_c_graph_with_calls(
+    project: &CProject,
+    symbols: &BTreeMap<PathBuf, Vec<CSymbol>>,
+    includes: &BTreeMap<PathBuf, Vec<CInclude>>,
+    calls_by_file: &BTreeMap<PathBuf, Vec<CCall>>,
     include_resolver: Option<&CIncludeResolver>,
 ) -> CGraphOutput {
     let mut nodes = Vec::new();
@@ -119,12 +120,13 @@ pub fn build_c_graph(
 
     // 2. Source and header file nodes
     let mut file_ids: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut file_rels: BTreeMap<PathBuf, String> = BTreeMap::new();
     let all_files = project
         .source_files
         .iter()
         .chain(project.header_files.iter());
 
-    for (idx, file) in all_files.enumerate() {
+    for file in all_files {
         let relative = file
             .strip_prefix(&project.root)
             .unwrap_or(file)
@@ -144,7 +146,10 @@ pub fn build_c_graph(
             id: file_id.clone(),
             kind,
             label: relative.clone(),
-            properties: serde_json::json!({ "path": relative }),
+            properties: serde_json::json!({
+                "path": relative,
+                "sourcePath": relative,
+            }),
         });
         edges.push(CGraphEdge {
             kind: CEdgeKind::OwnsSource,
@@ -153,18 +158,43 @@ pub fn build_c_graph(
             properties: None,
         });
         file_ids.insert(file.clone(), file_id);
+        file_rels.insert(file.clone(), relative);
     }
 
-    // 3. Symbol nodes
-    let mut symbol_ids: BTreeMap<(String, String), String> = BTreeMap::new(); // (name, file_id) -> symbol_id
+    // 3. Symbol nodes（确定性无冲突 ID + 补齐 name / symbolKind / sourcePath / 行号）
+    let mut used_sym_ids: HashSet<String> = HashSet::new();
+    let mut sym_entries: Vec<CSymEntry> = Vec::new();
     for (file, syms) in symbols {
-        let file_id = match file_ids.get(file) {
-            Some(id) => id.clone(),
-            None => continue,
+        let Some(file_id) = file_ids.get(file).cloned() else {
+            continue;
         };
+        let relative = file_rels
+            .get(file)
+            .cloned()
+            .unwrap_or_else(|| file.to_string_lossy().to_string());
         for (idx, sym) in syms.iter().enumerate() {
-            let sym_id = format!("sym:{}:{}:{}", sym.kind, sym.name, idx);
+            let base_id = format!(
+                "c:sym:{relative}:{}:{}:{}",
+                sym.kind, sym.name, sym.start_line
+            );
+            let sym_id = if used_sym_ids.insert(base_id.clone()) {
+                base_id
+            } else {
+                let disambig = format!("{base_id}:{idx}");
+                used_sym_ids.insert(disambig.clone());
+                disambig
+            };
+            let kind_str = sym.kind.to_string();
             let props = serde_json::json!({
+                "name": sym.name,
+                "kind": kind_str,
+                "symbolKind": kind_str,
+                "fileId": file_id,
+                "sourcePath": relative,
+                "lineStart": sym.start_line,
+                "lineEnd": sym.end_line,
+                "startLine": sym.start_line,
+                "endLine": sym.end_line,
                 "visibility": format!("{:?}", sym.visibility).to_lowercase(),
                 "isDefinition": sym.is_definition,
             });
@@ -180,20 +210,26 @@ pub fn build_c_graph(
                 target: sym_id.clone(),
                 properties: None,
             });
-            // Index by name for call resolution
-            symbol_ids.insert((sym.name.clone(), file_id.clone()), sym_id.clone());
+            sym_entries.push(CSymEntry {
+                id: sym_id,
+                file: file.clone(),
+                name: sym.name.clone(),
+                kind: sym.kind,
+                start_line: sym.start_line,
+                end_line: sym.end_line,
+                visibility: sym.visibility,
+            });
         }
     }
 
-    // 4. Include edges
+    // 4. Include edges（同步收集已解析的头文件边以驱动 CALLS 消歧）
+    let mut resolved_include_pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (file, incs) in includes {
-        let source_file_id = match file_ids.get(file) {
-            Some(id) => id.clone(),
-            None => continue,
+        let Some(source_file_id) = file_ids.get(file).cloned() else {
+            continue;
         };
 
         if let Some(resolver) = include_resolver {
-            // Use compile_commands-aware resolution
             for inc in incs {
                 let resolved = resolver.resolve(file, inc);
 
@@ -204,6 +240,7 @@ pub fn build_c_graph(
                     | CResolvedIncludeKind::ForcedInclude => {
                         if let Some(ref target_file) = resolved.target_file {
                             if let Some(target_id) = file_ids.get(target_file).cloned() {
+                                resolved_include_pairs.push((file.clone(), target_file.clone()));
                                 edges.push(CGraphEdge {
                                     kind: CEdgeKind::Includes,
                                     source: Some(source_file_id.clone()),
@@ -217,7 +254,7 @@ pub fn build_c_graph(
                         }
                     }
                     CResolvedIncludeKind::SystemExternal => {
-                        // No edge for system/external includes
+                        // 系统/外部头文件不出边。
                     }
                     CResolvedIncludeKind::Unresolved | CResolvedIncludeKind::Ambiguous => {
                         diagnostics.push(serde_json::json!({
@@ -231,10 +268,10 @@ pub fn build_c_graph(
                 }
             }
 
-            // Forced includes
             for forced in resolver.resolve_forced_includes(file) {
                 if let Some(ref target_file) = forced.target_file {
                     if let Some(target_id) = file_ids.get(target_file).cloned() {
+                        resolved_include_pairs.push((file.clone(), target_file.clone()));
                         edges.push(CGraphEdge {
                             kind: CEdgeKind::Includes,
                             source: Some(source_file_id.clone()),
@@ -248,24 +285,22 @@ pub fn build_c_graph(
                 }
             }
         } else {
-            // Legacy behavior: filename-based matching (no compile_commands)
+            // 无 compile_commands 时仅做本地头文件文件名匹配兜底。
             for inc in incs {
                 if inc.kind == crate::extractors::include::CIncludeKind::Local {
-                    let target_id = file_ids
-                        .iter()
-                        .find(|(p, _)| {
-                            p.file_name()
-                                .and_then(|n| n.to_str())
-                                .map(|name| name == inc.path || inc.path.ends_with(name))
-                                .unwrap_or(false)
-                        })
-                        .map(|(_, id)| id.clone());
+                    let target = file_ids.iter().find(|(p, _)| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|name| name == inc.path || inc.path.ends_with(name))
+                            .unwrap_or(false)
+                    });
 
-                    if let Some(target_id) = target_id {
+                    if let Some((target_file, target_id)) = target {
+                        resolved_include_pairs.push((file.clone(), target_file.clone()));
                         edges.push(CGraphEdge {
                             kind: CEdgeKind::Includes,
                             source: Some(source_file_id.clone()),
-                            target: target_id,
+                            target: target_id.clone(),
                             properties: Some(serde_json::json!({
                                 "confidence": 1.0,
                                 "reason": "local-include",
@@ -273,24 +308,24 @@ pub fn build_c_graph(
                         });
                     }
                 }
-                // System includes: no edge (Phase A limitation)
             }
         }
     }
 
-    // 5. Call edges — Phase A: simple name-based resolution
-    // Build a name → symbol_id index for the whole project
-    let mut name_to_symbols: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new(); // name -> [(file_id, sym_id)]
-    for ((name, file_id), sym_id) in &symbol_ids {
-        name_to_symbols
-            .entry(name.clone())
-            .or_default()
-            .push((file_id.clone(), sym_id.clone()));
-    }
+    // 5. 函数级 CALLS 边（依赖已解析 include 闭包做头文件消歧与 static 隔离）
+    append_c_call_edges(
+        &file_ids,
+        &file_rels,
+        &sym_entries,
+        &resolved_include_pairs,
+        calls_by_file,
+        &mut edges,
+        &mut diagnostics,
+    );
 
-    // For now, Phase A call extraction is done in the CLI layer via a simple
-    // tree-walk of call_expression nodes. This is a placeholder for the graph
-    // builder — calls are added by the CLI's run_c_analysis().
+    // 6. 图边三元组去重，保证 duplicate_edges == 0。
+    let mut seen_edges: HashSet<(CEdgeKind, Option<String>, String)> = HashSet::new();
+    edges.retain(|e| seen_edges.insert((e.kind, e.source.clone(), e.target.clone())));
 
     CGraphOutput {
         schema_version: "v0.2.0".to_string(),

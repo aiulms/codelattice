@@ -18,255 +18,291 @@
       {
         "language": "",
         "path": "src/logger.c",
-        "symbolCount": 0
+        "symbolCount": 3
       },
       {
         "language": "",
         "path": "src/main.c",
-        "symbolCount": 0
+        "symbolCount": 1
       },
       {
         "language": "",
         "path": "src/math_utils.c",
-        "symbolCount": 0
+        "symbolCount": 4
+      },
+      {
+        "language": "",
+        "path": "include/logger.h",
+        "symbolCount": 8
+      },
+      {
+        "language": "",
+        "path": "include/math_utils.h",
+        "symbolCount": 6
       }
     ],
     "status": "collected",
     "symbols": [
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:macroDefinition:LOGGER_H:0",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:macroDefinition:LOGGER_H:0",
+        "endLine": 3,
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:macroDefinition:LOGGER_H:2",
+        "kind": "macroDefinition",
+        "kindLabel": "macroDefinition",
+        "line": 2,
+        "name": "LOGGER_H",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:macroDefinition:LOG_LEVEL_DEBUG:1",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:macroDefinition:LOG_LEVEL_DEBUG:1",
+        "endLine": 6,
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:macroDefinition:LOG_LEVEL_DEBUG:5",
+        "kind": "macroDefinition",
+        "kindLabel": "macroDefinition",
+        "line": 5,
+        "name": "LOG_LEVEL_DEBUG",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:macroDefinition:LOG_LEVEL_INFO:2",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:macroDefinition:LOG_LEVEL_INFO:2",
+        "endLine": 7,
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:macroDefinition:LOG_LEVEL_INFO:6",
+        "kind": "macroDefinition",
+        "kindLabel": "macroDefinition",
+        "line": 6,
+        "name": "LOG_LEVEL_INFO",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:macroDefinition:LOG_LEVEL_ERROR:3",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:macroDefinition:LOG_LEVEL_ERROR:3",
+        "endLine": 8,
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:macroDefinition:LOG_LEVEL_ERROR:7",
+        "kind": "macroDefinition",
+        "kindLabel": "macroDefinition",
+        "line": 7,
+        "name": "LOG_LEVEL_ERROR",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:macroDefinition:MAX_LOG_MSG:4",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:macroDefinition:MAX_LOG_MSG:4",
+        "endLine": 10,
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:macroDefinition:MAX_LOG_MSG:9",
+        "kind": "macroDefinition",
+        "kindLabel": "macroDefinition",
+        "line": 9,
+        "name": "MAX_LOG_MSG",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:functionDeclaration:logger_init:5",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:functionDeclaration:logger_init:5",
+        "endLine": 12,
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:functionDeclaration:logger_init:12",
+        "kind": "functionDeclaration",
+        "kindLabel": "functionDeclaration",
+        "line": 12,
+        "name": "logger_init",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:functionDeclaration:logger_log:6",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:functionDeclaration:logger_log:6",
+        "endLine": 13,
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:functionDeclaration:logger_log:13",
+        "kind": "functionDeclaration",
+        "kindLabel": "functionDeclaration",
+        "line": 13,
+        "name": "logger_log",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:functionDeclaration:logger_shutdown:7",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:functionDeclaration:logger_shutdown:7",
+        "endLine": 14,
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:functionDeclaration:logger_shutdown:14",
+        "kind": "functionDeclaration",
+        "kindLabel": "functionDeclaration",
+        "line": 14,
+        "name": "logger_shutdown",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:macroDefinition:MATH_UTILS_H:0",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:macroDefinition:MATH_UTILS_H:0",
+        "endLine": 3,
+        "file": "include/math_utils.h",
+        "id": "c:sym:include/math_utils.h:macroDefinition:MATH_UTILS_H:2",
+        "kind": "macroDefinition",
+        "kindLabel": "macroDefinition",
+        "line": 2,
+        "name": "MATH_UTILS_H",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:functionDeclaration:math_add:1",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:functionDeclaration:math_add:1",
+        "endLine": 5,
+        "file": "include/math_utils.h",
+        "id": "c:sym:include/math_utils.h:functionDeclaration:math_add:5",
+        "kind": "functionDeclaration",
+        "kindLabel": "functionDeclaration",
+        "line": 5,
+        "name": "math_add",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:functionDeclaration:math_subtract:2",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:functionDeclaration:math_subtract:2",
+        "endLine": 6,
+        "file": "include/math_utils.h",
+        "id": "c:sym:include/math_utils.h:functionDeclaration:math_subtract:6",
+        "kind": "functionDeclaration",
+        "kindLabel": "functionDeclaration",
+        "line": 6,
+        "name": "math_subtract",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:functionDeclaration:math_multiply:3",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:functionDeclaration:math_multiply:3",
+        "endLine": 7,
+        "file": "include/math_utils.h",
+        "id": "c:sym:include/math_utils.h:functionDeclaration:math_multiply:7",
+        "kind": "functionDeclaration",
+        "kindLabel": "functionDeclaration",
+        "line": 7,
+        "name": "math_multiply",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:typedef:MathResult:4",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:typedef:MathResult:4",
+        "endLine": 13,
+        "file": "include/math_utils.h",
+        "id": "c:sym:include/math_utils.h:typedef:MathResult:10",
+        "kind": "typedef",
+        "kindLabel": "typedef",
+        "line": 10,
+        "name": "MathResult",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:typedef:MathStatus:5",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:typedef:MathStatus:5",
+        "endLine": 20,
+        "file": "include/math_utils.h",
+        "id": "c:sym:include/math_utils.h:typedef:MathStatus:16",
+        "kind": "typedef",
+        "kindLabel": "typedef",
+        "line": 16,
+        "name": "MathStatus",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:functionDefinition:logger_init:0",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:functionDefinition:logger_init:0",
+        "endLine": 13,
+        "file": "src/logger.c",
+        "id": "c:sym:src/logger.c:functionDefinition:logger_init:9",
+        "kind": "functionDefinition",
+        "kindLabel": "functionDefinition",
+        "line": 9,
+        "name": "logger_init",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:functionDefinition:logger_log:1",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:functionDefinition:logger_log:1",
+        "endLine": 22,
+        "file": "src/logger.c",
+        "id": "c:sym:src/logger.c:functionDefinition:logger_log:15",
+        "kind": "functionDefinition",
+        "kindLabel": "functionDefinition",
+        "line": 15,
+        "name": "logger_log",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:functionDefinition:logger_shutdown:2",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:functionDefinition:logger_shutdown:2",
+        "endLine": 27,
+        "file": "src/logger.c",
+        "id": "c:sym:src/logger.c:functionDefinition:logger_shutdown:24",
+        "kind": "functionDefinition",
+        "kindLabel": "functionDefinition",
+        "line": 24,
+        "name": "logger_shutdown",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:functionDefinition:main:0",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:functionDefinition:main:0",
+        "endLine": 22,
+        "file": "src/main.c",
+        "id": "c:sym:src/main.c:functionDefinition:main:6",
+        "kind": "functionDefinition",
+        "kindLabel": "functionDefinition",
+        "line": 6,
+        "name": "main",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:functionDefinition:math_add:0",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:functionDefinition:math_add:0",
+        "endLine": 13,
+        "file": "src/math_utils.c",
+        "id": "c:sym:src/math_utils.c:functionDefinition:math_add:10",
+        "kind": "functionDefinition",
+        "kindLabel": "functionDefinition",
+        "line": 10,
+        "name": "math_add",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:functionDefinition:math_subtract:1",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:functionDefinition:math_subtract:1",
+        "endLine": 18,
+        "file": "src/math_utils.c",
+        "id": "c:sym:src/math_utils.c:functionDefinition:math_subtract:15",
+        "kind": "functionDefinition",
+        "kindLabel": "functionDefinition",
+        "line": 15,
+        "name": "math_subtract",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:functionDefinition:math_multiply:2",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:functionDefinition:math_multiply:2",
+        "endLine": 23,
+        "file": "src/math_utils.c",
+        "id": "c:sym:src/math_utils.c:functionDefinition:math_multiply:20",
+        "kind": "functionDefinition",
+        "kindLabel": "functionDefinition",
+        "line": 20,
+        "name": "math_multiply",
         "visibility": "default"
       },
       {
-        "endLine": null,
-        "file": "?",
-        "id": "sym:functionDefinition:clamp_result:3",
-        "kind": "unknown",
-        "kindLabel": "Unknown",
-        "line": null,
-        "name": "sym:functionDefinition:clamp_result:3",
-        "visibility": "default"
+        "endLine": 30,
+        "file": "src/math_utils.c",
+        "id": "c:sym:src/math_utils.c:functionDefinition:clamp_result:26",
+        "kind": "functionDefinition",
+        "kindLabel": "functionDefinition",
+        "line": 26,
+        "name": "clamp_result",
+        "visibility": "static"
       }
     ],
-    "topFiles": [],
+    "topFiles": [
+      {
+        "path": "include/logger.h",
+        "reason": "highest-symbol-count",
+        "symbolCount": 8
+      },
+      {
+        "path": "include/math_utils.h",
+        "reason": "highest-symbol-count",
+        "symbolCount": 6
+      },
+      {
+        "path": "src/math_utils.c",
+        "reason": "highest-symbol-count",
+        "symbolCount": 4
+      },
+      {
+        "path": "src/logger.c",
+        "reason": "highest-symbol-count",
+        "symbolCount": 3
+      },
+      {
+        "path": "src/main.c",
+        "reason": "highest-symbol-count",
+        "symbolCount": 1
+      }
+    ],
     "totalSourceFiles": 3,
     "totalSymbols": 22,
     "truncated": false
   },
-  "generatedAt": "2026-09-13T03:40:55Z",
+  "generatedAt": "2026-12-30T08:10:56Z",
   "generatedFrom": {
     "generationMethod": "cli-format-webui-snapshot",
     "runtimeVerified": false,
     "snapshotSchema": "webui.snapshot.v1",
     "staticAnalysis": true,
     "tool": "CodeLattice",
-    "toolVersion": "0.17.0-beta.2"
+    "toolVersion": "0.17.0-beta.3"
   },
   "graph": {
     "cautions": [
@@ -308,135 +344,135 @@
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:b7e1340b7ae530457b685d8a45932b36437fcd96ccdb40d6043f901a7e4a24cc",
+        "relationKey": "rel:sha256:b63d345fefdec2ac20bafdc6b7933f70afb480595e437db31f7230e9b59e37e8",
         "source": "file:include/logger.h",
-        "target": "sym:macroDefinition:LOGGER_H:0"
+        "target": "c:sym:include/logger.h:macroDefinition:LOGGER_H:2"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:aa555b5ee25866a0c8a382ecffe6223364079e4604600049e0e13d35e943c5e8",
+        "relationKey": "rel:sha256:ff6a97e97e3313424b6bd94983f89df9c80c07a3b0fa024d243e7f1b28860372",
         "source": "file:include/logger.h",
-        "target": "sym:macroDefinition:LOG_LEVEL_DEBUG:1"
+        "target": "c:sym:include/logger.h:macroDefinition:LOG_LEVEL_DEBUG:5"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:7a6a460a9a11a6c936cc24ff8d91288735d5aab8bc1959c2e2acbf1311e7e118",
+        "relationKey": "rel:sha256:2dec67f2b64112826728a331bb2304bc0347facd64378b1239c515ddd00434ab",
         "source": "file:include/logger.h",
-        "target": "sym:macroDefinition:LOG_LEVEL_INFO:2"
+        "target": "c:sym:include/logger.h:macroDefinition:LOG_LEVEL_INFO:6"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:34339332f60c31f84ce5a84cfcb414453c181af149e4d7a9cd2108ca7a1f6f66",
+        "relationKey": "rel:sha256:a0325018513cd970991c524d60b1d8ec309292530caf4fb85fc684cb0abb8602",
         "source": "file:include/logger.h",
-        "target": "sym:macroDefinition:LOG_LEVEL_ERROR:3"
+        "target": "c:sym:include/logger.h:macroDefinition:LOG_LEVEL_ERROR:7"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:2c58204142e0cf72b8648d830814257a162dcf9075dcc5a245a497972c6c2c2c",
+        "relationKey": "rel:sha256:b37edd3b58067c7c0fdd96426d7783f1dc766cc1f6ccef175fd9d2b4e9a35181",
         "source": "file:include/logger.h",
-        "target": "sym:macroDefinition:MAX_LOG_MSG:4"
+        "target": "c:sym:include/logger.h:macroDefinition:MAX_LOG_MSG:9"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:6a3152bff65a0ed1c0b2cb9ad46771c92262f83ccd36598da95f1f96d35395c2",
+        "relationKey": "rel:sha256:95a635af520872110834f82eab2b0de6f61bf2541651e2c295773006ffb87fd0",
         "source": "file:include/logger.h",
-        "target": "sym:functionDeclaration:logger_init:5"
+        "target": "c:sym:include/logger.h:functionDeclaration:logger_init:12"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:9b1a73062be9a458a9fefaae66c22dce87bf358c1fecf8068082918578ec2cea",
+        "relationKey": "rel:sha256:ecc78fe133b92a081e6b2a27cd97f1ae72af583c4d67a2d4bb629296e3c85845",
         "source": "file:include/logger.h",
-        "target": "sym:functionDeclaration:logger_log:6"
+        "target": "c:sym:include/logger.h:functionDeclaration:logger_log:13"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:b3cbb9fbc98151e67a4e21a461233da502741310a10cc7b6345d8c5a93e306be",
+        "relationKey": "rel:sha256:2bd4b4d690d666779f67a1a90293227ce40c73400ce3efa4b0b38e1425832cf5",
         "source": "file:include/logger.h",
-        "target": "sym:functionDeclaration:logger_shutdown:7"
+        "target": "c:sym:include/logger.h:functionDeclaration:logger_shutdown:14"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:a652db496bfe22037881b98660b69e083fda9d98dfe9795357dac1e88398636f",
+        "relationKey": "rel:sha256:09eba058e76d70c65daf885b71c9c7f739957b55ea1937e8e08a36d9b92a6fdd",
         "source": "file:include/math_utils.h",
-        "target": "sym:macroDefinition:MATH_UTILS_H:0"
+        "target": "c:sym:include/math_utils.h:macroDefinition:MATH_UTILS_H:2"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:8d7b3ed7dc1adec382202468d1f963686b1fef59133c7eff3203f445b5217b7b",
+        "relationKey": "rel:sha256:771dc4d49ba1864ba702b553f08f200de425fca998cb3956a01905c7180aaf49",
         "source": "file:include/math_utils.h",
-        "target": "sym:functionDeclaration:math_add:1"
+        "target": "c:sym:include/math_utils.h:functionDeclaration:math_add:5"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:d098b33ecc6f3506f54565a67fa6826e87c4da6bffa5a48c2b0598f76a69af19",
+        "relationKey": "rel:sha256:d3af5937ff450f0367f5677895e73b5e092ad4a0a2b846fec1493e9533f9a511",
         "source": "file:include/math_utils.h",
-        "target": "sym:functionDeclaration:math_subtract:2"
+        "target": "c:sym:include/math_utils.h:functionDeclaration:math_subtract:6"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:45d89478843e93f253e8617e480e21dce8fc437f24f0ab9e470c712bf2017df8",
+        "relationKey": "rel:sha256:0598948672cb131201c5ed38556cd47521e40d8a29f6951084130a0fa9e832dc",
         "source": "file:include/math_utils.h",
-        "target": "sym:functionDeclaration:math_multiply:3"
+        "target": "c:sym:include/math_utils.h:functionDeclaration:math_multiply:7"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:a768c7e99b2bf2334f9895c6237a7c45a511e754036638ed43d36dba30dd55f2",
+        "relationKey": "rel:sha256:767cf70fda1e99fcf20b23368e21a878bcebca0df15c7ed818a44095086a8edf",
         "source": "file:include/math_utils.h",
-        "target": "sym:typedef:MathResult:4"
+        "target": "c:sym:include/math_utils.h:typedef:MathResult:10"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:dd6bf38b55bd4f37b829fde88a5ad036842c615ccaec224387c54cdbfbdd63ee",
+        "relationKey": "rel:sha256:bdbe36cdbb8c1219685ec467dfc11dd3e95d2d0a5cd583bd0eea6305f16982d6",
         "source": "file:include/math_utils.h",
-        "target": "sym:typedef:MathStatus:5"
+        "target": "c:sym:include/math_utils.h:typedef:MathStatus:16"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:bf1e9d2c7cf8a288eaf73927357a93412007ef2c87e134698c629d1b142f59d2",
+        "relationKey": "rel:sha256:36cd14bb7c175d1b4d32e3fb7b0eb0122e9ad55c275608c9132b961b52d4c9fe",
         "source": "file:src/logger.c",
-        "target": "sym:functionDefinition:logger_init:0"
+        "target": "c:sym:src/logger.c:functionDefinition:logger_init:9"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:cd12fd3c286bbb562f2d10e5f2aa3fc91de2000674717f8607ea2589b80ad030",
+        "relationKey": "rel:sha256:18d5c3054080364e4119a05dc46de0fee2af02cfdc99878ac4b4dd76bbf0afb0",
         "source": "file:src/logger.c",
-        "target": "sym:functionDefinition:logger_log:1"
+        "target": "c:sym:src/logger.c:functionDefinition:logger_log:15"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:45f3b914dba16494c9147afc3febdfa395481d7cca4560376d47382ba0e71685",
+        "relationKey": "rel:sha256:462ea329e27d303d7384e7efde668758c832f9a4af2282a443e69f75e5383eb7",
         "source": "file:src/logger.c",
-        "target": "sym:functionDefinition:logger_shutdown:2"
+        "target": "c:sym:src/logger.c:functionDefinition:logger_shutdown:24"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:405df0434309376f69aed0034793feaa98b60675ef1aa2579c1b49820bafeb5a",
+        "relationKey": "rel:sha256:26a172df41062b858add15ca38a18830409a87daa6b8e21285db0081b60c5717",
         "source": "file:src/main.c",
-        "target": "sym:functionDefinition:main:0"
+        "target": "c:sym:src/main.c:functionDefinition:main:6"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:ebefab54b3bd23755dd5247287b89eb0b1eade1978a33e39536c15becbdb86ed",
+        "relationKey": "rel:sha256:467e6328174d50a87559f4ef9aebaa729de40760aadc60d50045300c6f1fc64c",
         "source": "file:src/math_utils.c",
-        "target": "sym:functionDefinition:math_add:0"
+        "target": "c:sym:src/math_utils.c:functionDefinition:math_add:10"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:d2725aca558fe9e544a3e20806a126e1021bad69b6944cd802e83191cfb5ebdd",
+        "relationKey": "rel:sha256:64ebbc7fd412b52d48050722674f7632ed9db4881a648772579830faa91f9c4f",
         "source": "file:src/math_utils.c",
-        "target": "sym:functionDefinition:math_subtract:1"
+        "target": "c:sym:src/math_utils.c:functionDefinition:math_subtract:15"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:2754b332e471177cde9b850849b1e18ff5e729a553548c36e0634003efa067f2",
+        "relationKey": "rel:sha256:46ece70a17d52200215ced2fc561f47c56039b694963ae26df0204be59a4ff49",
         "source": "file:src/math_utils.c",
-        "target": "sym:functionDefinition:math_multiply:2"
+        "target": "c:sym:src/math_utils.c:functionDefinition:math_multiply:20"
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:ef2664557202bcd3fadc7ecb6fb5751970b05ed6b509557800a9b604d960b160",
+        "relationKey": "rel:sha256:4b7438e7aef55fff68e35b6a6a10bc3322482630395a693e7fa42caf83082166",
         "source": "file:src/math_utils.c",
-        "target": "sym:functionDefinition:clamp_result:3"
+        "target": "c:sym:src/math_utils.c:functionDefinition:clamp_result:26"
       },
       {
         "confidence": 0.6,
@@ -477,6 +513,54 @@
         "relationKey": "rel:sha256:2602a3edd817297d783cdaf0de2697c386df07a2e941e1cd1879f5c41264e15a",
         "source": "file:src/math_utils.c",
         "target": "file:include/logger.h"
+      },
+      {
+        "confidence": 0.85,
+        "kind": "calls",
+        "reason": "header-declared-definition-call",
+        "relationKey": "rel:sha256:5c3fe73e3e421c08aebc2ed0a699b1b99eca618c8bd816b83dd118ab964d2989",
+        "source": "c:sym:src/main.c:functionDefinition:main:6",
+        "target": "c:sym:src/logger.c:functionDefinition:logger_init:9"
+      },
+      {
+        "confidence": 0.85,
+        "kind": "calls",
+        "reason": "header-declared-definition-call",
+        "relationKey": "rel:sha256:d8c1f25ff6ecf6016fb5003d0a6a578e7be20fbdb0c4de3db42d81ae416e6b90",
+        "source": "c:sym:src/main.c:functionDefinition:main:6",
+        "target": "c:sym:src/logger.c:functionDefinition:logger_log:15"
+      },
+      {
+        "confidence": 0.85,
+        "kind": "calls",
+        "reason": "header-declared-definition-call",
+        "relationKey": "rel:sha256:d4b6226704b1fad5734d7cdc2e4748e9a461a3b52772967a5ae8fd6472145838",
+        "source": "c:sym:src/main.c:functionDefinition:main:6",
+        "target": "c:sym:src/logger.c:functionDefinition:logger_shutdown:24"
+      },
+      {
+        "confidence": 0.85,
+        "kind": "calls",
+        "reason": "header-declared-definition-call",
+        "relationKey": "rel:sha256:d3ab43e4ad37ff915f0ab59e621658e84517c6c680722af150d86a5333730095",
+        "source": "c:sym:src/main.c:functionDefinition:main:6",
+        "target": "c:sym:src/math_utils.c:functionDefinition:math_add:10"
+      },
+      {
+        "confidence": 0.85,
+        "kind": "calls",
+        "reason": "header-declared-definition-call",
+        "relationKey": "rel:sha256:495ad6a350643dbeaeeb83b9e368549ccb2b4d32270b29fa56b49fbdc9eccc5f",
+        "source": "c:sym:src/main.c:functionDefinition:main:6",
+        "target": "c:sym:src/math_utils.c:functionDefinition:math_multiply:20"
+      },
+      {
+        "confidence": 0.85,
+        "kind": "calls",
+        "reason": "header-declared-definition-call",
+        "relationKey": "rel:sha256:2a336f513b0a454e28d72d43f4a17e058decbca9e49d46d629596d73e6824d8c",
+        "source": "c:sym:src/main.c:functionDefinition:main:6",
+        "target": "c:sym:src/math_utils.c:functionDefinition:math_subtract:15"
       }
     ],
     "nodes": [
@@ -490,192 +574,236 @@
         "file": "src/logger.c",
         "id": "file:src/logger.c",
         "kind": "src/logger.c",
-        "label": "file:src/logger.c"
+        "label": "src/logger.c"
       },
       {
         "file": "src/main.c",
         "id": "file:src/main.c",
         "kind": "src/main.c",
-        "label": "file:src/main.c"
+        "label": "src/main.c"
       },
       {
         "file": "src/math_utils.c",
         "id": "file:src/math_utils.c",
         "kind": "src/math_utils.c",
-        "label": "file:src/math_utils.c"
+        "label": "src/math_utils.c"
       },
       {
-        "file": "",
-        "id": "sym:macroDefinition:LOGGER_H:0",
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:macroDefinition:LOGGER_H:2",
         "kind": "symbol",
-        "label": "sym:macroDefinition:LOGGER_H:0",
+        "label": "LOGGER_H",
+        "language": "c",
+        "line": 2,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:macroDefinition:LOG_LEVEL_DEBUG:1",
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:macroDefinition:LOG_LEVEL_DEBUG:5",
         "kind": "symbol",
-        "label": "sym:macroDefinition:LOG_LEVEL_DEBUG:1",
+        "label": "LOG_LEVEL_DEBUG",
+        "language": "c",
+        "line": 5,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:macroDefinition:LOG_LEVEL_INFO:2",
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:macroDefinition:LOG_LEVEL_INFO:6",
         "kind": "symbol",
-        "label": "sym:macroDefinition:LOG_LEVEL_INFO:2",
+        "label": "LOG_LEVEL_INFO",
+        "language": "c",
+        "line": 6,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:macroDefinition:LOG_LEVEL_ERROR:3",
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:macroDefinition:LOG_LEVEL_ERROR:7",
         "kind": "symbol",
-        "label": "sym:macroDefinition:LOG_LEVEL_ERROR:3",
+        "label": "LOG_LEVEL_ERROR",
+        "language": "c",
+        "line": 7,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:macroDefinition:MAX_LOG_MSG:4",
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:macroDefinition:MAX_LOG_MSG:9",
         "kind": "symbol",
-        "label": "sym:macroDefinition:MAX_LOG_MSG:4",
+        "label": "MAX_LOG_MSG",
+        "language": "c",
+        "line": 9,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:functionDeclaration:logger_init:5",
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:functionDeclaration:logger_init:12",
         "kind": "symbol",
-        "label": "sym:functionDeclaration:logger_init:5",
+        "label": "logger_init",
+        "language": "c",
+        "line": 12,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:functionDeclaration:logger_log:6",
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:functionDeclaration:logger_log:13",
         "kind": "symbol",
-        "label": "sym:functionDeclaration:logger_log:6",
+        "label": "logger_log",
+        "language": "c",
+        "line": 13,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:functionDeclaration:logger_shutdown:7",
+        "file": "include/logger.h",
+        "id": "c:sym:include/logger.h:functionDeclaration:logger_shutdown:14",
         "kind": "symbol",
-        "label": "sym:functionDeclaration:logger_shutdown:7",
+        "label": "logger_shutdown",
+        "language": "c",
+        "line": 14,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:macroDefinition:MATH_UTILS_H:0",
+        "file": "include/math_utils.h",
+        "id": "c:sym:include/math_utils.h:macroDefinition:MATH_UTILS_H:2",
         "kind": "symbol",
-        "label": "sym:macroDefinition:MATH_UTILS_H:0",
+        "label": "MATH_UTILS_H",
+        "language": "c",
+        "line": 2,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:functionDeclaration:math_add:1",
+        "file": "include/math_utils.h",
+        "id": "c:sym:include/math_utils.h:functionDeclaration:math_add:5",
         "kind": "symbol",
-        "label": "sym:functionDeclaration:math_add:1",
+        "label": "math_add",
+        "language": "c",
+        "line": 5,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:functionDeclaration:math_subtract:2",
+        "file": "include/math_utils.h",
+        "id": "c:sym:include/math_utils.h:functionDeclaration:math_subtract:6",
         "kind": "symbol",
-        "label": "sym:functionDeclaration:math_subtract:2",
+        "label": "math_subtract",
+        "language": "c",
+        "line": 6,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:functionDeclaration:math_multiply:3",
+        "file": "include/math_utils.h",
+        "id": "c:sym:include/math_utils.h:functionDeclaration:math_multiply:7",
         "kind": "symbol",
-        "label": "sym:functionDeclaration:math_multiply:3",
+        "label": "math_multiply",
+        "language": "c",
+        "line": 7,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:typedef:MathResult:4",
+        "file": "include/math_utils.h",
+        "id": "c:sym:include/math_utils.h:typedef:MathResult:10",
         "kind": "symbol",
-        "label": "sym:typedef:MathResult:4",
+        "label": "MathResult",
+        "language": "c",
+        "line": 10,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:typedef:MathStatus:5",
+        "file": "include/math_utils.h",
+        "id": "c:sym:include/math_utils.h:typedef:MathStatus:16",
         "kind": "symbol",
-        "label": "sym:typedef:MathStatus:5",
+        "label": "MathStatus",
+        "language": "c",
+        "line": 16,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:functionDefinition:logger_init:0",
+        "file": "src/logger.c",
+        "id": "c:sym:src/logger.c:functionDefinition:logger_init:9",
         "kind": "symbol",
-        "label": "sym:functionDefinition:logger_init:0",
+        "label": "logger_init",
+        "language": "c",
+        "line": 9,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:functionDefinition:logger_log:1",
+        "file": "src/logger.c",
+        "id": "c:sym:src/logger.c:functionDefinition:logger_log:15",
         "kind": "symbol",
-        "label": "sym:functionDefinition:logger_log:1",
+        "label": "logger_log",
+        "language": "c",
+        "line": 15,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:functionDefinition:logger_shutdown:2",
+        "file": "src/logger.c",
+        "id": "c:sym:src/logger.c:functionDefinition:logger_shutdown:24",
         "kind": "symbol",
-        "label": "sym:functionDefinition:logger_shutdown:2",
+        "label": "logger_shutdown",
+        "language": "c",
+        "line": 24,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:functionDefinition:main:0",
+        "file": "src/main.c",
+        "id": "c:sym:src/main.c:functionDefinition:main:6",
         "kind": "symbol",
-        "label": "sym:functionDefinition:main:0",
+        "label": "main",
+        "language": "c",
+        "line": 6,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:functionDefinition:math_add:0",
+        "file": "src/math_utils.c",
+        "id": "c:sym:src/math_utils.c:functionDefinition:math_add:10",
         "kind": "symbol",
-        "label": "sym:functionDefinition:math_add:0",
+        "label": "math_add",
+        "language": "c",
+        "line": 10,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:functionDefinition:math_subtract:1",
+        "file": "src/math_utils.c",
+        "id": "c:sym:src/math_utils.c:functionDefinition:math_subtract:15",
         "kind": "symbol",
-        "label": "sym:functionDefinition:math_subtract:1",
+        "label": "math_subtract",
+        "language": "c",
+        "line": 15,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:functionDefinition:math_multiply:2",
+        "file": "src/math_utils.c",
+        "id": "c:sym:src/math_utils.c:functionDefinition:math_multiply:20",
         "kind": "symbol",
-        "label": "sym:functionDefinition:math_multiply:2",
+        "label": "math_multiply",
+        "language": "c",
+        "line": 20,
         "visibility": "default"
       },
       {
-        "file": "",
-        "id": "sym:functionDefinition:clamp_result:3",
+        "file": "src/math_utils.c",
+        "id": "c:sym:src/math_utils.c:functionDefinition:clamp_result:26",
         "kind": "symbol",
-        "label": "sym:functionDefinition:clamp_result:3",
-        "visibility": "default"
+        "label": "clamp_result",
+        "language": "c",
+        "line": 26,
+        "visibility": "static"
       },
       {
         "file": "include/logger.h",
         "id": "file:include/logger.h",
         "kind": "include/logger.h",
-        "label": "file:include/logger.h"
+        "label": "include/logger.h"
       },
       {
         "file": "include/math_utils.h",
         "id": "file:include/math_utils.h",
         "kind": "include/math_utils.h",
-        "label": "file:include/math_utils.h"
+        "label": "include/math_utils.h"
       }
     ],
     "stability": "preview",
     "status": "collected",
     "summary": {
-      "callEdgeCount": 0,
-      "edgeCount": 32,
+      "callEdgeCount": 6,
+      "edgeCount": 38,
       "fileNodeCount": 0,
       "nodeCount": 28,
       "symbolNodeCount": 22
@@ -687,7 +815,15 @@
       "Fan-in/out counts are based on resolved call edges only; unresolved calls are excluded.",
       "Entry-point detection is heuristic; may miss dynamic/conditional entries or include false positives."
     ],
-    "entryPoints": [],
+    "entryPoints": [
+      {
+        "file": "src/main.c",
+        "id": "c:sym:src/main.c:functionDefinition:main:6",
+        "kind": "functionDefinition",
+        "name": "main",
+        "reason": "well-known-entry-point"
+      }
+    ],
     "hotspots": [
       {
         "fanIn": 4,
@@ -696,6 +832,14 @@
         "id": "file:include/logger.h",
         "kind": "",
         "name": "file:include/logger.h"
+      },
+      {
+        "fanIn": 1,
+        "fanOut": 6,
+        "file": "src/main.c",
+        "id": "c:sym:src/main.c:functionDefinition:main:6",
+        "kind": "functionDefinition",
+        "name": "main"
       },
       {
         "fanIn": 3,
@@ -720,14 +864,6 @@
         "id": "repo:root",
         "kind": "",
         "name": "repo:root"
-      },
-      {
-        "fanIn": 1,
-        "fanOut": 4,
-        "file": "",
-        "id": "file:src/logger.c",
-        "kind": "",
-        "name": "file:src/logger.c"
       }
     ],
     "reviewFirst": [
@@ -736,7 +872,7 @@
         "reason": "high-fan-out-hotspot"
       },
       {
-        "file": "",
+        "file": "src/main.c",
         "reason": "high-fan-out-hotspot"
       },
       {
@@ -759,32 +895,13 @@
       "Trait resolution and type inference are NOT performed.",
       "Macro expansion is NOT performed.",
       "Results are informative, not prescriptive. Always verify before acting.",
-      "Node language identity comes from properties.language or the shared extension table; '.h' files are labeled 'c' and are known to be mislabeled in C++ projects.",
-      "Some nodes have no file/modulePath and were assigned module '(unknown)'; no module membership was inferred."
+      "Node language identity comes from properties.language or the shared extension table; '.h' files are labeled 'c' and are known to be mislabeled in C++ projects."
     ],
     "projectCodeExecuted": false,
     "runtimeVerified": false
   },
   "moduleGraph": {
     "edges": [
-      {
-        "count": 14,
-        "kinds": [
-          "defines"
-        ],
-        "reasons": [],
-        "source": "include",
-        "target": "(unknown)"
-      },
-      {
-        "count": 8,
-        "kinds": [
-          "defines"
-        ],
-        "reasons": [],
-        "source": "src",
-        "target": "(unknown)"
-      },
       {
         "count": 5,
         "kinds": [
@@ -800,19 +917,20 @@
     ],
     "modules": [
       {
-        "files": 0,
-        "id": "(unknown)",
-        "symbols": 22
-      },
-      {
         "files": 2,
         "id": "include",
-        "symbols": 0
+        "languages": [
+          "c"
+        ],
+        "symbols": 14
       },
       {
         "files": 3,
         "id": "src",
-        "symbols": 0
+        "languages": [
+          "c"
+        ],
+        "symbols": 8
       }
     ],
     "truncated": false
@@ -883,8 +1001,8 @@
   "root": "<redacted-root>",
   "schemaVersion": "webui.snapshot.v1",
   "summary": {
-    "edgeCount": 32,
-    "generatedAt": "2026-09-13T03:40:55Z",
+    "edgeCount": 38,
+    "generatedAt": "2026-12-30T08:10:56Z",
     "language": "c",
     "moduleCount": 0,
     "nodeCount": 28,
@@ -892,7 +1010,7 @@
     "schemaVersion": "webui.snapshot.v1",
     "sourceFileCount": 3,
     "symbolCount": 22,
-    "toolVersion": "0.17.0-beta.2"
+    "toolVersion": "0.17.0-beta.3"
   },
   "workflowPresets": {
     "presets": [

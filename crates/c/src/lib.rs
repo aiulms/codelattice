@@ -22,6 +22,7 @@
 pub mod compile_commands;
 pub mod extractors;
 pub mod graph;
+mod graph_calls;
 pub mod include_resolution;
 pub mod project;
 
@@ -29,12 +30,13 @@ pub mod project;
 pub use compile_commands::{load_compile_commands, CompileCommandDb, CompileCommandEntry};
 #[cfg(feature = "tree-sitter-c")]
 pub use extractors::{
-    extract_c_file, extract_c_includes, extract_c_includes_from_root, extract_c_symbols,
-    extract_c_symbols_from_root, CExtraction,
+    extract_c_calls, extract_c_calls_from_root, extract_c_file, extract_c_includes,
+    extract_c_includes_from_root, extract_c_symbols, extract_c_symbols_from_root, CExtraction,
 };
 pub use extractors::{
-    is_c_parser_available, CInclude, CIncludeKind, CSymbol, CSymbolKind, CVisibility,
+    is_c_parser_available, is_c_stdlib_function, CCall, CInclude, CIncludeKind, CSymbol,
+    CSymbolKind, CVisibility,
 };
-pub use graph::{build_c_graph, CEdgeKind, CGraphOutput, CNodeKind};
+pub use graph::{build_c_graph, build_c_graph_with_calls, CEdgeKind, CGraphOutput, CNodeKind};
 pub use include_resolution::{CIncludeResolver, CResolvedInclude, CResolvedIncludeKind};
 pub use project::{find_c_project_root, list_c_source_files, CProject, CProjectKind};
