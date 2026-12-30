@@ -19,6 +19,7 @@ mod cangjie_bridge;
 mod cangjie_facts;
 mod cpp_bridge;
 mod engine_bridge;
+mod go_bridge;
 mod graph_projection;
 mod language_detect;
 mod mcp_decision_guidance;
@@ -298,9 +299,10 @@ fn resolve_language(lang_arg: &str, root: &Path) -> Result<String, String> {
             DetectedLanguage::Cpp => Ok("cpp".to_string()),
             DetectedLanguage::Objc => Ok("objc".to_string()),
             DetectedLanguage::Python => Ok("python".to_string()),
+            DetectedLanguage::Go => Ok("go".to_string()),
             DetectedLanguage::Shell => Ok("shell".to_string()),
             DetectedLanguage::Ambiguous => Err(
-                "语言检测失败：存在多种清单文件，请使用 --language rust|cangjie|arkts|typescript|javascript|c|cpp|python|shell 显式指定".to_string(),
+                "语言检测失败：存在多种清单文件，请使用 --language rust|cangjie|arkts|typescript|javascript|c|cpp|python|go|shell 显式指定".to_string(),
             ),
             DetectedLanguage::Unknown => Err(
                 "语言检测失败：未找到可识别的清单文件，无法自动检测语言".to_string(),
@@ -315,6 +317,7 @@ fn resolve_language(lang_arg: &str, root: &Path) -> Result<String, String> {
         "c",
         "cpp",
         "python",
+        "go",
         "shell",
         "objc",
     ]
@@ -323,7 +326,7 @@ fn resolve_language(lang_arg: &str, root: &Path) -> Result<String, String> {
         Ok(lang_arg.to_string())
     } else {
         Err(format!(
-            "不支持的语言: {lang_arg}，请使用 rust / cangjie / arkts / typescript / c / cpp / python / shell / objc / auto"
+            "不支持的语言: {lang_arg}，请使用 rust / cangjie / arkts / typescript / c / cpp / python / go / shell / objc / auto"
         ))
     }
 }
@@ -1881,10 +1884,7 @@ fn classify_workspace_surface(
     let lang_l = language.to_lowercase();
 
     if owner_kind == "unsupported"
-        || matches!(
-            lang_l.as_str(),
-            "csharp" | "java" | "go" | "swift" | "kotlin"
-        )
+        || matches!(lang_l.as_str(), "csharp" | "java" | "swift" | "kotlin")
     {
         return "unsupported";
     }
@@ -5049,6 +5049,179 @@ fn compute_python_quality_gates(
 }
 
 // ============================================================
+// Go 分析 + Graph 提取（feature = tree-sitter-go）
+// ============================================================
+
+#[cfg(feature = "tree-sitter-go")]
+fn run_go_analysis_with_trace(
+    root: &Path,
+) -> Result<
+    (
+        serde_json::Value,
+        Vec<serde_json::Value>,
+        Vec<serde_json::Value>,
+        serde_json::Value,
+    ),
+    String,
+> {
+    use rayon::prelude::*;
+    use std::collections::BTreeMap;
+
+    let total_start = std::time::Instant::now();
+
+    let stage_start = std::time::Instant::now();
+    let project = gitnexus_go::find_go_project_root_explicit(root).ok_or_else(|| {
+        "Go project root not found (no go.mod/go.work or .go files detected)".to_string()
+    })?;
+    let project_root_ms = elapsed_ms(stage_start);
+
+    let stage_start = std::time::Instant::now();
+    let source_files = project.source_files.clone();
+    let source_discovery_ms = elapsed_ms(stage_start);
+
+    let stage_start = std::time::Instant::now();
+    let extracted: Vec<_> = source_files
+        .par_iter()
+        .map_init(gitnexus_go::try_init_go_parser, |parser_opt, file| {
+            let source = std::fs::read_to_string(file).ok()?;
+            let rel = file
+                .strip_prefix(&project.root)
+                .unwrap_or(file)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let ext = match parser_opt {
+                Some(parser) => gitnexus_go::extract_go_file_with_parser(parser, &source, &rel),
+                None => gitnexus_go::extract_go_file(&source, &rel),
+            };
+            Some((file.clone(), ext))
+        })
+        .flatten()
+        .collect();
+    let extract_ms = elapsed_ms(stage_start);
+
+    let mut symbols_by_file: BTreeMap<std::path::PathBuf, Vec<gitnexus_go::GoSymbol>> =
+        BTreeMap::new();
+    let mut imports_by_file: BTreeMap<std::path::PathBuf, Vec<gitnexus_go::GoImport>> =
+        BTreeMap::new();
+    let mut calls_by_file: BTreeMap<std::path::PathBuf, Vec<gitnexus_go::GoCall>> = BTreeMap::new();
+    for (file, ext) in extracted {
+        symbols_by_file.insert(file.clone(), ext.symbols);
+        imports_by_file.insert(file.clone(), ext.imports);
+        calls_by_file.insert(file, ext.calls);
+    }
+
+    let stage_start = std::time::Instant::now();
+    let mod_path = project.manifest.as_ref().map(|m| m.module_path.as_str());
+    let replaces = project
+        .manifest
+        .as_ref()
+        .map(|m| m.replaces.as_slice())
+        .unwrap_or(&[]);
+    let pkg_index = gitnexus_go::GoPackageIndex::build(
+        &project.root,
+        mod_path,
+        replaces,
+        &project.source_files,
+    );
+    let graph = gitnexus_go::build_go_graph(
+        &project,
+        &symbols_by_file,
+        &imports_by_file,
+        &calls_by_file,
+        &pkg_index,
+    );
+    let graph_build_ms = elapsed_ms(stage_start);
+
+    let json_val =
+        serde_json::to_value(&graph).map_err(|e| format!("Failed to serialize Go graph: {e}"))?;
+    let nodes = json_val
+        .get("nodes")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let edges = json_val
+        .get("edges")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let trace = language_stage_trace(
+        "go",
+        root,
+        elapsed_ms(total_start),
+        source_files.len(),
+        &nodes,
+        &edges,
+        json!({
+            "projectRootMs": project_root_ms,
+            "sourceDiscoveryMs": source_discovery_ms,
+            "extractionMs": extract_ms,
+            "parsePassesPerFile": 1,
+            "graphBuildMs": graph_build_ms,
+        }),
+        vec!["Go analysis uses parallel parse-once tree-sitter-go extraction without executing the `go` toolchain."],
+    );
+
+    Ok((json_val, nodes, edges, trace))
+}
+
+#[cfg(feature = "tree-sitter-go")]
+fn run_go_analysis(
+    root: &Path,
+) -> Result<
+    (
+        serde_json::Value,
+        Vec<serde_json::Value>,
+        Vec<serde_json::Value>,
+    ),
+    String,
+> {
+    let (json_val, nodes, edges, _trace) = run_go_analysis_with_trace(root)?;
+    Ok((json_val, nodes, edges))
+}
+
+#[cfg(not(feature = "tree-sitter-go"))]
+fn run_go_analysis_with_trace(
+    _root: &Path,
+) -> Result<
+    (
+        serde_json::Value,
+        Vec<serde_json::Value>,
+        Vec<serde_json::Value>,
+        serde_json::Value,
+    ),
+    String,
+> {
+    Err("Go support is disabled in this dev binary. For source builds: cargo build --features tree-sitter-go or ALL_LANGUAGE_FEATURES.".to_string())
+}
+
+#[cfg(not(feature = "tree-sitter-go"))]
+fn run_go_analysis(
+    root: &Path,
+) -> Result<
+    (
+        serde_json::Value,
+        Vec<serde_json::Value>,
+        Vec<serde_json::Value>,
+    ),
+    String,
+> {
+    let (json_val, nodes, edges, _trace) = run_go_analysis_with_trace(root)?;
+    Ok((json_val, nodes, edges))
+}
+
+/// 计算 Go 质量门（复用通用质量门逻辑）
+fn compute_go_quality_gates(
+    nodes: &[serde_json::Value],
+    edges: &[serde_json::Value],
+    graph_diagnostics: &[serde_json::Value],
+) -> Vec<QualityGateResult> {
+    let mut gates = compute_arkts_quality_gates(nodes, edges);
+    gates.push(external_symbol_marking_gate_for("go", graph_diagnostics));
+    gates
+}
+
+// ============================================================
 // Shell 分析 + Graph 提取
 // ============================================================
 
@@ -5203,6 +5376,10 @@ fn external_symbol_marking_gate_for(
         "python" => {
             let n = count_kind("python-module-not-found");
             (if n > 0 { format!("{n} unresolved module imports recorded (stdlib and third-party share this signal — known approximation)") } else { "All imports resolved within project".to_string() }, n)
+        }
+        "go" => {
+            let n = count_kind("go-external-import");
+            (if n > 0 { format!("{n} external Go module imports recorded as diagnostics") } else { "All non-stdlib imports resolved within module".to_string() }, n)
         }
         "c" | "cpp" | "shell" => ("external dependency tracking not yet implemented for this language — gate passes as not-tracked".to_string(), 0),
         _ => ("language not recognized — gate passes as not-tracked".to_string(), 0),
@@ -6549,6 +6726,80 @@ pub fn run() {
                                 }
                             }
                         }
+                        "go" => {
+                            let (json_val, nodes, edges) = match run_go_analysis(root_path) {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    eprintln!("{e}");
+                                    std::process::exit(1);
+                                }
+                            };
+
+                            let diagnostics: Vec<serde_json::Value> = json_val
+                                .get("diagnostics")
+                                .or_else(|| {
+                                    json_val.get("graph").and_then(|g| g.get("diagnostics"))
+                                })
+                                .and_then(|v| v.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                            let quality_gates =
+                                compute_go_quality_gates(&nodes, &edges, &diagnostics);
+                            let schema_version = json_val
+                                .get("schemaVersion")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("v0.1.0")
+                                .to_string();
+
+                            if is_bridge {
+                                let analyzed_at = now_iso8601();
+                                let bridge = go_bridge::convert_go_graph(
+                                    &json_val,
+                                    &lang,
+                                    &root_path.to_string_lossy(),
+                                    &analyzed_at,
+                                )
+                                .unwrap_or_else(|e| {
+                                    eprintln!("错误：Bridge 格式转换失败: {e}");
+                                    std::process::exit(1);
+                                });
+                                print_pretty_json_stdout(&bridge, "错误：Bridge JSON 序列化失败: ");
+                            } else {
+                                let summary = build_arkts_summary(&json_val, &nodes, &edges);
+                                let result = LanguageAnalysisResult {
+                                    language: lang,
+                                    root: root_path.to_string_lossy().to_string(),
+                                    analyzed_at: now_iso8601(),
+                                    schema_version,
+                                    summary,
+                                    quality_gates: quality_gates.clone(),
+                                    graph: json_val,
+                                    analysis_trace: None,
+                                };
+                                print_analyze_result(
+                                    &result,
+                                    &profile,
+                                    profile_options,
+                                    &format,
+                                    redact_root,
+                                );
+                            }
+
+                            if strict {
+                                let failed: Vec<&QualityGateResult> =
+                                    quality_gates.iter().filter(|g| !g.passed).collect();
+                                if !failed.is_empty() {
+                                    eprintln!(
+                                        "strict mode: {} quality gate(s) failed",
+                                        failed.len()
+                                    );
+                                    for g in &failed {
+                                        eprintln!("  - {}: {}", g.gate_name, g.detail);
+                                    }
+                                    std::process::exit(1);
+                                }
+                            }
+                        }
                         "shell" => {
                             let (json_val, nodes, edges) = match run_shell_analysis(root_path) {
                                 Ok(v) => v,
@@ -6661,10 +6912,11 @@ pub fn run() {
                 && language != "c"
                 && language != "cpp"
                 && language != "python"
+                && language != "go"
                 && language != "shell"
             {
                 eprintln!(
-                    "错误：quality 命令需要显式指定 --language rust|cangjie|arkts|typescript|c|cpp|python|shell"
+                    "错误：quality 命令需要显式指定 --language rust|cangjie|arkts|typescript|c|cpp|python|go|shell"
                 );
                 std::process::exit(1);
             }
@@ -6813,6 +7065,25 @@ pub fn run() {
                         .cloned()
                         .unwrap_or_default();
                     let gates = compute_python_quality_gates(&nodes, &edges, &diagnostics);
+                    let all_pass = gates.iter().all(|g| g.passed);
+                    let overall = if all_pass { "pass" } else { "fail" };
+                    (gates, overall)
+                }
+                "go" => {
+                    let (json_val, nodes, edges) = match run_go_analysis(root_path) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("{e}");
+                            std::process::exit(1);
+                        }
+                    };
+                    let diagnostics: Vec<serde_json::Value> = json_val
+                        .get("diagnostics")
+                        .or_else(|| json_val.get("graph").and_then(|g| g.get("diagnostics")))
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let gates = compute_go_quality_gates(&nodes, &edges, &diagnostics);
                     let all_pass = gates.iter().all(|g| g.passed);
                     let overall = if all_pass { "pass" } else { "fail" };
                     (gates, overall)
@@ -7075,6 +7346,32 @@ pub fn run() {
                         .cloned()
                         .unwrap_or_default();
                     let gates = compute_python_quality_gates(&nodes, &edges, &diagnostics);
+                    let total = gates.len() as u32;
+                    let passed = gates.iter().filter(|g| g.passed).count() as u32;
+                    let failed = total - passed;
+                    let qs = QualitySummary {
+                        total,
+                        passed,
+                        failed,
+                    };
+                    (gs, qs)
+                }
+                "go" => {
+                    let (json_val, nodes, edges) = match run_go_analysis(root_path) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("{e}");
+                            std::process::exit(1);
+                        }
+                    };
+                    let gs = build_arkts_summary(&json_val, &nodes, &edges);
+                    let diagnostics: Vec<serde_json::Value> = json_val
+                        .get("diagnostics")
+                        .or_else(|| json_val.get("graph").and_then(|g| g.get("diagnostics")))
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let gates = compute_go_quality_gates(&nodes, &edges, &diagnostics);
                     let total = gates.len() as u32;
                     let passed = gates.iter().filter(|g| g.passed).count() as u32;
                     let failed = total - passed;

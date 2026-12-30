@@ -270,7 +270,7 @@ fn symbols_query_unsupported_language_is_not_masked_as_no_match() {
         "--root",
         &root,
         "--language",
-        "go",
+        "java",
         "--page-size",
         "0",
     ]);

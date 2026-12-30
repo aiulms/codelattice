@@ -17,6 +17,7 @@ pub fn language_analyzable(language: &str) -> (bool, &'static str) {
         "shell" => true, // gitnexus-shell 非 optional
         "typescript" => cfg!(feature = "tree-sitter-typescript"),
         "python" => cfg!(feature = "tree-sitter-python"),
+        "go" => cfg!(feature = "tree-sitter-go"),
         "c" => cfg!(feature = "tree-sitter-c"),
         "cpp" => cfg!(feature = "tree-sitter-cpp"),
         "cangjie" => cfg!(feature = "tree-sitter-cangjie"),

@@ -1,0 +1,16 @@
+[package]
+name = "gitnexus-go"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+tree-sitter-go = ["dep:tree-sitter", "dep:tree-sitter-go"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tree-sitter = { version = "0.26", optional = true }
+tree-sitter-go = { version = "0.25", optional = true }

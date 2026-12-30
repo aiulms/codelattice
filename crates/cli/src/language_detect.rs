@@ -90,6 +90,10 @@ fn has_ts_files(root: &Path) -> bool {
     walk_for_extension(root, &["ts", "tsx"])
 }
 
+fn has_go_files(root: &Path) -> bool {
+    walk_for_extension(root, &["go"])
+}
+
 fn has_shell_files(root: &Path) -> bool {
     if walk_for_extension(root, &["sh", "bash", "zsh", "ksh", "bats"]) {
         return true;
@@ -149,6 +153,7 @@ pub fn detect_language(root: &Path) -> DetectedLanguage {
     let has_cargo = root.join("Cargo.toml").is_file();
     let has_cjpm = root.join("cjpm.toml").is_file();
     let has_oh_pkg = root.join("oh-package.json5").is_file();
+    let has_go_mod = root.join("go.mod").is_file() || root.join("go.work").is_file();
     let has_tsconfig = root.join("tsconfig.json").is_file();
     let has_pkg_json = root.join("package.json").is_file();
 
@@ -168,6 +173,9 @@ pub fn detect_language(root: &Path) -> DetectedLanguage {
     if has_cjpm {
         detected.push(DetectedLanguage::Cangjie);
     }
+    if has_go_mod {
+        detected.push(DetectedLanguage::Go);
+    }
     // TypeScript: only if has tsconfig.json
     if has_tsconfig {
         detected.push(DetectedLanguage::TypeScript);
@@ -184,7 +192,7 @@ pub fn detect_language(root: &Path) -> DetectedLanguage {
         }
     }
     // C: only if no stronger markers, has C markers/files, and NO C++ files
-    if !has_cargo && !has_cjpm && !has_oh_pkg && !has_tsconfig && !has_pkg_json {
+    if !has_cargo && !has_cjpm && !has_oh_pkg && !has_go_mod && !has_tsconfig && !has_pkg_json {
         let has_c_markers = has_cmake || has_makefile || has_autoconf || has_c_files(root);
         let has_cpp = has_cpp_files(root);
         if has_objc_files(root) {
@@ -215,6 +223,9 @@ pub fn detect_language(root: &Path) -> DetectedLanguage {
         .any(|d| !matches!(d, DetectedLanguage::Python | DetectedLanguage::Shell));
     if has_python_manifest || (!has_stronger_project_language && has_python_files(root)) {
         detected.push(DetectedLanguage::Python);
+    }
+    if detected.is_empty() && has_go_files(root) {
+        detected.push(DetectedLanguage::Go);
     }
     // Shell 是低优先级 glue 语言：只有没有更强项目语言时才自动识别，
     // 避免普通 Rust/TS/Python 仓库因 scripts/*.sh 变成 ambiguous。
@@ -248,10 +259,11 @@ pub fn detect_language(root: &Path) -> DetectedLanguage {
 /// 只看 Cargo.toml / cjpm.toml / oh-package.json5 / tsconfig.json /
 /// package.json —— 与 detect_language 的强 marker 同集合。
 fn has_nested_project_markers(root: &Path) -> bool {
-    const MARKERS: [&str; 5] = [
+    const MARKERS: [&str; 6] = [
         "Cargo.toml",
         "cjpm.toml",
         "oh-package.json5",
+        "go.mod",
         "tsconfig.json",
         "package.json",
     ];

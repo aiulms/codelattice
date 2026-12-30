@@ -13,6 +13,7 @@ members = [
     "crates/objc",
     "crates/javascript",
     "crates/python",
+    "crates/go",
     "crates/shell",
     "crates/workspace-model",
     "crates/understanding-gateway",

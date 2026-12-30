@@ -28,6 +28,7 @@ fn analyze_project(root: &Path, language: &str) -> Result<(Value, Vec<Value>, Ve
         "typescript" => crate::run_typescript_analysis(root),
         "javascript" => crate::run_javascript_analysis(root),
         "python" => crate::run_python_analysis(root),
+        "go" => crate::run_go_analysis(root),
         "c" => crate::run_c_analysis(root),
         "cpp" => crate::run_cpp_analysis(root),
         "shell" => crate::run_shell_analysis(root),

@@ -126,6 +126,8 @@ pub enum DetectedLanguage {
     Cpp,
     /// Python project (pyproject.toml / setup.py / .py files)
     Python,
+    /// Go project (go.mod / go.work / .go files)
+    Go,
     /// Objective-C project (.m sources; .mm detected but unsupported)
     Objc,
     /// Shell project (.sh/.bash/.zsh/.ksh/.bats files or shell shebang scripts)
@@ -148,6 +150,7 @@ impl DetectedLanguage {
             DetectedLanguage::C => "c",
             DetectedLanguage::Cpp => "cpp",
             DetectedLanguage::Python => "python",
+            DetectedLanguage::Go => "go",
             DetectedLanguage::Objc => "objc",
             DetectedLanguage::Shell => "shell",
             DetectedLanguage::Ambiguous => "ambiguous",

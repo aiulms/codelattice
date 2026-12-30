@@ -23,7 +23,7 @@ CB=""
 for c in "$WS/target/debug/codelattice" "$WS/target/release/codelattice"; do [[ -x "$c" ]] && CB="$c" && break; done
 [[ -z "$CB" ]] && echo "  [FAIL] no codelattice binary" && exit 1 || echo "  [OK] binary: $CB"
 # P3 起 snapshot 由 CLI 转换器直接产出（webui-snapshot.sh 是瘦包装），无 gen.py 依赖
-FEATURES="tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python"
+FEATURES="tree-sitter-cangjie,tree-sitter-arkts,tree-sitter-typescript,tree-sitter-javascript,tree-sitter-c,tree-sitter-cpp,tree-sitter-python,tree-sitter-go"
 echo "  [INFO] ensuring full-language debug binary"
 cargo build -p gitnexus-rust-core-cli --features "$FEATURES" --bin codelattice --quiet >/dev/null 2>&1 || { echo "  [FAIL] full-language build failed"; exit 1; }
 REQ=(rust typescript javascript c cpp python shell)

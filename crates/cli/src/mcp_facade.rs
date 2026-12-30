@@ -6,6 +6,7 @@ pub(crate) fn normalize_facade_language(language: &str) -> String {
         "ts" => "typescript".to_string(),
         "js" => "javascript".to_string(),
         "py" => "python".to_string(),
+        "golang" => "go".to_string(),
         "c++" => "cpp".to_string(),
         "" => "auto".to_string(),
         other => other.to_string(),
@@ -24,6 +25,8 @@ pub(crate) fn facade_language_runtime_capabilities(language: &str) -> Value {
         // ObjC 支持符号级增量 overlay；消息边不重算（由 completeness 声明）。
         "objc" if cfg!(feature = "tree-sitter-objc") => (true, true, true, true, "stage"),
         "objc" => (false, false, false, false, "none"),
+        "go" if cfg!(feature = "tree-sitter-go") => (true, true, false, true, "stage"),
+        "go" => (false, false, false, false, "none"),
         "cangjie" if cfg!(feature = "tree-sitter-cangjie") => (true, true, false, true, "stage"),
         "cangjie" => (false, false, false, false, "none"),
         _ => (false, false, false, false, "none"),

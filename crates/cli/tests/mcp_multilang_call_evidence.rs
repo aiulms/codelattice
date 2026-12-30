@@ -394,3 +394,22 @@ fn objc_parallel_analyze_is_deterministic() {
     // ObjC CALLS 边已按 (source, target) 聚合去重，启用 --strict 与并行确定性双校验。
     assert_cli_analyze_deterministic(&fixture, "objc", true);
 }
+
+#[test]
+#[cfg(feature = "tree-sitter-go")]
+fn go_mcp_call_evidence_and_parallel_determinism() {
+    let dir = temp_dir("go");
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    std::fs::create_dir_all(dir.join("b")).unwrap();
+    std::fs::write(dir.join("go.mod"), "module example.com/demo\n\ngo 1.22\n").unwrap();
+    std::fs::write(dir.join("a/a.go"), "package a\nfunc Ping() {}\n").unwrap();
+    std::fs::write(dir.join("b/b.go"), "package b\nfunc Ping() {}\n").unwrap();
+    std::fs::write(
+        dir.join("main.go"),
+        "package main\nfunc caller_go() { Ping() }\n",
+    )
+    .unwrap();
+    assert_honest_candidate_evidence(&dir, "go", "Ping", "caller_go");
+    assert_cli_analyze_deterministic(&dir, "go", true);
+    let _ = std::fs::remove_dir_all(&dir);
+}

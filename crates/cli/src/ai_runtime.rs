@@ -232,6 +232,17 @@ fn framework_table(language: &str) -> Vec<(&'static str, &'static str, &'static 
             ("click", "click", "cli framework"),
             ("pytest", "pytest", "test framework"),
         ],
+        "go" => vec![
+            ("gin-gonic/gin", "gin", "web/server framework"),
+            ("labstack/echo", "echo", "web/server framework"),
+            ("gofiber/fiber", "fiber", "web/server framework"),
+            ("go-chi/chi", "chi", "http router"),
+            ("gorilla/mux", "mux", "http router"),
+            ("spf13/cobra", "cobra", "cli framework"),
+            ("google.golang.org/grpc", "grpc", "rpc framework"),
+            ("gorm.io/gorm", "gorm", "orm framework"),
+            ("entgo.io/ent", "ent", "orm framework"),
+        ],
         "c" | "cpp" => vec![
             ("cmake", "cmake", "build system"),
             ("vcpkg", "vcpkg", "dependency manager"),
@@ -327,6 +338,37 @@ pub(crate) fn build_dependency_framework_digest(root: &Path, language: &str) -> 
                 parse_requirements(&content, &mut deps, "requirements.txt");
             }
             let _ = push_manifest(&mut manifests, root, "setup.py");
+        }
+        "go" => {
+            if let Some(content) = push_manifest(&mut manifests, root, "go.mod") {
+                let mut in_require = false;
+                for raw in content.lines() {
+                    let line = raw.split("//").next().unwrap_or(raw).trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    if in_require {
+                        if line == ")" {
+                            in_require = false;
+                            continue;
+                        }
+                        if let Some(mod_name) = line.split_whitespace().next() {
+                            deps.entry(mod_name.to_string())
+                                .or_insert_with(|| json!({"name": mod_name, "source": "go.mod"}));
+                        }
+                    } else if let Some(rest) = line.strip_prefix("module ") {
+                        package_name = Some(rest.trim().trim_matches('"').to_string());
+                    } else if line.starts_with("require") && line.ends_with('(') {
+                        in_require = true;
+                    } else if let Some(rest) = line.strip_prefix("require ") {
+                        if let Some(mod_name) = rest.split_whitespace().next() {
+                            deps.entry(mod_name.to_string())
+                                .or_insert_with(|| json!({"name": mod_name, "source": "go.mod"}));
+                        }
+                    }
+                }
+            }
+            let _ = push_manifest(&mut manifests, root, "go.work");
         }
         "c" | "cpp" => {
             for file in [

@@ -550,7 +550,7 @@ fn project_recommendation_score(p: &ProjectInfo) -> (i64, Vec<String>) {
             score += 20;
             reasons.push("frontend/application candidate".to_string());
         }
-        "python" | "cangjie" => {
+        "python" | "go" | "cangjie" => {
             score += 15;
             reasons.push(format!("{} supported project", p.language));
         }
@@ -5603,6 +5603,17 @@ fn check_language_feature(language: &str) -> Result<(), Value> {
             ));
         }
     }
+    if language == "go" {
+        #[cfg(not(feature = "tree-sitter-go"))]
+        {
+            return Err(mcp_error_with_hint(
+                "go_disabled",
+                "Go language support not compiled",
+                "Go language was requested but tree-sitter-go feature is not enabled",
+                "Rebuild with --features tree-sitter-go",
+            ));
+        }
+    }
     if language == "javascript" {
         #[cfg(not(feature = "tree-sitter-javascript"))]
         {
@@ -5638,6 +5649,7 @@ fn resolve_auto_language_for_root(root: &Path, language: &str) -> Result<String,
         | crate::unified_types::DetectedLanguage::C
         | crate::unified_types::DetectedLanguage::Cpp
         | crate::unified_types::DetectedLanguage::Python
+        | crate::unified_types::DetectedLanguage::Go
         | crate::unified_types::DetectedLanguage::Objc
         | crate::unified_types::DetectedLanguage::Shell => detected.as_str(),
         crate::unified_types::DetectedLanguage::Ambiguous => {
@@ -12369,6 +12381,20 @@ fn classify_entry_signal(
                 );
             }
         }
+        "go" => {
+            if name == "main" && lower_file.ends_with(".go") {
+                promote_entry_signal(
+                    &mut category,
+                    &mut confidence,
+                    &mut evidence,
+                    &mut next_action,
+                    "runtime_start",
+                    0.88,
+                    "Go main() entry",
+                    "Start here for CLI/runtime flow.",
+                );
+            }
+        }
         "python" => {
             if name == "main" || lower_file.ends_with("__main__.py") {
                 promote_entry_signal(
@@ -13831,6 +13857,15 @@ fn detect_entry_like(name: &str, kind: &str, file: &str, language: &str, fan_out
                 || (file.ends_with("app.py") && kind == "function")
                 || (kind == "function" && !name.starts_with('_') && fan_out > 6)
         }
+        "go" => {
+            name == "main"
+                || name == "init"
+                || file.ends_with("main.go")
+                || (file.contains("/cmd/") && kind == "function")
+                || (kind == "function"
+                    && name.chars().next().is_some_and(|c| c.is_uppercase())
+                    && fan_out > 6)
+        }
         "c" => {
             name == "main"
                 || name == "WinMain"
@@ -14735,7 +14770,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "strict": { "type": "boolean", "default": true, "description": "Mark quality gate failures as errors" },
                        "includeGraph": { "type": "boolean", "default": false, "description": "Include full graph in output (large, default off)" }
                    },
@@ -14749,7 +14784,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to check" }
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to check" }
                    },
                    "required": ["root"]
                }
@@ -14761,7 +14796,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to summarize" }
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to summarize" }
                    },
                    "required": ["root"]
                }
@@ -14783,7 +14818,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" }
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" }
                    },
                    "required": ["root"]
                }
@@ -14795,7 +14830,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 100, "description": "Max unresolved items to return" },
                        "compact": { "type": "boolean", "default": false, "description": "Compact mode: omit item detail arrays, return counts and reason breakdown only" },
                        "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" }
@@ -14810,7 +14845,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to search" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to search" },
                        "query": { "type": "string", "description": "Search query (case-insensitive substring match)" },
                        "kind": { "type": "string", "description": "Filter by symbol kind (function, struct, class, enum, interface, etc)" },
                        "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 100, "description": "Max results to return" },
@@ -14827,7 +14862,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc"], "description": "Language (must be explicit, not auto)" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc"], "description": "Language (must be explicit, not auto)" },
                        "outputPath": { "type": "string", "description": "Output file path (must be under /tmp). Default: auto-generated in /tmp" }
                    },
                    "required": ["root", "language"]
@@ -14840,7 +14875,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                        "name": { "type": "string", "description": "Symbol name to look up" },
                        "kind": { "type": "string", "description": "Filter by symbol kind (function, struct, class, etc)" },
                        "limit": { "type": "integer", "default": 10, "maximum": 50 },
@@ -14857,7 +14892,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                        "symbol": { "type": "string", "description": "Source symbol name" },
                        "depth": { "type": "integer", "default": 1, "minimum": 1, "maximum": 3 },
                        "limit": { "type": "integer", "default": 20, "maximum": 100 },
@@ -14876,7 +14911,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                        "symbol": { "type": "string", "description": "Target symbol name" },
                        "depth": { "type": "integer", "default": 1, "minimum": 1, "maximum": 3 },
                        "limit": { "type": "integer", "default": 20, "maximum": 100 },
@@ -14895,7 +14930,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                        "symbol": { "type": "string", "description": "Symbol name to analyze impact for" },
                        "direction": { "type": "string", "enum": ["upstream", "downstream", "both"], "default": "both" },
                        "depth": { "type": "integer", "default": 2, "minimum": 1, "maximum": 3 },
@@ -14913,7 +14948,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                        "nodeKind": { "type": "string", "description": "Filter nodes by kind (function, struct, class, package, etc)" },
                        "edgeKind": { "type": "string", "description": "Filter edges by type (CALLS, DEFINES, IMPORTS, etc)" },
                        "nameContains": { "type": "string", "description": "Filter nodes by name (case-insensitive substring)" },
@@ -14934,7 +14969,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                        "compact": { "type": "boolean", "default": false, "description": "Compact mode: omit hotspots, dense files, top kinds; return counts only" },
                        "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" }
                    },
@@ -14949,7 +14984,7 @@ fn tools_list() -> Value {
                    "properties": {
                        "action": { "type": "string", "enum": ["list", "status"], "default": "status" },
                        "root": { "type": "string", "description": "Project root (required for status action)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" }
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" }
                    }
                }
            },
@@ -14960,7 +14995,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                        "symbol": { "type": "string", "description": "Current symbol name" },
                        "newName": { "type": "string", "description": "Proposed new name" },
                        "kind": { "type": "string", "description": "Symbol kind to disambiguate" }
@@ -14998,7 +15033,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "diffMode":{"type":"string","enum":["working-tree","staged","unstaged","head"]},
                        "changedSymbols": {
                            "type": "array",
@@ -15016,7 +15051,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root (compares cached vs fresh if no bridge files provided)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "beforeBridgeJson": { "type": "string", "description": "Path to 'before' bridge JSON file (must be under /tmp)" },
                        "afterBridgeJson": { "type": "string", "description": "Path to 'after' bridge JSON file (must be under /tmp)" }
                    }
@@ -15029,7 +15064,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "strict": { "type": "boolean", "default": false, "description": "Strict mode (quality gate failures as errors). Default false to match most other tools." }
                    },
                     "required": ["root"]
@@ -15042,7 +15077,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact output — each item retains id/name/kind/file/line/riskScore/reasons only" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "limit": { "type": "integer", "default": 10, "maximum": 100, "description": "Max items per category" },
@@ -15059,7 +15094,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "mode": { "type": "string", "enum": ["onboarding", "before_edit", "after_edit", "release_check"], "default": "onboarding", "description": "Review plan mode" },
                        "symbol": { "type": "string", "description": "Target symbol name (used in before_edit mode)" },
                        "changedSymbols": { "type": "array", "items": { "type": "string" }, "description": "Explicit changed symbol names (after_edit mode; auto-detected if omitted)" },
@@ -15080,7 +15115,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path, must be a git repo)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "diffMode": { "type": "string", "enum": ["working-tree", "staged", "unstaged", "head"], "default": "working-tree", "description": "What to diff: working-tree (default, staged+unstaged), staged only, unstaged only, or HEAD" },
                        "baseRef": { "type": "string", "description": "Optional git ref to compare against (e.g., 'main', 'HEAD~3')" },
                        "compact": { "type": "boolean", "default": true, "description": "Compact output — only id/name/kind/file/line/risk per symbol" },
@@ -15100,7 +15135,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "compact": { "type": "boolean", "default": true, "description": "Compact mode: keep only id/name/kind/file/line/score/confidence/reasons/cautions per item" },
                        "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                        "limit": { "type": "integer", "default": 50, "minimum": 1, "maximum": 200, "description": "Max candidates to return" },
@@ -15122,7 +15157,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "target": { "type": "string", "description": "Symbol name, file path, or symbol ID to analyze" },
                        "includeIndirect": { "type": "boolean", "default": true, "description": "Include indirect (transitive) impact paths" },
                        "maxDepth": { "type": "integer", "default": 3, "minimum": 1, "maximum": 6, "description": "Max BFS depth for indirect paths" },
@@ -15142,7 +15177,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "scope": { "type": "string", "enum": ["all", "symbols", "files"], "default": "all", "description": "Scope of hotspot analysis" },
                        "maxResults": { "type": "integer", "default": 20, "minimum": 1, "maximum": 100, "description": "Max hotspots per category" },
                        "includeTests": { "type": "boolean", "default": false, "description": "Include test files and test symbols" },
@@ -15161,7 +15196,7 @@ fn tools_list() -> Value {
                    "type": "object",
                    "properties": {
                        "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                       "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                        "layerRules": { "type": "array", "items": { "type": "string" }, "description": "Layer ordering rules, e.g. ['api>service>domain>infra']" },
                        "moduleGlobs": { "type": "array", "items": { "type": "string" }, "description": "Module path globs to scope analysis" },
                        "maxCycles": { "type": "integer", "default": 10, "minimum": 1, "maximum": 50, "description": "Max cycle candidates to report" },
@@ -15180,7 +15215,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                         "maxResults": { "type": "integer", "default": 50, "minimum": 1, "maximum": 200, "description": "Max hotspots to return" },
                         "includeTests": { "type": "boolean", "default": false, "description": "Include test functions (tests are naturally long, excluded by default to reduce noise)" },
                         "minLevel": { "type": "string", "enum": ["low", "medium", "high", "critical"], "default": "medium", "description": "Minimum complexity level to report" },
@@ -15197,7 +15232,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                         "task": { "type": "string", "description": "Description of the editing task (keywords extracted for symbol/file matching)" },
                         "targets": { "type": "array", "items": { "type": "string" }, "description": "Symbol name substrings to target" },
                         "maxFiles": { "type": "integer", "default": 15, "minimum": 1, "maximum": 100, "description": "Max context files to return" },
@@ -15216,7 +15251,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                         "changedFiles": { "type": "array", "items": { "type": "string" }, "description": "Explicit list of changed file paths (relative to root)" },
                         "useGitDiff": { "type": "boolean", "default": false, "description": "Run git diff --name-only to detect changed files" },
                         "includeUntracked": { "type": "boolean", "default": false, "description": "Include untracked files when using git diff" },
@@ -15234,7 +15269,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto", "description": "Language to analyze" },
                         "issue": { "type": "string", "description": "Bug report, symptom, or debugging question" },
                         "observedError": { "type": "string", "description": "Optional error message, stack trace summary, or visible symptom" },
                         "reproductionSteps": { "type": "array", "items": { "type": "string" }, "description": "Optional known reproduction steps" },
@@ -15260,7 +15295,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true },
                         "limit": { "type": "integer", "default": 100, "maximum": 500 },
                         "maxDepth": { "type": "integer", "default": 8, "minimum": 1, "maximum": 20 },
@@ -15280,7 +15315,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact mode" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "limit": { "type": "integer", "default": 50, "maximum": 200 },
@@ -15299,7 +15334,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact mode" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "limit": { "type": "integer", "default": 50, "maximum": 200 },
@@ -15318,7 +15353,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact mode" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "limit": { "type": "integer", "default": 50, "maximum": 200 },
@@ -15339,7 +15374,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact mode" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "limit": { "type": "integer", "default": 50, "maximum": 200 },
@@ -15360,7 +15395,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact mode" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "limit": { "type": "integer", "default": 50, "maximum": 200 },
@@ -15380,7 +15415,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "root": { "type": "string", "description": "Project root directory (absolute path)" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact mode: omit full steps/edges and keep summary/workflows/risks" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "limit": { "type": "integer", "default": 80, "minimum": 1, "maximum": 300 },
@@ -15399,7 +15434,7 @@ fn tools_list() -> Value {
                     "type": "object",
                     "properties": {
                         "scenario": { "type": "string", "enum": ["onboarding", "before_edit", "after_edit", "delete_code", "release_check", "legacy_cleanup", "public_api_change", "framework_route_change", "docs_tests_sync", "config_examples_sync"] },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": true, "description": "Compact mode (omit workflow detail)" },
                         "responseProfile": { "type": "string", "enum": ["default", "minimal"], "default": "default", "description": "minimal omits scaffolding fields (decisionGuidance/rootDiagnosis/cautions), keeps only result + routing" },
                         "includeExamples": { "type": "boolean", "default": true, "description": "Include example args" }
@@ -15455,7 +15490,7 @@ fn tools_list() -> Value {
                     "properties": {
                         "root": { "type": "string", "description": "Absolute path to project root. Required for overview/quick/standard/deep/quality/insights/diagnose/ai_context/full/job; not needed for job_status/job_detail." },
                         "mode": { "type": "string", "enum": ["overview", "quick", "standard", "deep", "quality", "insights", "diagnose", "ai_context", "snapshot", "full", "job", "job_status", "job_detail", "job_cancel"], "default": "overview", "description": "Analysis mode. quick = orientation/read-first/top risks; standard = component and review-first map; deep = full static detail; diagnose = issue localization from symptom/error/query; job = non-blocking large project analysis." },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": false },
                         "detail": { "type": "string", "enum": ["compact", "medium", "full"], "default": "compact", "description": "Output detail tier for compact project responses. medium adds bounded dependency/framework digest and top navigation hints without returning the full graph." },
                         "symptom": { "type": "string", "description": "Bug symptom or user report for diagnose mode" },
@@ -15480,7 +15515,7 @@ fn tools_list() -> Value {
                     "properties": {
                         "root": { "type": "string", "description": "Absolute path to project root. Required for search/context/callers/callees/graph/job; not needed for job_status/job_detail." },
                         "mode": { "type": "string", "enum": ["search", "context", "callers", "callees", "call_chains", "evidence", "source", "graph", "job", "job_status", "job_detail", "job_cancel"], "default": "search", "description": "Query mode. call_chains returns readable static paths; job_status/job_detail use jobId only after a job response." },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": false },
                         "jobId": { "type": "string", "description": "Required for job_status and job_detail; root is not required for these modes" },
                         "unboundOnly":{"type":"boolean","description":"Page unassigned syntax sites, not callers"},
@@ -15511,7 +15546,7 @@ fn tools_list() -> Value {
                     "properties": {
                         "root": { "type": "string", "description": "Absolute path to project root — must be a single project directory, not a workspace root. Required except for job_status/job_detail." },
                         "mode": { "type": "string", "enum": ["changed_symbols", "impact", "compare_impact", "production_assist", "breaking_change", "consistency", "full_review", "native_review", "safe_cleanup_review", "dead_code", "reachability", "external_api", "framework_entries", "release_check", "docs_tests", "config_examples", "root_cause", "job", "job_status", "job_detail", "job_cancel"], "default": "impact", "description": "Review mode. job_status/job_detail use jobId and do not need root." },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                         "diffMode":{"type":"string","enum":["working-tree","staged","unstaged","head"],"description":"staged reads index blobs; unstaged compares index to worktree"},
                         "compact": { "type": "boolean", "default": false },
                         "jobId": { "type": "string", "description": "Required for job_status and job_detail; root is not required for these modes" },
@@ -15537,7 +15572,7 @@ fn tools_list() -> Value {
                     "properties": {
                         "root": { "type": "string", "description": "Absolute path to project root" },
                         "mode": { "type": "string", "enum": ["dead_code", "reachability", "external_api", "framework_entries", "safe_cleanup_review"], "default": "dead_code", "description": "Analysis mode" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": false },
                         "limit": { "type": "integer", "default": 50, "description": "Max results" }
                     },
@@ -15580,7 +15615,7 @@ fn tools_list() -> Value {
                     "properties": {
                         "root": { "type": "string", "description": "Absolute path to project root" },
                         "mode": { "type": "string", "enum": ["quick", "full", "config", "docs_tests", "breaking_changes"], "default": "quick", "description": "Release check mode" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                         "compact": { "type": "boolean", "default": false }
                     },
                     "required": ["root"]
@@ -15606,7 +15641,7 @@ fn tools_list() -> Value {
                         "mode": { "type": "string", "enum": ["ask", "onboarding", "explore", "before_edit", "after_edit", "delete_code", "release_check", "legacy_cleanup", "workspace_review", "cross_project_impact", "diagnose_issue", "explain_symbol", "root_cause", "docs_tests_sync", "config_examples_sync", "public_api_change", "framework_route_change"], "default": "onboarding", "description": "Workflow scenario / intent. ask routes a natural-language question; explore classifies root and recommends depth; before_edit routes to concrete review guidance." },
                         "intent": { "type": "string", "description": "Optional natural intent alias; when present it is treated like mode" },
                         "root": { "type": "string", "description": "Project or workspace root when a next action needs analysis" },
-                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "shell", "objc", "auto"], "default": "auto" },
+                        "language": { "type": "string", "enum": ["rust", "cangjie", "arkts", "typescript", "javascript", "c", "cpp", "python", "go", "shell", "objc", "auto"], "default": "auto" },
                         "symbol": { "type": "string", "description": "Target symbol for before_edit, delete_code, explain_symbol, or impact flows" },
                         "symptom": { "type": "string", "description": "Bug symptom or user report for diagnose_issue" },
                         "errorText": { "type": "string", "description": "Observed error text/log excerpt for diagnose_issue" },
@@ -15888,6 +15923,7 @@ fn detect_entry_points(
             "cli.py",
         ],
         "c" | "cpp" => &["main.c", "main.cpp", "main.cc"],
+        "go" => &["main.go", "cmd/"],
         "objc" => &["main.m", "Main.m"],
         _ => &["main"],
     };
@@ -19908,6 +19944,7 @@ fn detect_entry_points_rich(
             "__init__.py",
         ],
         "c" | "cpp" => &["main.c", "main.cpp", "main.cc"],
+        "go" => &["main.go", "cmd/"],
         "objc" => &["main.m", "Main.m"],
         _ => &["main"],
     };
@@ -21521,6 +21558,10 @@ fn build_external_verification(reasons: &[String], language: &str) -> Vec<String
         "python" => {
             steps.push("check import paths and console scripts".to_string());
             steps.push("search downstream consumers on PyPI".to_string());
+        }
+        "go" => {
+            steps.push("check exported identifiers (capitalized) and go.mod path".to_string());
+            steps.push("search downstream Go module consumers".to_string());
         }
         "c" | "cpp" => {
             steps.push("search external include usage".to_string());
@@ -28652,6 +28693,7 @@ fn workspace_source_extensions(language: &str) -> &'static [&'static str] {
         "typescript" => &["ts", "tsx"],
         "javascript" => &["js", "jsx", "mjs", "cjs"],
         "python" => &["py"],
+        "go" => &["go"],
         "shell" => &["sh", "bash", "zsh"],
         "c" => &["c", "h"],
         "cpp" => &["cpp", "cc", "cxx", "hpp", "hh", "hxx"],

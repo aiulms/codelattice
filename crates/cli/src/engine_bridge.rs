@@ -131,6 +131,7 @@ pub fn run_project_analysis_once(
         "typescript" | "ts" => "typescript",
         "javascript" | "js" => "javascript",
         "python" | "py" => "python",
+        "go" | "golang" => "go",
         "c" => "c",
         "cpp" | "c++" => "cpp",
         "objc" | "objective-c" | "objectivec" => "objc",
@@ -160,6 +161,10 @@ pub fn run_project_analysis_once(
         }
         "python" => {
             let (graph, nodes, edges, trace) = crate::run_python_analysis_with_trace(root)?;
+            (graph, nodes, edges, Some(trace))
+        }
+        "go" => {
+            let (graph, nodes, edges, trace) = crate::run_go_analysis_with_trace(root)?;
             (graph, nodes, edges, Some(trace))
         }
         "c" => {
@@ -984,6 +989,14 @@ pub fn get_adapter_for_language(language: &str) -> Option<Box<dyn LanguageAdapte
         "typescript" | "ts" => Some(Box::new(TypeScriptEngineAdapter)),
         "javascript" | "js" => Some(Box::new(JavaScriptEngineAdapter)),
         "python" | "py" => Some(Box::new(PythonEngineAdapter)),
+        "go" | "golang" => Some(Box::new(ProjectOnceBridgeAdapter {
+            language: "go",
+            file_prefix: "go",
+            parser_version: "tree-sitter-go",
+            extensions: &["go"],
+            supports_calls: true,
+            notes: "Project-level via run_go_analysis",
+        })),
         "c" => Some(Box::new(ProjectOnceBridgeAdapter {
             language: "c",
             file_prefix: "c",

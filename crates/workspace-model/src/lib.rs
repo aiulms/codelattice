@@ -334,13 +334,13 @@ const SUPPORTED_MANIFESTS: &[(&str, &str)] = &[
     ("setup.py", "python"),
     ("cjpm.toml", "cangjie"),
     ("CMakeLists.txt", "c"),
+    ("go.mod", "go"),
 ];
 
 /// 不支持的语言 → manifest 文件名
 const UNSUPPORTED_MANIFESTS: &[(&str, &str)] = &[
     (".csproj", "csharp"),
     (".sln", "csharp"),
-    ("go.mod", "go"),
     ("build.gradle", "java"),
     ("pom.xml", "java"),
 ];
@@ -1035,7 +1035,16 @@ pub fn derive_project_source_boundary(
 fn is_language_supported(lang: &str) -> bool {
     matches!(
         lang,
-        "rust" | "typescript" | "cangjie" | "arkts" | "c" | "cpp" | "python" | "shell" | "objc"
+        "rust"
+            | "typescript"
+            | "cangjie"
+            | "arkts"
+            | "c"
+            | "cpp"
+            | "python"
+            | "go"
+            | "shell"
+            | "objc"
     )
 }
 
@@ -2536,8 +2545,8 @@ mod tests {
         assert!(is_language_supported("rust"));
         assert!(is_language_supported("typescript"));
         assert!(is_language_supported("python"));
+        assert!(is_language_supported("go"));
         assert!(is_language_supported("shell"));
-        assert!(!is_language_supported("go"));
         assert!(!is_language_supported("java"));
     }
 
@@ -2756,28 +2765,28 @@ mod tests {
 
     #[test]
     fn inspect_unsupported_manifest_lands_in_unsupported_bucket() {
-        let root = inspect_tmp_root("gomanifest");
-        // go.mod 是 manifest 背书但语言不可分析 → certain 行进 unsupported 桶；
-        // 树内 .go 直方图行同语言被压，不重复上报
-        write_file(&root, "svc/go.mod", "module svc\n");
-        touch(&root, "svc/main.go");
-        touch(&root, "svc/util.go");
+        let root = inspect_tmp_root("javamanifest");
+        // pom.xml 是 manifest 背书但语言不可分析 → certain 行进 unsupported 桶；
+        // 树内 .java 直方图行同语言被压，不重复上报
+        write_file(&root, "svc/pom.xml", "<project/>\n");
+        touch(&root, "svc/Main.java");
+        touch(&root, "svc/Util.java");
         let insp = inspect_workspace_inventory(&root).unwrap();
 
-        let go = insp
+        let java = insp
             .unsupported_areas
             .iter()
             .find(|a| a.relative_path == "svc")
-            .expect("go manifest 行必须在场");
-        assert_eq!(go.language.as_deref(), Some("go"));
-        assert_eq!(go.confidence, "certain", "manifest 背书恒 certain");
-        assert_eq!(go.recognition, Some("known-unsupported"));
-        assert_eq!(go.source_file_count, 2);
-        match &go.evidence {
-            InspectionEvidence::Manifest { file } => assert_eq!(file, "go.mod"),
+            .expect("java manifest 行必须在场");
+        assert_eq!(java.language.as_deref(), Some("java"));
+        assert_eq!(java.confidence, "certain", "manifest 背书恒 certain");
+        assert_eq!(java.recognition, Some("known-unsupported"));
+        assert_eq!(java.source_file_count, 2);
+        match &java.evidence {
+            InspectionEvidence::Manifest { file } => assert_eq!(file, "pom.xml"),
             other => panic!("evidence 应为 manifest: {other:?}"),
         }
-        // 不可能出现 svc 的 go sourceOnly 行（可分析桶永远不会有 go）
+        // 不可能出现 svc 的 java sourceOnly 行（可分析桶永远不会有 java）
         assert!(!insp
             .source_only_areas
             .iter()
