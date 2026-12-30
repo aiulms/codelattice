@@ -86,24 +86,26 @@ fn extract_import_statement(
     let line = node.start_position().row + 1;
     let mut cursor = node.walk();
 
-    // Collect all (name, optional alias) pairs
-    let children: Vec<tree_sitter::Node> = node.children(&mut cursor).collect();
-    let mut i = 0;
-    while i < children.len() {
-        let child = children[i];
-        if child.kind() == "dotted_name" || child.kind() == "aliased_import" {
-            if child.kind() == "aliased_import" {
-                // aliased_import contains: dotted_name, "as", identifier
-                let mut ac = child.walk();
-                let parts: Vec<tree_sitter::Node> = child.children(&mut ac).collect();
-                let module = parts
-                    .iter()
-                    .find(|p| p.kind() == "dotted_name")
+    for child in node.children_by_field_name("name", &mut cursor) {
+        match child.kind() {
+            "dotted_name" => {
+                let module = source[child.byte_range()].to_string();
+                imports.push(PythonImport {
+                    module_path: module,
+                    imported_name: None,
+                    alias: None,
+                    kind: PythonImportKind::Import,
+                    level: 0,
+                    line,
+                });
+            }
+            "aliased_import" => {
+                let module = child
+                    .child_by_field_name("name")
                     .map(|p| source[p.byte_range()].to_string())
                     .unwrap_or_default();
-                let alias = parts
-                    .iter()
-                    .find(|p| p.kind() == "identifier")
+                let alias = child
+                    .child_by_field_name("alias")
                     .map(|p| source[p.byte_range()].to_string());
 
                 imports.push(PythonImport {
@@ -114,36 +116,9 @@ fn extract_import_statement(
                     level: 0,
                     line,
                 });
-            } else {
-                let module = source[child.byte_range()].to_string();
-                // Check if next sibling is "as"
-                if i + 2 < children.len()
-                    && children[i + 1].kind() == "as"
-                    && children[i + 2].kind() == "identifier"
-                {
-                    let alias = source[children[i + 2].byte_range()].to_string();
-                    imports.push(PythonImport {
-                        module_path: module,
-                        imported_name: None,
-                        alias: Some(alias),
-                        kind: PythonImportKind::ImportAs,
-                        level: 0,
-                        line,
-                    });
-                    i += 3;
-                    continue;
-                }
-                imports.push(PythonImport {
-                    module_path: module,
-                    imported_name: None,
-                    alias: None,
-                    kind: PythonImportKind::Import,
-                    level: 0,
-                    line,
-                });
             }
+            _ => {}
         }
-        i += 1;
     }
 }
 
@@ -156,22 +131,42 @@ fn extract_from_import_statement(
     // from [.]module import name [as alias]
     // from [.]module import name1, name2
     // from [.]module import *
+    // tree-sitter-python v0.25 中 module_name 是 dotted_name 或 relative_import
+    // （内含 import_prefix + 可选 dotted_name），导入项字段 name 是 dotted_name 或 aliased_import。
     let line = node.start_position().row + 1;
-    let mut cursor = node.walk();
-    let children: Vec<tree_sitter::Node> = node.children(&mut cursor).collect();
+    let (level, module) = match node.child_by_field_name("module_name") {
+        Some(mod_node) if mod_node.kind() == "dotted_name" => {
+            (0usize, source[mod_node.byte_range()].to_string())
+        }
+        Some(mod_node) if mod_node.kind() == "relative_import" => {
+            let mut rel_level = 0usize;
+            let mut rel_module = String::new();
+            let mut mc = mod_node.walk();
+            for child in mod_node.children(&mut mc) {
+                match child.kind() {
+                    "import_prefix" => {
+                        rel_level = source[child.byte_range()]
+                            .chars()
+                            .filter(|&c| c == '.')
+                            .count();
+                    }
+                    "dotted_name" => {
+                        rel_module = source[child.byte_range()].to_string();
+                    }
+                    _ => {}
+                }
+            }
+            (rel_level, rel_module)
+        }
+        _ => (0usize, String::new()),
+    };
 
-    // Count dots for relative level
-    let level = children.iter().filter(|c| c.kind() == ".").count();
-
-    // Get module name (dotted_name)
-    let module = children
-        .iter()
-        .find(|c| c.kind() == "dotted_name")
-        .map(|c| source[c.byte_range()].to_string())
-        .unwrap_or_default();
-
-    // Check for star import
-    if children.iter().any(|c| c.kind() == "wildcard_import") {
+    // 检查通配符导入：from module import *（保守处理，不展开）
+    let mut wc_cursor = node.walk();
+    let is_wildcard = node
+        .children(&mut wc_cursor)
+        .any(|c| c.kind() == "wildcard_import");
+    if is_wildcard {
         imports.push(PythonImport {
             module_path: module,
             imported_name: Some("*".to_string()),
@@ -183,80 +178,46 @@ fn extract_from_import_statement(
         return;
     }
 
-    // Collect imported names (identifier or aliased_import after "import" keyword)
-    let after_import = children.iter().position(|c| c.kind() == "import");
-    if let Some(start_idx) = after_import {
-        let mut i = start_idx + 1;
-        while i < children.len() {
-            let child = children[i];
-            match child.kind() {
-                "identifier" => {
-                    let name = source[child.byte_range()].to_string();
-                    // Check for "as" alias
-                    if i + 2 < children.len()
-                        && children[i + 1].kind() == "as"
-                        && children[i + 2].kind() == "identifier"
-                    {
-                        let alias = source[children[i + 2].byte_range()].to_string();
-                        imports.push(PythonImport {
-                            module_path: module.clone(),
-                            imported_name: Some(name),
-                            alias: Some(alias),
-                            kind: if level > 0 {
-                                PythonImportKind::RelativeImport
-                            } else {
-                                PythonImportKind::FromImportAs
-                            },
-                            level,
-                            line,
-                        });
-                        i += 3;
-                        continue;
-                    }
-                    imports.push(PythonImport {
-                        module_path: module.clone(),
-                        imported_name: Some(name),
-                        alias: None,
-                        kind: if level > 0 {
-                            PythonImportKind::RelativeImport
-                        } else {
-                            PythonImportKind::FromImport
-                        },
-                        level,
-                        line,
-                    });
-                }
-                "aliased_import" => {
-                    // name as alias
-                    let mut ac = child.walk();
-                    let parts: Vec<tree_sitter::Node> = child.children(&mut ac).collect();
-                    let name = parts
-                        .iter()
-                        .find(|p| p.kind() == "identifier")
-                        .map(|p| source[p.byte_range()].to_string())
-                        .unwrap_or_default();
-                    // Second identifier after "as" keyword
-                    let alias = parts
-                        .iter()
-                        .filter(|p| p.kind() == "identifier")
-                        .nth(1)
-                        .map(|p| source[p.byte_range()].to_string());
-                    imports.push(PythonImport {
-                        module_path: module.clone(),
-                        imported_name: Some(name),
-                        alias,
-                        kind: if level > 0 {
-                            PythonImportKind::RelativeImport
-                        } else {
-                            PythonImportKind::FromImportAs
-                        },
-                        level,
-                        line,
-                    });
-                }
-                _ => {}
+    let mut name_cursor = node.walk();
+    for child in node.children_by_field_name("name", &mut name_cursor) {
+        match child.kind() {
+            "dotted_name" | "identifier" => {
+                let name = source[child.byte_range()].to_string();
+                imports.push(PythonImport {
+                    module_path: module.clone(),
+                    imported_name: Some(name),
+                    alias: None,
+                    kind: if level > 0 {
+                        PythonImportKind::RelativeImport
+                    } else {
+                        PythonImportKind::FromImport
+                    },
+                    level,
+                    line,
+                });
             }
-            i += 1;
+            "aliased_import" => {
+                let name = child
+                    .child_by_field_name("name")
+                    .map(|p| source[p.byte_range()].to_string())
+                    .unwrap_or_default();
+                let alias = child
+                    .child_by_field_name("alias")
+                    .map(|p| source[p.byte_range()].to_string());
+                imports.push(PythonImport {
+                    module_path: module.clone(),
+                    imported_name: Some(name),
+                    alias,
+                    kind: if level > 0 {
+                        PythonImportKind::RelativeImport
+                    } else {
+                        PythonImportKind::FromImportAs
+                    },
+                    level,
+                    line,
+                });
+            }
+            _ => {}
         }
     }
 }

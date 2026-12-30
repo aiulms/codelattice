@@ -503,12 +503,25 @@ impl LanguageAdapter for TypeScriptEngineAdapter {
                     .unwrap_or(&[]);
                 let syms: Vec<SymbolEntry> = nodes
                     .iter()
-                    .filter(|n| n["file"].as_str().map(|f| f == _unit.path).unwrap_or(false))
+                    .filter(|n| {
+                        n["kind"].as_str() == Some("symbol")
+                            && n["properties"]["sourcePath"]
+                                .as_str()
+                                .map(|sp| {
+                                    sp == _unit.path
+                                        || _unit.path.ends_with(&format!("/{sp}"))
+                                        || _unit.path.ends_with(&format!("\\{sp}"))
+                                })
+                                .unwrap_or(false)
+                    })
                     .map(|n| SymbolEntry {
-                        name: n["name"].as_str().unwrap_or("?").into(),
-                        kind: n["kind"].as_str().unwrap_or("symbol").into(),
-                        start_line: None,
-                        end_line: None,
+                        name: n["label"].as_str().unwrap_or("?").into(),
+                        kind: n["properties"]["symbolKind"]
+                            .as_str()
+                            .unwrap_or("symbol")
+                            .into(),
+                        start_line: n["properties"]["lineStart"].as_u64().map(|l| l as usize),
+                        end_line: n["properties"]["lineEnd"].as_u64().map(|l| l as usize),
                         signature: None,
                     })
                     .collect();
@@ -635,12 +648,25 @@ impl LanguageAdapter for JavaScriptEngineAdapter {
                     .unwrap_or(&[]);
                 let syms: Vec<SymbolEntry> = nodes
                     .iter()
-                    .filter(|n| n["file"].as_str().map(|f| f == _unit.path).unwrap_or(false))
+                    .filter(|n| {
+                        n["kind"].as_str() == Some("symbol")
+                            && n["properties"]["sourcePath"]
+                                .as_str()
+                                .map(|sp| {
+                                    sp == _unit.path
+                                        || _unit.path.ends_with(&format!("/{sp}"))
+                                        || _unit.path.ends_with(&format!("\\{sp}"))
+                                })
+                                .unwrap_or(false)
+                    })
                     .map(|n| SymbolEntry {
-                        name: n["name"].as_str().unwrap_or("?").into(),
-                        kind: n["kind"].as_str().unwrap_or("symbol").into(),
-                        start_line: None,
-                        end_line: None,
+                        name: n["label"].as_str().unwrap_or("?").into(),
+                        kind: n["properties"]["symbolKind"]
+                            .as_str()
+                            .unwrap_or("symbol")
+                            .into(),
+                        start_line: n["properties"]["lineStart"].as_u64().map(|l| l as usize),
+                        end_line: n["properties"]["lineEnd"].as_u64().map(|l| l as usize),
                         signature: None,
                     })
                     .collect();
@@ -721,11 +747,11 @@ impl LanguageAdapter for PythonEngineAdapter {
             supports_parse: true,
             supports_symbols: true,
             supports_imports: true,
-            supports_references: false,
-            supports_calls: false,
+            supports_references: true,
+            supports_calls: true,
             file_granularity: false,
             max_preferred_concurrency: Some(4),
-            notes: vec!["Python calls not yet supported".into()],
+            notes: vec!["Project-level via run_python_analysis".into()],
         }
     }
 
@@ -767,12 +793,25 @@ impl LanguageAdapter for PythonEngineAdapter {
                     .unwrap_or(&[]);
                 let syms: Vec<SymbolEntry> = nodes
                     .iter()
-                    .filter(|n| n["file"].as_str().map(|f| f == _unit.path).unwrap_or(false))
+                    .filter(|n| {
+                        n["kind"].as_str() == Some("symbol")
+                            && n["properties"]["sourcePath"]
+                                .as_str()
+                                .map(|sp| {
+                                    sp == _unit.path
+                                        || _unit.path.ends_with(&format!("/{sp}"))
+                                        || _unit.path.ends_with(&format!("\\{sp}"))
+                                })
+                                .unwrap_or(false)
+                    })
                     .map(|n| SymbolEntry {
-                        name: n["name"].as_str().unwrap_or("?").into(),
-                        kind: n["kind"].as_str().unwrap_or("symbol").into(),
-                        start_line: None,
-                        end_line: None,
+                        name: n["label"].as_str().unwrap_or("?").into(),
+                        kind: n["properties"]["symbolKind"]
+                            .as_str()
+                            .unwrap_or("symbol")
+                            .into(),
+                        start_line: n["properties"]["lineStart"].as_u64().map(|l| l as usize),
+                        end_line: n["properties"]["lineEnd"].as_u64().map(|l| l as usize),
                         signature: None,
                     })
                     .collect();

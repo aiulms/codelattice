@@ -4,12 +4,12 @@
 //! with the project-model `GraphOutput` JSON schema.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::extractors::call::PythonCall;
+use crate::extractors::call::{is_common_python_stdlib_method, is_python_builtin, PythonCall};
 use crate::extractors::import::PythonImport;
-use crate::extractors::symbol::PythonSymbol;
+use crate::extractors::symbol::{PythonSymbol, PythonSymbolKind};
 use crate::module_resolution::PythonModuleIndex;
 use crate::project::PythonProject;
 
@@ -74,6 +74,31 @@ pub struct PythonGraphOutput {
     pub diagnostics: Vec<serde_json::Value>,
 }
 
+type ImportedSymbolMap = BTreeMap<PathBuf, BTreeMap<String, (PathBuf, String, f64)>>;
+type ImportedModuleMap = BTreeMap<PathBuf, BTreeMap<String, (PathBuf, String, f64)>>;
+
+struct CallEdgeAgg {
+    first_line: usize,
+    lines: Vec<usize>,
+    call_count: usize,
+    callee: String,
+    confidence: f64,
+    reason: &'static str,
+}
+
+enum CallResolution {
+    Resolved {
+        target_id: String,
+        confidence: f64,
+        reason: &'static str,
+    },
+    Ambiguous {
+        count: usize,
+        reason: &'static str,
+    },
+    Unresolved,
+}
+
 // ---------------------------------------------------------------------------
 // Build graph
 // ---------------------------------------------------------------------------
@@ -109,37 +134,21 @@ pub fn build_python_graph(
 
     // 2. Source file nodes + OWNS_SOURCE edges
     let mut file_id_map: BTreeMap<PathBuf, String> = BTreeMap::new();
-    for file in &project.source_files {
+    let mut file_rel_map: BTreeMap<PathBuf, String> = BTreeMap::new();
+    for file in project.source_files.iter().chain(project.stub_files.iter()) {
         let rel = file.strip_prefix(&project.root).unwrap_or(file);
-        let rel_str = rel.to_string_lossy();
+        let rel_str = rel.to_string_lossy().to_string();
         let id = format!("py:src:{rel_str}");
         file_id_map.insert(file.clone(), id.clone());
+        file_rel_map.insert(file.clone(), rel_str.clone());
         nodes.push(PythonGraphNode {
             id: id.clone(),
             kind: PythonNodeKind::SourceFile,
-            label: rel_str.to_string(),
+            label: rel_str.clone(),
             properties: serde_json::json!({
                 "extension": file.extension().and_then(|e| e.to_str()).unwrap_or(""),
-            }),
-        });
-        edges.push(PythonGraphEdge {
-            kind: PythonEdgeKind::OwnsSource,
-            source: Some(repo_id.clone()),
-            target: id,
-            properties: None,
-        });
-    }
-    for file in &project.stub_files {
-        let rel = file.strip_prefix(&project.root).unwrap_or(file);
-        let rel_str = rel.to_string_lossy();
-        let id = format!("py:src:{rel_str}");
-        file_id_map.insert(file.clone(), id.clone());
-        nodes.push(PythonGraphNode {
-            id: id.clone(),
-            kind: PythonNodeKind::SourceFile,
-            label: rel_str.to_string(),
-            properties: serde_json::json!({
-                "extension": file.extension().and_then(|e| e.to_str()).unwrap_or(""),
+                "path": rel_str,
+                "sourcePath": rel_str,
             }),
         });
         edges.push(PythonGraphEdge {
@@ -150,27 +159,34 @@ pub fn build_python_graph(
         });
     }
 
-    // 3. Symbol nodes + DEFINES edges
-    let mut symbol_id_set: Vec<String> = Vec::new();
+    // 3. Symbol nodes + DEFINES / CONTAINS edges
     for (file, symbols) in symbols_by_file {
         let file_id = file_id_map.get(file).cloned().unwrap_or_default();
         for sym in symbols {
+            let mut props = serde_json::json!({
+                "name": sym.name,
+                "fileId": file_id,
+                "sourcePath": sym.source_path,
+                "qualifiedName": sym.qualified_name,
+                "symbolKind": sym.kind.to_string(),
+                "visibility": sym.visibility.to_string(),
+                "isAsync": sym.is_async,
+                "isTest": sym.is_test,
+                "decorators": sym.decorators,
+                "bases": sym.bases,
+                "lineStart": sym.line_start,
+                "lineEnd": sym.line_end,
+            });
+            if let Some((parent, _)) = sym.qualified_name.rsplit_once('.') {
+                props["parentName"] = serde_json::json!(parent);
+            }
+
             nodes.push(PythonGraphNode {
                 id: sym.id.clone(),
                 kind: PythonNodeKind::Symbol,
                 label: sym.name.clone(),
-                properties: serde_json::json!({
-                    "qualifiedName": sym.qualified_name,
-                    "symbolKind": sym.kind.to_string(),
-                    "visibility": sym.visibility.to_string(),
-                    "isAsync": sym.is_async,
-                    "isTest": sym.is_test,
-                    "decorators": sym.decorators,
-                    "lineStart": sym.line_start,
-                    "lineEnd": sym.line_end,
-                }),
+                properties: props,
             });
-            symbol_id_set.push(sym.id.clone());
 
             edges.push(PythonGraphEdge {
                 kind: PythonEdgeKind::Defines,
@@ -179,22 +195,19 @@ pub fn build_python_graph(
                 properties: None,
             });
 
-            // CONTAINS edge: class -> method/constructor
-            if sym.kind == crate::extractors::symbol::PythonSymbolKind::Method
-                || sym.kind == crate::extractors::symbol::PythonSymbolKind::Constructor
-            {
-                // Find the parent class symbol
-                let parent_class = sym.qualified_name.rsplit_once('.').map(|(p, _)| p);
-                if let Some(parent_name) = parent_class {
-                    let parent_id = symbols_by_file
-                        .values()
-                        .flat_map(|s| s.iter())
+            // CONTAINS edge: class -> method/constructor（仅限同文件查找父类，避免同名类串线）
+            if matches!(
+                sym.kind,
+                PythonSymbolKind::Method | PythonSymbolKind::Constructor
+            ) {
+                if let Some((parent_name, _)) = sym.qualified_name.rsplit_once('.') {
+                    if let Some(pid) = symbols
+                        .iter()
                         .find(|s| {
-                            s.qualified_name == parent_name
-                                && s.kind == crate::extractors::symbol::PythonSymbolKind::Class
+                            s.qualified_name == parent_name && s.kind == PythonSymbolKind::Class
                         })
-                        .map(|s| s.id.clone());
-                    if let Some(pid) = parent_id {
+                        .map(|s| s.id.clone())
+                    {
                         edges.push(PythonGraphEdge {
                             kind: PythonEdgeKind::Contains,
                             source: Some(pid),
@@ -207,38 +220,47 @@ pub fn build_python_graph(
         }
     }
 
-    // 4. Import edges (with module resolution)
+    // 4. Import edges（按文件隔离导入作用域，避免跨文件别名串台）
     let mut diagnostics: Vec<serde_json::Value> = Vec::new();
-    let mut import_alias_map: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+    let mut imported_symbols_by_file: ImportedSymbolMap = BTreeMap::new();
+    let mut imported_modules_by_file: ImportedModuleMap = BTreeMap::new();
 
     for (file, imports) in imports_by_file {
         let file_id = file_id_map.get(file).cloned().unwrap_or_default();
+        let file_rel = file_rel_map
+            .get(file)
+            .cloned()
+            .unwrap_or_else(|| file.to_string_lossy().to_string());
+
         for imp in imports {
-            // Skip dynamic imports entirely
+            // 动态导入不做静态解析，仅记诊断。
             if imp.module_path.starts_with("importlib")
                 || imp.imported_name.as_deref() == Some("import_module")
             {
                 diagnostics.push(serde_json::json!({
                     "severity": "info",
+                    "kind": "python-dynamic-import-not-resolved",
                     "code": "python-dynamic-import-not-resolved",
+                    "sourcePath": file_rel,
                     "message": format!("dynamic import not resolved: {}", imp.module_path),
                     "line": imp.line,
                 }));
                 continue;
             }
 
-            // Handle star imports
+            // 星号导入不展开，遵循保守静态边界。
             if imp.kind == crate::extractors::import::PythonImportKind::StarImport {
                 diagnostics.push(serde_json::json!({
                     "severity": "info",
+                    "kind": "python-star-import-not-expanded",
                     "code": "python-star-import-not-expanded",
+                    "sourcePath": file_rel,
                     "message": format!("star import not expanded: from {} import *", imp.module_path),
                     "line": imp.line,
                 }));
                 continue;
             }
 
-            // Try module resolution
             if let Some(idx) = module_index {
                 match idx.resolve_import(
                     &imp.module_path,
@@ -248,70 +270,100 @@ pub fn build_python_graph(
                     file,
                 ) {
                     Ok(resolved) => {
-                        // Record alias for CALLS resolution
-                        let alias_key = imp.alias.clone().or_else(|| imp.imported_name.clone());
-                        if let Some(key) = alias_key {
-                            import_alias_map.insert(
-                                key,
-                                (
-                                    resolved.target_module.clone(),
-                                    resolved.target_symbol.clone(),
-                                ),
-                            );
-                        }
-
-                        // Create edge to target file
                         if let Some(ref target_file) = resolved.target_file {
-                            let target_id =
-                                file_id_map.get(target_file).cloned().unwrap_or_else(|| {
-                                    format!("py:src:{}", target_file.to_string_lossy())
-                                });
-
-                            edges.push(PythonGraphEdge {
-                                kind: PythonEdgeKind::Imports,
-                                source: Some(file_id.clone()),
-                                target: target_id,
-                                properties: Some(serde_json::json!({
-                                    "importKind": format!("{:?}", imp.kind),
-                                    "importedName": imp.imported_name,
-                                    "alias": imp.alias,
-                                    "level": imp.level,
-                                    "confidence": resolved.confidence,
-                                    "reason": resolved.reason,
-                                    "resolvedModule": resolved.target_module,
-                                    "resolvedSymbol": resolved.target_symbol,
-                                    "line": imp.line,
-                                })),
-                            });
-
-                            // If a specific symbol was imported, create edge to symbol node
-                            if let Some(ref sym_name) = resolved.target_symbol {
-                                if sym_name != "*" {
-                                    let sym_id = find_symbol_id_in_file(
-                                        target_file,
-                                        sym_name,
-                                        symbols_by_file,
-                                    );
-                                    if let Some(sid) = sym_id {
-                                        edges.push(PythonGraphEdge {
-                                            kind: PythonEdgeKind::Imports,
-                                            source: Some(file_id.clone()),
-                                            target: sid,
-                                            properties: Some(serde_json::json!({
-                                                "importKind": format!("{:?}", imp.kind),
-                                                "confidence": resolved.confidence,
-                                                "reason": resolved.reason,
-                                                "importedSymbol": sym_name,
-                                            })),
-                                        });
+                            // 仅当目标文件存在于图中时才发出 Imports 边，确保零悬空边。
+                            if let Some(target_id) = file_id_map.get(target_file).cloned() {
+                                if let Some(ref sym_name) = resolved.target_symbol {
+                                    if sym_name != "*" {
+                                        let local_name =
+                                            imp.alias.clone().unwrap_or_else(|| sym_name.clone());
+                                        imported_symbols_by_file
+                                            .entry(file.clone())
+                                            .or_default()
+                                            .insert(
+                                                local_name,
+                                                (
+                                                    target_file.clone(),
+                                                    sym_name.clone(),
+                                                    resolved.confidence,
+                                                ),
+                                            );
+                                    }
+                                } else {
+                                    let local_mod = imp
+                                        .alias
+                                        .clone()
+                                        .or_else(|| imp.imported_name.clone())
+                                        .unwrap_or_else(|| imp.module_path.clone());
+                                    if !local_mod.is_empty() {
+                                        imported_modules_by_file
+                                            .entry(file.clone())
+                                            .or_default()
+                                            .insert(
+                                                local_mod,
+                                                (
+                                                    target_file.clone(),
+                                                    resolved.target_module.clone(),
+                                                    resolved.confidence,
+                                                ),
+                                            );
                                     }
                                 }
+
+                                edges.push(PythonGraphEdge {
+                                    kind: PythonEdgeKind::Imports,
+                                    source: Some(file_id.clone()),
+                                    target: target_id,
+                                    properties: Some(serde_json::json!({
+                                        "importKind": format!("{:?}", imp.kind),
+                                        "importedName": imp.imported_name,
+                                        "alias": imp.alias,
+                                        "level": imp.level,
+                                        "confidence": resolved.confidence,
+                                        "reason": resolved.reason,
+                                        "resolvedModule": resolved.target_module,
+                                        "resolvedSymbol": resolved.target_symbol,
+                                        "line": imp.line,
+                                    })),
+                                });
+
+                                if let Some(ref sym_name) = resolved.target_symbol {
+                                    if sym_name != "*" {
+                                        if let Some(sid) = find_symbol_id_in_file(
+                                            target_file,
+                                            sym_name,
+                                            symbols_by_file,
+                                        ) {
+                                            edges.push(PythonGraphEdge {
+                                                kind: PythonEdgeKind::Imports,
+                                                source: Some(file_id.clone()),
+                                                target: sid,
+                                                properties: Some(serde_json::json!({
+                                                    "importKind": format!("{:?}", imp.kind),
+                                                    "confidence": resolved.confidence,
+                                                    "reason": resolved.reason,
+                                                    "importedSymbol": sym_name,
+                                                })),
+                                            });
+                                        }
+                                    }
+                                }
+                            } else {
+                                diagnostics.push(serde_json::json!({
+                                    "severity": "info",
+                                    "kind": "python-import-module-not-found",
+                                    "code": "python-import-module-not-found",
+                                    "sourcePath": file_rel,
+                                    "message": format!("module {} not found in project graph", resolved.target_module),
+                                    "line": imp.line,
+                                }));
                             }
                         } else {
-                            // Module resolved but target file not in graph
                             diagnostics.push(serde_json::json!({
                                 "severity": "info",
+                                "kind": "python-import-module-not-found",
                                 "code": "python-import-module-not-found",
+                                "sourcePath": file_rel,
                                 "message": format!("module {} not found in project", resolved.target_module),
                                 "line": imp.line,
                             }));
@@ -320,108 +372,151 @@ pub fn build_python_graph(
                     Err(diag) => {
                         diagnostics.push(serde_json::json!({
                             "severity": "info",
+                            "kind": diag.reason_code,
                             "code": diag.reason_code,
+                            "sourcePath": file_rel,
                             "message": diag.message,
                             "line": imp.line,
                         }));
                     }
                 }
             } else {
-                // No module index available - fall back to synthetic nodes (backward compat)
-                let module_id = format!("py:mod:{}", imp.module_path);
-                let confidence = match imp.kind {
-                    crate::extractors::import::PythonImportKind::StarImport => 0.20,
-                    crate::extractors::import::PythonImportKind::RelativeImport => 0.70,
-                    _ => 0.85,
-                };
-                let reason = match imp.kind {
-                    crate::extractors::import::PythonImportKind::StarImport => {
-                        "star-import-ambiguous".to_string()
-                    }
-                    crate::extractors::import::PythonImportKind::RelativeImport => {
-                        "relative-import".to_string()
-                    }
-                    _ => "explicit-import".to_string(),
-                };
-
-                edges.push(PythonGraphEdge {
-                    kind: PythonEdgeKind::Imports,
-                    source: Some(file_id.clone()),
-                    target: module_id,
-                    properties: Some(serde_json::json!({
-                        "importKind": format!("{:?}", imp.kind),
-                        "importedName": imp.imported_name,
-                        "alias": imp.alias,
-                        "level": imp.level,
-                        "confidence": confidence,
-                        "reason": reason,
-                    })),
-                });
+                // 无模块索引时不再发出悬空的 py:mod:* 合成边，严格遵守 no-edge 策略，只记诊断。
+                diagnostics.push(serde_json::json!({
+                    "severity": "info",
+                    "kind": "python-import-unindexed",
+                    "code": "python-import-unindexed",
+                    "sourcePath": file_rel,
+                    "message": format!("import '{}' not resolved because module index is unavailable", imp.module_path),
+                    "line": imp.line,
+                }));
             }
         }
     }
 
-    // 5. CALLS edges
+    // 5. CALLS edges（函数/方法 -> 函数/方法；严格遵守 no-edge 策略，绝不生成 py:call-target 假节点）
+    let mut resolved_calls: BTreeMap<(String, String), CallEdgeAgg> = BTreeMap::new();
+    let mut unresolved_calls: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
+
     for (file, calls) in calls_by_file {
-        let file_id = file_id_map.get(file).cloned().unwrap_or_default();
+        let Some(file_id) = file_id_map.get(file).cloned() else {
+            continue;
+        };
+        let file_rel = file_rel_map
+            .get(file)
+            .cloned()
+            .unwrap_or_else(|| file.to_string_lossy().to_string());
+
         for call in calls {
-            // Try to resolve callee to a known symbol, using alias map if available.
-            let callee_target = resolve_callee(
-                &call.callee_name,
-                &call.callee_qualified,
+            // caller_qualified 存在时优先映射到所属函数/方法符号；仅模块顶层调用回退到 file_id。
+            let source_id =
+                resolve_caller_id(file, &call, symbols_by_file).unwrap_or_else(|| file_id.clone());
+
+            match resolve_call_target(
+                file,
+                &call,
                 symbols_by_file,
-                &import_alias_map,
-            );
-
-            let confidence = call.confidence;
-            let reason = call.reason.clone();
-
-            if let Some(target_id) = callee_target {
-                edges.push(PythonGraphEdge {
-                    kind: PythonEdgeKind::Calls,
-                    source: Some(file_id.clone()),
-                    target: target_id,
-                    properties: Some(serde_json::json!({
-                        "confidence": confidence,
+                &imported_symbols_by_file,
+                &imported_modules_by_file,
+                module_index,
+            ) {
+                CallResolution::Resolved {
+                    target_id,
+                    confidence,
+                    reason,
+                } => {
+                    let entry = resolved_calls
+                        .entry((source_id, target_id))
+                        .or_insert_with(|| CallEdgeAgg {
+                            first_line: call.line,
+                            lines: Vec::new(),
+                            call_count: 0,
+                            callee: call.callee_name.clone(),
+                            confidence,
+                            reason,
+                        });
+                    entry.call_count += 1;
+                    if call.line < entry.first_line {
+                        entry.first_line = call.line;
+                    }
+                    if !entry.lines.contains(&call.line) {
+                        entry.lines.push(call.line);
+                    }
+                    // 同一 (caller, callee) 对有多处调用时，保留最高置信度及其原因。
+                    if confidence > entry.confidence {
+                        entry.confidence = confidence;
+                        entry.reason = reason;
+                    }
+                }
+                CallResolution::Ambiguous { count, reason } => {
+                    diagnostics.push(serde_json::json!({
+                        "severity": "info",
+                        "kind": "python-call-ambiguous",
+                        "code": "python-call-ambiguous",
+                        "sourcePath": file_rel,
+                        "caller": source_id,
+                        "callee": call.callee_name,
+                        "line": call.line,
+                        "candidateCount": count,
                         "reason": reason,
-                        "line": call.line,
-                    })),
-                });
-            } else {
-                // Unresolved call -- create a placeholder symbol node
-                let placeholder_id = format!(
-                    "py:call-target:{}:{}:{}",
-                    file_id, call.callee_name, call.line
-                );
-                nodes.push(PythonGraphNode {
-                    id: placeholder_id.clone(),
-                    kind: PythonNodeKind::Symbol,
-                    label: call.callee_name.clone(),
-                    properties: serde_json::json!({
-                        "qualifiedName": call.callee_qualified,
-                        "symbolKind": "unresolved",
-                        "line": call.line,
-                    }),
-                });
-                edges.push(PythonGraphEdge {
-                    kind: PythonEdgeKind::Calls,
-                    source: Some(file_id.clone()),
-                    target: placeholder_id,
-                    properties: Some(serde_json::json!({
-                        "confidence": confidence,
-                        "reason": reason,
-                        "line": call.line,
-                    })),
-                });
+                    }));
+                }
+                CallResolution::Unresolved => {
+                    // 跳过裸内置函数及常见标准库容器/IO 方法，避免产生低价值噪音诊断。
+                    let is_noise = if call.receiver.is_none() {
+                        is_python_builtin(&call.callee_name)
+                    } else {
+                        is_common_python_stdlib_method(&call.callee_name)
+                    };
+                    if !is_noise {
+                        let callee_display = call
+                            .callee_qualified
+                            .clone()
+                            .unwrap_or_else(|| call.callee_name.clone());
+                        let entry = unresolved_calls
+                            .entry((file_rel.clone(), callee_display))
+                            .or_insert((call.line, 0));
+                        if call.line < entry.0 {
+                            entry.0 = call.line;
+                        }
+                        entry.1 += 1;
+                    }
+                }
             }
         }
     }
 
-    // CALLS 边去重：source 是 file 节点（Python 提取器不产 caller symbol），同一文件
-    // 多次调用同一 symbol 会产出重复 (file, CALLS, target) 三元组，触发 duplicate_edges 门。
-    // 图边是集合语义，按 (kind, source, target) 去重，保留首条（含 line）。
-    let mut seen_edges: std::collections::HashSet<(PythonEdgeKind, Option<String>, String)> =
-        std::collections::HashSet::new();
+    for ((source_id, target_id), mut agg) in resolved_calls {
+        agg.lines.sort_unstable();
+        edges.push(PythonGraphEdge {
+            kind: PythonEdgeKind::Calls,
+            source: Some(source_id),
+            target: target_id,
+            properties: Some(serde_json::json!({
+                "confidence": agg.confidence,
+                "reason": agg.reason,
+                "line": agg.first_line,
+                "lines": agg.lines,
+                "callCount": agg.call_count,
+                "callee": agg.callee,
+            })),
+        });
+    }
+
+    for ((file_rel, callee_display), (first_line, count)) in unresolved_calls {
+        diagnostics.push(serde_json::json!({
+            "severity": "info",
+            "kind": "python-call-unresolved",
+            "code": "python-call-unresolved",
+            "sourcePath": file_rel,
+            "callee": callee_display,
+            "line": first_line,
+            "callCount": count,
+        }));
+    }
+
+    // 边去重：保证图边集合语义下 (kind, source, target) 三元组唯一，确保 duplicate_edges == 0。
+    let mut seen_edges: HashSet<(PythonEdgeKind, Option<String>, String)> = HashSet::new();
     edges.retain(|e| seen_edges.insert((e.kind, e.source.clone(), e.target.clone())));
 
     PythonGraphOutput {
@@ -432,48 +527,466 @@ pub fn build_python_graph(
     }
 }
 
-/// Try to resolve a callee name to a known symbol ID.
-fn resolve_callee(
-    callee_name: &str,
-    callee_qualified: &Option<String>,
+fn is_callable_kind(kind: PythonSymbolKind) -> bool {
+    matches!(
+        kind,
+        PythonSymbolKind::Function
+            | PythonSymbolKind::AsyncFunction
+            | PythonSymbolKind::Method
+            | PythonSymbolKind::Constructor
+            | PythonSymbolKind::TestFunction
+    )
+}
+
+fn is_top_level_target_kind(kind: PythonSymbolKind) -> bool {
+    matches!(
+        kind,
+        PythonSymbolKind::Function
+            | PythonSymbolKind::AsyncFunction
+            | PythonSymbolKind::TestFunction
+            | PythonSymbolKind::Class
+    )
+}
+
+/// 将调用点映射到所属函数/方法符号节点。
+/// 仅当处于模块顶层（caller_qualified 为 None）时返回 None，由调用方回退到 file_id。
+fn resolve_caller_id(
+    file: &Path,
+    call: &PythonCall,
     symbols_by_file: &BTreeMap<PathBuf, Vec<PythonSymbol>>,
-    import_alias_map: &BTreeMap<String, (String, Option<String>)>,
 ) -> Option<String> {
-    // First try exact qualified name match
-    if let Some(qualified) = callee_qualified {
-        for symbols in symbols_by_file.values() {
-            for sym in symbols {
-                if &sym.qualified_name == qualified {
-                    return Some(sym.id.clone());
-                }
-            }
+    let qname = call.caller_qualified.as_deref()?;
+    let syms = symbols_by_file.get(file)?;
+
+    if let Some(exact) = syms
+        .iter()
+        .find(|s| is_callable_kind(s.kind) && s.qualified_name == qname)
+    {
+        return Some(exact.id.clone());
+    }
+
+    // 兜底：若按限定名未命中，选取覆盖 call.line 的最内层可调用符号。
+    syms.iter()
+        .filter(|s| {
+            is_callable_kind(s.kind) && s.line_start <= call.line && call.line <= s.line_end
+        })
+        .min_by_key(|s| s.line_end.saturating_sub(s.line_start))
+        .map(|s| s.id.clone())
+}
+
+/// 若调用目标是 Class 且同文件定义了同名 `__init__` 构造器，则重定向到构造器符号。
+fn maybe_redirect_constructor(
+    target_file: &Path,
+    sym: &PythonSymbol,
+    symbols_by_file: &BTreeMap<PathBuf, Vec<PythonSymbol>>,
+) -> (String, bool) {
+    if sym.kind == PythonSymbolKind::Class {
+        let init_qname = format!("{}.__init__", sym.qualified_name);
+        if let Some(ctor) = symbols_by_file.get(target_file).and_then(|syms| {
+            syms.iter()
+                .find(|s| s.kind == PythonSymbolKind::Constructor && s.qualified_name == init_qname)
+        }) {
+            return (ctor.id.clone(), true);
+        }
+    }
+    (sym.id.clone(), false)
+}
+
+fn find_top_level_target<'a>(
+    file: &Path,
+    name: &str,
+    symbols_by_file: &'a BTreeMap<PathBuf, Vec<PythonSymbol>>,
+) -> Option<&'a PythonSymbol> {
+    symbols_by_file.get(file)?.iter().find(|s| {
+        !s.qualified_name.contains('.') && is_top_level_target_kind(s.kind) && s.name == name
+    })
+}
+
+fn resolve_class_ref(
+    class_ref: &str,
+    file: &Path,
+    symbols_by_file: &BTreeMap<PathBuf, Vec<PythonSymbol>>,
+    imported_symbols_by_file: &ImportedSymbolMap,
+    imported_modules_by_file: &ImportedModuleMap,
+    module_index: Option<&PythonModuleIndex>,
+    allow_unique_project_fallback: bool,
+) -> Option<(PathBuf, String)> {
+    // 1. 同文件显式类匹配
+    if let Some(syms) = symbols_by_file.get(file) {
+        if let Some(cls) = syms.iter().find(|s| {
+            s.kind == PythonSymbolKind::Class
+                && (s.qualified_name == class_ref || s.name == class_ref)
+        }) {
+            return Some((file.to_path_buf(), cls.qualified_name.clone()));
         }
     }
 
-    // Try import alias resolution: if callee_name is an imported alias,
-    // look up the target symbol across files.
-    if let Some((_target_module, target_symbol)) = import_alias_map.get(callee_name) {
-        if let Some(sym_name) = target_symbol {
-            for symbols in symbols_by_file.values() {
-                for sym in symbols {
-                    if sym.name == *sym_name {
-                        return Some(sym.id.clone());
+    // 2. mod.Cls 形式：经本文件导入模块表定位
+    if let Some((mod_part, cls_name)) = class_ref.rsplit_once('.') {
+        if let Some((target_file, target_module, _)) = imported_modules_by_file
+            .get(file)
+            .and_then(|m| m.get(mod_part))
+        {
+            if let Some(sym) = find_top_level_target(target_file, cls_name, symbols_by_file) {
+                if sym.kind == PythonSymbolKind::Class {
+                    return Some((target_file.clone(), sym.qualified_name.clone()));
+                }
+            }
+            if let Some(idx) = module_index {
+                if let Some((re_file, re_sym)) =
+                    follow_module_reexport(idx, target_file, target_module, cls_name)
+                {
+                    if let Some(sym) = find_top_level_target(&re_file, &re_sym, symbols_by_file) {
+                        if sym.kind == PythonSymbolKind::Class {
+                            return Some((re_file, sym.qualified_name.clone()));
+                        }
                     }
                 }
             }
         }
     }
 
-    // Then try name match (for function calls)
-    for symbols in symbols_by_file.values() {
-        for sym in symbols {
-            if sym.name == callee_name {
-                return Some(sym.id.clone());
+    // 3. 本文件 from ... import Cls 符号表定位
+    if let Some((target_file, target_sym, _)) = imported_symbols_by_file
+        .get(file)
+        .and_then(|m| m.get(class_ref))
+    {
+        if let Some(sym) = find_top_level_target(target_file, target_sym, symbols_by_file) {
+            if sym.kind == PythonSymbolKind::Class {
+                return Some((target_file.clone(), sym.qualified_name.clone()));
             }
         }
     }
 
+    // 4. 仅限显式类型注解/构造提示场景：允许全仓唯一同名类兜底
+    if allow_unique_project_fallback && !class_ref.contains('.') {
+        let mut matches: Vec<(PathBuf, String)> = Vec::new();
+        for (f, syms) in symbols_by_file {
+            for sym in syms {
+                if sym.kind == PythonSymbolKind::Class && sym.name == class_ref {
+                    matches.push((f.clone(), sym.qualified_name.clone()));
+                }
+            }
+        }
+        if matches.len() == 1 {
+            return matches.pop();
+        }
+    }
+
     None
+}
+
+fn find_method_on_class(
+    cls_file: &Path,
+    cls_qname: &str,
+    method_name: &str,
+    symbols_by_file: &BTreeMap<PathBuf, Vec<PythonSymbol>>,
+) -> Option<String> {
+    let target_qname = format!("{cls_qname}.{method_name}");
+    symbols_by_file
+        .get(cls_file)?
+        .iter()
+        .find(|s| {
+            matches!(
+                s.kind,
+                PythonSymbolKind::Method
+                    | PythonSymbolKind::Constructor
+                    | PythonSymbolKind::TestFunction
+            ) && s.qualified_name == target_qname
+        })
+        .map(|s| s.id.clone())
+}
+
+fn resolve_method_in_bases(
+    file: &Path,
+    cls_qname: &str,
+    method_name: &str,
+    symbols_by_file: &BTreeMap<PathBuf, Vec<PythonSymbol>>,
+    imported_symbols_by_file: &ImportedSymbolMap,
+    imported_modules_by_file: &ImportedModuleMap,
+    module_index: Option<&PythonModuleIndex>,
+) -> Option<String> {
+    let bases = symbols_by_file
+        .get(file)?
+        .iter()
+        .find(|s| s.kind == PythonSymbolKind::Class && s.qualified_name == cls_qname)
+        .map(|s| s.bases.clone())?;
+
+    let mut found: Vec<String> = Vec::new();
+    for base in bases {
+        if let Some((base_file, base_qname)) = resolve_class_ref(
+            &base,
+            file,
+            symbols_by_file,
+            imported_symbols_by_file,
+            imported_modules_by_file,
+            module_index,
+            false,
+        ) {
+            if let Some(mid) =
+                find_method_on_class(&base_file, &base_qname, method_name, symbols_by_file)
+            {
+                if !found.contains(&mid) {
+                    found.push(mid);
+                }
+            }
+        }
+    }
+
+    // 多重继承下仅在基类方法唯一命中时返回，避免猜错派发目标。
+    if found.len() == 1 {
+        found.pop()
+    } else {
+        None
+    }
+}
+
+fn follow_module_reexport(
+    idx: &PythonModuleIndex,
+    target_file: &Path,
+    target_module: &str,
+    name: &str,
+) -> Option<(PathBuf, String)> {
+    if target_file.file_name().and_then(|n| n.to_str()) != Some("__init__.py") {
+        return None;
+    }
+    let exports = idx.re_exports.get(target_module)?;
+    let re = exports.iter().find(|e| e.name == name)?;
+    let src_file = idx.module_to_file.get(&re.source_module)?.clone();
+    Some((src_file, re.source_symbol.clone()))
+}
+
+fn resolve_call_target(
+    file: &Path,
+    call: &PythonCall,
+    symbols_by_file: &BTreeMap<PathBuf, Vec<PythonSymbol>>,
+    imported_symbols_by_file: &ImportedSymbolMap,
+    imported_modules_by_file: &ImportedModuleMap,
+    module_index: Option<&PythonModuleIndex>,
+) -> CallResolution {
+    if let Some(ref recv) = call.receiver {
+        // 1. self.foo() / cls.foo()：优先本类方法，其次显式基类唯一方法。
+        if matches!(recv.as_str(), "self" | "cls") {
+            if let Some(ref cls_qname) = call.caller_class {
+                if let Some(mid) =
+                    find_method_on_class(file, cls_qname, &call.callee_name, symbols_by_file)
+                {
+                    return CallResolution::Resolved {
+                        target_id: mid,
+                        confidence: 0.90,
+                        reason: "self-or-cls-same-class-method-call",
+                    };
+                }
+                if let Some(mid) = resolve_method_in_bases(
+                    file,
+                    cls_qname,
+                    &call.callee_name,
+                    symbols_by_file,
+                    imported_symbols_by_file,
+                    imported_modules_by_file,
+                    module_index,
+                ) {
+                    return CallResolution::Resolved {
+                        target_id: mid,
+                        confidence: 0.82,
+                        reason: "inherited-base-class-method-call",
+                    };
+                }
+            }
+        }
+
+        // 2. super().foo()：仅匹配显式基类唯一方法。
+        if recv == "super" {
+            if let Some(ref cls_qname) = call.caller_class {
+                if let Some(mid) = resolve_method_in_bases(
+                    file,
+                    cls_qname,
+                    &call.callee_name,
+                    symbols_by_file,
+                    imported_symbols_by_file,
+                    imported_modules_by_file,
+                    module_index,
+                ) {
+                    return CallResolution::Resolved {
+                        target_id: mid,
+                        confidence: 0.85,
+                        reason: "super-base-class-method-call",
+                    };
+                }
+            }
+        }
+
+        // 3. module.func() / alias.func()：经本文件导入模块表定位（支持 __init__.py re-export 穿透）。
+        if let Some((target_file, target_module, _)) =
+            imported_modules_by_file.get(file).and_then(|m| m.get(recv))
+        {
+            if let Some(sym) =
+                find_top_level_target(target_file, &call.callee_name, symbols_by_file)
+            {
+                let (target_id, _) = maybe_redirect_constructor(target_file, sym, symbols_by_file);
+                return CallResolution::Resolved {
+                    target_id,
+                    confidence: 0.90,
+                    reason: "imported-module-qualified-call",
+                };
+            }
+            if let Some(idx) = module_index {
+                if let Some((re_file, re_sym)) =
+                    follow_module_reexport(idx, target_file, target_module, &call.callee_name)
+                {
+                    if let Some(sym) = find_top_level_target(&re_file, &re_sym, symbols_by_file) {
+                        let (target_id, _) =
+                            maybe_redirect_constructor(&re_file, sym, symbols_by_file);
+                        return CallResolution::Resolved {
+                            target_id,
+                            confidence: 0.90,
+                            reason: "imported-module-qualified-call",
+                        };
+                    }
+                }
+            }
+        }
+
+        // 4. ClassName.method()：receiver 直接指向同文件或已导入的类。
+        if let Some((cls_file, cls_qname)) = resolve_class_ref(
+            recv,
+            file,
+            symbols_by_file,
+            imported_symbols_by_file,
+            imported_modules_by_file,
+            module_index,
+            false,
+        ) {
+            if let Some(mid) =
+                find_method_on_class(&cls_file, &cls_qname, &call.callee_name, symbols_by_file)
+            {
+                return CallResolution::Resolved {
+                    target_id: mid,
+                    confidence: 0.88,
+                    reason: "class-qualified-method-call",
+                };
+            }
+        }
+
+        // 5. 有界接收者提示（显式参数注解或未重赋值的单次局部构造绑定）。
+        if let Some(ref hint) = call.receiver_type_hint {
+            if let Some((cls_file, cls_qname)) = resolve_class_ref(
+                hint,
+                file,
+                symbols_by_file,
+                imported_symbols_by_file,
+                imported_modules_by_file,
+                module_index,
+                true,
+            ) {
+                if let Some(mid) =
+                    find_method_on_class(&cls_file, &cls_qname, &call.callee_name, symbols_by_file)
+                {
+                    return CallResolution::Resolved {
+                        target_id: mid,
+                        confidence: 0.80,
+                        reason: "typed-or-constructed-receiver-method-call",
+                    };
+                }
+            }
+        }
+
+        // 6. 常见标准库容器/IO/Path/json/re 方法不做盲配兜底。
+        if is_common_python_stdlib_method(&call.callee_name) {
+            return CallResolution::Unresolved;
+        }
+
+        // 7. 保守启发式：仅当全仓恰有 1 个同名 Method 时连边；多个则报 ambiguous。
+        let mut method_matches: Vec<String> = Vec::new();
+        for syms in symbols_by_file.values() {
+            for sym in syms {
+                if sym.kind == PythonSymbolKind::Method && sym.name == call.callee_name {
+                    method_matches.push(sym.id.clone());
+                }
+            }
+        }
+        return match method_matches.len() {
+            1 => CallResolution::Resolved {
+                target_id: method_matches.pop().expect("single method match"),
+                confidence: 0.55,
+                reason: "unique-project-method-name-heuristic",
+            },
+            n if n > 1 => CallResolution::Ambiguous {
+                count: n,
+                reason: "multiple-methods-match-receiver-call",
+            },
+            _ => CallResolution::Unresolved,
+        };
+    }
+
+    // 裸调用（无 receiver）解析顺序：
+    // 1. 同文件顶层函数/类
+    if let Some(sym) = find_top_level_target(file, &call.callee_name, symbols_by_file) {
+        let (target_id, is_ctor) = maybe_redirect_constructor(file, sym, symbols_by_file);
+        return CallResolution::Resolved {
+            target_id,
+            confidence: 0.92,
+            reason: if is_ctor {
+                "same-file-constructor-call"
+            } else {
+                "same-file-direct-call"
+            },
+        };
+    }
+
+    // 2. 本文件显式导入符号（支持 `from ... import foo as bar`）
+    if let Some((target_file, target_sym, imp_conf)) = imported_symbols_by_file
+        .get(file)
+        .and_then(|m| m.get(&call.callee_name))
+    {
+        if let Some(sym) = find_top_level_target(target_file, target_sym, symbols_by_file) {
+            let (target_id, is_ctor) =
+                maybe_redirect_constructor(target_file, sym, symbols_by_file);
+            return CallResolution::Resolved {
+                target_id,
+                confidence: imp_conf.min(0.90),
+                reason: if is_ctor {
+                    "imported-constructor-call"
+                } else {
+                    "imported-symbol-call"
+                },
+            };
+        }
+    }
+
+    // 3. 裸内置函数不得跨文件盲配到项目符号
+    if is_python_builtin(&call.callee_name) {
+        return CallResolution::Unresolved;
+    }
+
+    // 4. 全仓唯一顶层函数/类兜底（绝不匹配类方法/变量/常量）
+    let mut top_matches: Vec<(PathBuf, &PythonSymbol)> = Vec::new();
+    for (f, syms) in symbols_by_file {
+        for sym in syms {
+            if !sym.qualified_name.contains('.')
+                && is_top_level_target_kind(sym.kind)
+                && sym.name == call.callee_name
+            {
+                top_matches.push((f.clone(), sym));
+            }
+        }
+    }
+    match top_matches.len() {
+        1 => {
+            let (target_file, sym) = top_matches.pop().expect("single top-level match");
+            let (target_id, _) = maybe_redirect_constructor(&target_file, sym, symbols_by_file);
+            CallResolution::Resolved {
+                target_id,
+                confidence: 0.65,
+                reason: "unique-project-function-name-match",
+            }
+        }
+        n if n > 1 => CallResolution::Ambiguous {
+            count: n,
+            reason: "multiple-top-level-symbols-match",
+        },
+        _ => CallResolution::Unresolved,
+    }
 }
 
 /// Find a symbol node ID by name in a specific file.

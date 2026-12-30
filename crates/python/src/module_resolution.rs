@@ -132,12 +132,26 @@ impl PythonModuleIndex {
             let is_init = target_file.file_name().and_then(|n| n.to_str()) == Some("__init__.py");
 
             // If this is an __init__.py and we have an imported_name, check re-exports
+            // and then check if imported_name actually refers to a submodule.
             if is_init && imported_name.is_some() {
                 if let Some(resolved) = self.try_resolve_via_reexport(
                     &absolute_module,
                     imported_name,
                     alias,
                     source_file,
+                ) {
+                    return Ok(resolved);
+                }
+                let submod_conf = if level > 0 {
+                    CONFIDENCE_RELATIVE
+                } else {
+                    CONFIDENCE_EXPLICIT_ABSOLUTE
+                };
+                if let Some(resolved) = self.try_resolve_as_submodule(
+                    &absolute_module,
+                    imported_name,
+                    alias,
+                    submod_conf,
                 ) {
                     return Ok(resolved);
                 }
@@ -178,9 +192,20 @@ impl PythonModuleIndex {
             .any(|k| k.starts_with(&package_prefix));
 
         if is_package {
-            // It's a known package. Check re-exports if we have an imported_name
+            // It's a known package. Check re-exports if we have an imported_name,
+            // then check whether imported_name names a submodule file.
             if let Some(resolved) =
                 self.try_resolve_via_reexport(&absolute_module, imported_name, alias, source_file)
+            {
+                return Ok(resolved);
+            }
+            let submod_conf = if level > 0 {
+                CONFIDENCE_RELATIVE
+            } else {
+                CONFIDENCE_EXPLICIT_ABSOLUTE
+            };
+            if let Some(resolved) =
+                self.try_resolve_as_submodule(&absolute_module, imported_name, alias, submod_conf)
             {
                 return Ok(resolved);
             }
@@ -268,6 +293,32 @@ impl PythonModuleIndex {
         None
     }
 
+    /// 当 `from pkg import submod` 指向子模块而非符号时，直接解析到子模块文件。
+    fn try_resolve_as_submodule(
+        &self,
+        absolute_module: &str,
+        imported_name: Option<&str>,
+        alias: Option<&str>,
+        confidence: f64,
+    ) -> Option<ResolvedImport> {
+        let imp_name = imported_name?;
+        let candidate_submod = format!("{absolute_module}.{imp_name}");
+        let init_submod = format!("{candidate_submod}.__init__");
+        let sub_file = self
+            .module_to_file
+            .get(&candidate_submod)
+            .or_else(|| self.module_to_file.get(&init_submod))?;
+
+        Some(ResolvedImport {
+            target_module: candidate_submod.clone(),
+            target_file: Some(sub_file.clone()),
+            target_symbol: None,
+            alias: alias.map(|s| s.to_string()),
+            confidence,
+            reason: format!("submodule-import: resolved to {candidate_submod}"),
+        })
+    }
+
     /// Resolve a relative import to an absolute module name.
     fn resolve_relative(
         &self,
@@ -287,16 +338,16 @@ impl PythonModuleIndex {
                     message: format!("source file {:?} is not in a known package", source_file),
                 })?;
 
-        // Go up `level` segments from current module
+        // `__init__.py` 的 module 名已代表包本身，因此只需回退 level - 1 层；
+        // 普通模块文件则需回退完整的 level 层。
         let segments: Vec<&str> = current_module.split('.').collect();
-        // For __init__.py files, the module already represents the package,
-        // so we need level-1 removals. For regular files, the module
-        // represents the file within the package, so level removals.
-        // Python semantics: from .X import Y (level=1) in shop/api.py
-        //   means: go up 1 level from shop.api -> shop, then append X -> shop.X
-        // from ..X import Y (level=2) in shop/utils/formatters.py
-        //   means: go up 2 levels from shop.utils.formatters -> shop, then append X -> shop.X
-        if level > segments.len() {
+        let is_init = source_file.file_name().and_then(|n| n.to_str()) == Some("__init__.py");
+        let removals = if is_init {
+            level.saturating_sub(1)
+        } else {
+            level
+        };
+        if removals > segments.len() {
             return Err(ImportDiagnostic {
                 module_path: module_path.to_string(),
                 imported_name: None,
@@ -310,7 +361,7 @@ impl PythonModuleIndex {
             });
         }
 
-        let base_count = segments.len().saturating_sub(level);
+        let base_count = segments.len().saturating_sub(removals);
         let base_segments = &segments[..base_count];
         let mut result = base_segments.join(".");
         if !module_path.is_empty() {
@@ -454,12 +505,13 @@ fn extract_re_exports(
                         }
 
                         if let Some(as_idx) = name_part.find(" as ") {
-                            let name = name_part[..as_idx].trim();
-                            if !name.is_empty() {
+                            let orig_name = name_part[..as_idx].trim();
+                            let alias_name = name_part[as_idx + 4..].trim();
+                            if !orig_name.is_empty() && !alias_name.is_empty() {
                                 exports.push(ReExportInfo {
-                                    name: name.to_string(),
+                                    name: alias_name.to_string(),
                                     source_module: source_module.clone(),
-                                    source_symbol: name.to_string(),
+                                    source_symbol: orig_name.to_string(),
                                 });
                             }
                         } else {

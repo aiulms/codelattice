@@ -23,7 +23,7 @@
       {
         "language": "",
         "path": "src/sample_app/main.py",
-        "symbolCount": 5
+        "symbolCount": 1
       },
       {
         "language": "",
@@ -33,12 +33,12 @@
       {
         "language": "",
         "path": "src/sample_app/service.py",
-        "symbolCount": 10
+        "symbolCount": 6
       },
       {
         "language": "",
         "path": "tests/test_math_utils.py",
-        "symbolCount": 4
+        "symbolCount": 3
       }
     ],
     "status": "collected",
@@ -50,7 +50,7 @@
         "kind": "variable",
         "kindLabel": "Variable",
         "line": 3,
-        "name": "py:sym:src/sample_app/__init__.py:__version__:3",
+        "name": "__version__",
         "visibility": "dunder"
       },
       {
@@ -61,40 +61,7 @@
         "kind": "function",
         "kindLabel": "Function",
         "line": 7,
-        "name": "py:sym:src/sample_app/main.py:main:7",
-        "visibility": "public"
-      },
-      {
-        "endLine": 9,
-        "exported": true,
-        "file": "src/sample_app/main.py",
-        "id": "py:sym:src/sample_app/main.py:result:9",
-        "kind": "variable",
-        "kindLabel": "Variable",
-        "line": 9,
-        "name": "py:sym:src/sample_app/main.py:result:9",
-        "visibility": "public"
-      },
-      {
-        "endLine": 10,
-        "exported": true,
-        "file": "src/sample_app/main.py",
-        "id": "py:sym:src/sample_app/main.py:product:10",
-        "kind": "variable",
-        "kindLabel": "Variable",
-        "line": 10,
-        "name": "py:sym:src/sample_app/main.py:product:10",
-        "visibility": "public"
-      },
-      {
-        "endLine": 11,
-        "exported": true,
-        "file": "src/sample_app/main.py",
-        "id": "py:sym:src/sample_app/main.py:user:11",
-        "kind": "variable",
-        "kindLabel": "Variable",
-        "line": 11,
-        "name": "py:sym:src/sample_app/main.py:user:11",
+        "name": "main",
         "visibility": "public"
       },
       {
@@ -105,7 +72,7 @@
         "kind": "function",
         "kindLabel": "Function",
         "line": 4,
-        "name": "py:sym:src/sample_app/math_utils.py:add:4",
+        "name": "add",
         "visibility": "public"
       },
       {
@@ -116,7 +83,7 @@
         "kind": "function",
         "kindLabel": "Function",
         "line": 9,
-        "name": "py:sym:src/sample_app/math_utils.py:multiply:9",
+        "name": "multiply",
         "visibility": "public"
       },
       {
@@ -127,7 +94,7 @@
         "kind": "constant",
         "kindLabel": "constant",
         "line": 14,
-        "name": "py:sym:src/sample_app/math_utils.py:PI:14",
+        "name": "PI",
         "visibility": "public"
       },
       {
@@ -138,7 +105,7 @@
         "kind": "class",
         "kindLabel": "Class",
         "line": 7,
-        "name": "py:sym:src/sample_app/service.py:UserService:7",
+        "name": "UserService",
         "visibility": "public"
       },
       {
@@ -148,7 +115,7 @@
         "kind": "constructor",
         "kindLabel": "constructor",
         "line": 10,
-        "name": "py:sym:src/sample_app/service.py:UserService.__init__:10",
+        "name": "__init__",
         "visibility": "dunder"
       },
       {
@@ -159,18 +126,7 @@
         "kind": "method",
         "kindLabel": "Method",
         "line": 15,
-        "name": "py:sym:src/sample_app/service.py:UserService.run:15",
-        "visibility": "public"
-      },
-      {
-        "endLine": 17,
-        "exported": true,
-        "file": "src/sample_app/service.py",
-        "id": "py:sym:src/sample_app/service.py:result:17",
-        "kind": "variable",
-        "kindLabel": "Variable",
-        "line": 17,
-        "name": "py:sym:src/sample_app/service.py:result:17",
+        "name": "run",
         "visibility": "public"
       },
       {
@@ -180,7 +136,7 @@
         "kind": "method",
         "kindLabel": "Method",
         "line": 20,
-        "name": "py:sym:src/sample_app/service.py:UserService._private_helper:20",
+        "name": "_private_helper",
         "visibility": "private"
       },
       {
@@ -191,7 +147,7 @@
         "kind": "asyncFunction",
         "kindLabel": "asyncFunction",
         "line": 25,
-        "name": "py:sym:src/sample_app/service.py:fetch_data:25",
+        "name": "fetch_data",
         "visibility": "public"
       },
       {
@@ -202,7 +158,7 @@
         "kind": "function",
         "kindLabel": "Function",
         "line": 30,
-        "name": "py:sym:src/sample_app/service.py:process_items:30",
+        "name": "process_items",
         "visibility": "public"
       },
       {
@@ -213,7 +169,7 @@
         "kind": "testFunction",
         "kindLabel": "testFunction",
         "line": 6,
-        "name": "py:sym:tests/test_math_utils.py:test_add:6",
+        "name": "test_add",
         "visibility": "public"
       },
       {
@@ -224,7 +180,7 @@
         "kind": "testFunction",
         "kindLabel": "testFunction",
         "line": 12,
-        "name": "py:sym:tests/test_math_utils.py:test_multiply:12",
+        "name": "test_multiply",
         "visibility": "public"
       },
       {
@@ -235,72 +191,15 @@
         "kind": "testFunction",
         "kindLabel": "testFunction",
         "line": 18,
-        "name": "py:sym:tests/test_math_utils.py:test_add_with_multiply:18",
+        "name": "test_add_with_multiply",
         "visibility": "public"
-      },
-      {
-        "endLine": 20,
-        "exported": true,
-        "file": "tests/test_math_utils.py",
-        "id": "py:sym:tests/test_math_utils.py:result:20",
-        "kind": "variable",
-        "kindLabel": "Variable",
-        "line": 20,
-        "name": "py:sym:tests/test_math_utils.py:result:20",
-        "visibility": "public"
-      },
-      {
-        "endLine": null,
-        "file": "src/sample_app/main.py",
-        "id": "py:call-target:py:src:src/sample_app/main.py:print:13",
-        "kind": "unresolved",
-        "kindLabel": "unresolved",
-        "line": 13,
-        "name": "py:call-target:py:src:src/sample_app/main.py:print:13"
-      },
-      {
-        "endLine": null,
-        "file": "src/sample_app/service.py",
-        "id": "py:call-target:py:src:src/sample_app/service.py:id:13",
-        "kind": "unresolved",
-        "kindLabel": "unresolved",
-        "line": 13,
-        "name": "py:call-target:py:src:src/sample_app/service.py:id:13"
-      },
-      {
-        "endLine": null,
-        "file": "src/sample_app/service.py",
-        "id": "py:call-target:py:src:src/sample_app/service.py:mul:17",
-        "kind": "unresolved",
-        "kindLabel": "unresolved",
-        "line": 17,
-        "name": "py:call-target:py:src:src/sample_app/service.py:mul:17"
-      },
-      {
-        "endLine": null,
-        "file": "src/sample_app/service.py",
-        "id": "py:call-target:py:src:src/sample_app/service.py:len:17",
-        "kind": "unresolved",
-        "kindLabel": "unresolved",
-        "line": 17,
-        "name": "py:call-target:py:src:src/sample_app/service.py:len:17"
       }
     ],
     "topFiles": [
       {
         "path": "src/sample_app/service.py",
         "reason": "highest-symbol-count",
-        "symbolCount": 10
-      },
-      {
-        "path": "src/sample_app/main.py",
-        "reason": "highest-symbol-count",
-        "symbolCount": 5
-      },
-      {
-        "path": "tests/test_math_utils.py",
-        "reason": "highest-symbol-count",
-        "symbolCount": 4
+        "symbolCount": 6
       },
       {
         "path": "src/sample_app/math_utils.py",
@@ -308,23 +207,33 @@
         "symbolCount": 3
       },
       {
+        "path": "tests/test_math_utils.py",
+        "reason": "highest-symbol-count",
+        "symbolCount": 3
+      },
+      {
         "path": "src/sample_app/__init__.py",
+        "reason": "highest-symbol-count",
+        "symbolCount": 1
+      },
+      {
+        "path": "src/sample_app/main.py",
         "reason": "highest-symbol-count",
         "symbolCount": 1
       }
     ],
     "totalSourceFiles": 5,
-    "totalSymbols": 23,
+    "totalSymbols": 14,
     "truncated": false
   },
-  "generatedAt": "2026-09-13T03:40:55Z",
+  "generatedAt": "2026-12-30T07:53:06Z",
   "generatedFrom": {
     "generationMethod": "cli-format-webui-snapshot",
     "runtimeVerified": false,
     "snapshotSchema": "webui.snapshot.v1",
     "staticAnalysis": true,
     "tool": "CodeLattice",
-    "toolVersion": "0.17.0-beta.2"
+    "toolVersion": "0.17.0-beta.3"
   },
   "graph": {
     "cautions": [
@@ -378,24 +287,6 @@
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:c5e6421b04d1386e5e3f776f45476673f11a6213bed36a2470c97629ca838e41",
-        "source": "py:src:src/sample_app/main.py",
-        "target": "py:sym:src/sample_app/main.py:result:9"
-      },
-      {
-        "kind": "defines",
-        "relationKey": "rel:sha256:95596db4ec60a4890e29e3241d50e1c9783e73ef20ac3f1cf1419f56dc3616c7",
-        "source": "py:src:src/sample_app/main.py",
-        "target": "py:sym:src/sample_app/main.py:product:10"
-      },
-      {
-        "kind": "defines",
-        "relationKey": "rel:sha256:4051ce0bbc1c6a5150e3cb278dfa0efd78e7a47ebfcafbc71164d8d356a33245",
-        "source": "py:src:src/sample_app/main.py",
-        "target": "py:sym:src/sample_app/main.py:user:11"
-      },
-      {
-        "kind": "defines",
         "relationKey": "rel:sha256:897c263e5c7634f588cda26c772939d396f408b0f6a2a13bd4fc2ced53ae626d",
         "source": "py:src:src/sample_app/math_utils.py",
         "target": "py:sym:src/sample_app/math_utils.py:add:4"
@@ -444,12 +335,6 @@
       },
       {
         "kind": "defines",
-        "relationKey": "rel:sha256:fac2c87ac90b584dae357962854611f5b0f8817111d21e310f29282ff9653530",
-        "source": "py:src:src/sample_app/service.py",
-        "target": "py:sym:src/sample_app/service.py:result:17"
-      },
-      {
-        "kind": "defines",
         "relationKey": "rel:sha256:64e681cc091e3d2dd6c8ae8362df3a38655e0babaf1f760518afadf25ca96b09",
         "source": "py:src:src/sample_app/service.py",
         "target": "py:sym:src/sample_app/service.py:UserService._private_helper:20"
@@ -491,10 +376,52 @@
         "target": "py:sym:tests/test_math_utils.py:test_add_with_multiply:18"
       },
       {
-        "kind": "defines",
-        "relationKey": "rel:sha256:fa99a854ee76a8aeca02bc607e333f9de27970f94bbfa3db1863c0bc94b90046",
-        "source": "py:src:tests/test_math_utils.py",
-        "target": "py:sym:tests/test_math_utils.py:result:20"
+        "confidence": 0.9,
+        "kind": "imports",
+        "reason": "explicit-import: resolved to sample_app.math_utils",
+        "relationKey": "rel:sha256:386a31dac6128149658fc577f163e604067ef2011484bf1fed00e7ef5218e635",
+        "source": "py:src:src/sample_app/main.py",
+        "target": "py:src:src/sample_app/math_utils.py"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "imports",
+        "reason": "explicit-import: resolved to sample_app.math_utils",
+        "relationKey": "rel:sha256:bc5ff9733e587ada1ff3438fe3267ecdd7bce3907ef38bc1d887970cb48f243a",
+        "source": "py:src:src/sample_app/main.py",
+        "target": "py:sym:src/sample_app/math_utils.py:add:4"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "imports",
+        "reason": "explicit-import: resolved to sample_app.math_utils",
+        "relationKey": "rel:sha256:d18e0ed4db3b0b9a0a6bfb087c97847d883e8edd26fe13b8baa74e573394353a",
+        "source": "py:src:src/sample_app/main.py",
+        "target": "py:sym:src/sample_app/math_utils.py:multiply:9"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "imports",
+        "reason": "explicit-import: resolved to sample_app.service",
+        "relationKey": "rel:sha256:829684a1aa6684c7085a4d46530bda95bea35eecac520843148d290e4ac437e1",
+        "source": "py:src:src/sample_app/main.py",
+        "target": "py:src:src/sample_app/service.py"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "imports",
+        "reason": "explicit-import: resolved to sample_app.service",
+        "relationKey": "rel:sha256:2844cfdf9cd1ce2b8c2ba1156a8564a7bc424f4173fc83d49e10971670625fb4",
+        "source": "py:src:src/sample_app/main.py",
+        "target": "py:sym:src/sample_app/service.py:UserService:7"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "imports",
+        "reason": "explicit-import: resolved to sample_app.service",
+        "relationKey": "rel:sha256:1fd0d86ac1954da12bda8c7677c7e695021f3d20441d0f16cd67e4412f93230c",
+        "source": "py:src:src/sample_app/main.py",
+        "target": "py:sym:src/sample_app/service.py:fetch_data:25"
       },
       {
         "confidence": 0.9,
@@ -506,48 +433,48 @@
       },
       {
         "confidence": 0.9,
-        "kind": "calls",
-        "reason": "direct-same-file-or-imported-function-call",
-        "relationKey": "rel:sha256:232dd5d96a553c65cf0dded88ecbe37d9981ff02fdd147a0c67de7b2a69a83e8",
-        "source": "py:src:src/sample_app/main.py",
+        "kind": "imports",
+        "reason": "explicit-import: resolved to sample_app.math_utils",
+        "relationKey": "rel:sha256:a068d18901a57e76cbc7d37438c922b1b31bed3400190bdc75810dcd64abd9bb",
+        "source": "py:src:src/sample_app/service.py",
         "target": "py:sym:src/sample_app/math_utils.py:add:4"
       },
       {
         "confidence": 0.9,
-        "kind": "calls",
-        "reason": "direct-same-file-or-imported-function-call",
-        "relationKey": "rel:sha256:d4313802f267c5c5f9d78459955e2d2d4424355a46d2fb07e36a36b4cdae2c19",
-        "source": "py:src:src/sample_app/main.py",
+        "kind": "imports",
+        "reason": "explicit-import: resolved to sample_app.math_utils",
+        "relationKey": "rel:sha256:a990130c5a3f4521b6f8c23691189e604567e39728c1e91849471bab517cd430",
+        "source": "py:src:src/sample_app/service.py",
         "target": "py:sym:src/sample_app/math_utils.py:multiply:9"
       },
       {
-        "confidence": 0.6,
-        "kind": "calls",
-        "reason": "name-only-candidate-not-in-project-index",
-        "relationKey": "rel:sha256:3b4b8777aa6c4b785859414fbb5f37fb9961fde47159f0260fc9896871a2604b",
-        "source": "py:src:src/sample_app/main.py",
-        "target": "py:sym:src/sample_app/service.py:UserService:7"
-      },
-      {
-        "confidence": 0.45,
-        "kind": "calls",
-        "reason": "receiver-method-name-only",
-        "relationKey": "rel:sha256:6c1f246faaf2d094cad22ca0a0f8dc2e3021bf469911cbfc6f75ff9509dea63a",
-        "source": "py:src:src/sample_app/main.py",
-        "target": "py:sym:src/sample_app/main.py:user:11"
-      },
-      {
-        "confidence": 0.6,
-        "kind": "calls",
-        "reason": "name-only-candidate-not-in-project-index",
-        "relationKey": "rel:sha256:b8c5f0ef66b02400208c98215d66d94ba3bebfe57e66a079f423075d86ec5252",
-        "source": "py:src:src/sample_app/main.py",
-        "target": "py:call-target:py:src:src/sample_app/main.py:print:13"
+        "confidence": 0.9,
+        "kind": "imports",
+        "reason": "explicit-import: resolved to sample_app.math_utils",
+        "relationKey": "rel:sha256:371984b55bbbfb38f103374625caf0d966694908ee1e94b4f4e87ebd5b4a5e3b",
+        "source": "py:src:tests/test_math_utils.py",
+        "target": "py:src:src/sample_app/math_utils.py"
       },
       {
         "confidence": 0.9,
+        "kind": "imports",
+        "reason": "explicit-import: resolved to sample_app.math_utils",
+        "relationKey": "rel:sha256:30b6771cb2bab3dce192fd0330929cd4b92afe349eaab6b10f40f62bb92dcc4f",
+        "source": "py:src:tests/test_math_utils.py",
+        "target": "py:sym:src/sample_app/math_utils.py:add:4"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "imports",
+        "reason": "explicit-import: resolved to sample_app.math_utils",
+        "relationKey": "rel:sha256:f6d147c8996d02ed9030405ae8fb1431319f2ac23b565f1e1a8efe8c28c2cb4f",
+        "source": "py:src:tests/test_math_utils.py",
+        "target": "py:sym:src/sample_app/math_utils.py:multiply:9"
+      },
+      {
+        "confidence": 0.92,
         "kind": "calls",
-        "reason": "direct-same-file-or-imported-function-call",
+        "reason": "same-file-direct-call",
         "relationKey": "rel:sha256:cb87748db85efc490864fbc937ab4b65370f913a14626ee287f74402f99afb88",
         "source": "py:src:src/sample_app/main.py",
         "target": "py:sym:src/sample_app/main.py:main:7"
@@ -555,49 +482,97 @@
       {
         "confidence": 0.9,
         "kind": "calls",
-        "reason": "direct-same-file-or-imported-function-call",
-        "relationKey": "rel:sha256:2db345ffa64637c97af2790afa15ef5ea4e554ebdba12e48d86582e378916e7c",
-        "source": "py:src:src/sample_app/service.py",
-        "target": "py:sym:src/sample_app/math_utils.py:add:4"
-      },
-      {
-        "confidence": 0.6,
-        "kind": "calls",
-        "reason": "name-only-candidate-not-in-project-index",
-        "relationKey": "rel:sha256:ee5029c12618b9b93b1ee8dd5ea4615f2c9d0c88bde567da4a0ee3dfd4a6e50d",
-        "source": "py:src:src/sample_app/service.py",
-        "target": "py:call-target:py:src:src/sample_app/service.py:id:13"
-      },
-      {
-        "confidence": 0.6,
-        "kind": "calls",
-        "reason": "name-only-candidate-not-in-project-index",
-        "relationKey": "rel:sha256:dc6241673f14a6a9e97c31007b72ab2d09fc3c3702fbf8fdba78c08bcc6f28c9",
-        "source": "py:src:src/sample_app/service.py",
-        "target": "py:call-target:py:src:src/sample_app/service.py:mul:17"
-      },
-      {
-        "confidence": 0.6,
-        "kind": "calls",
-        "reason": "name-only-candidate-not-in-project-index",
-        "relationKey": "rel:sha256:ff770e7f3fe724cd0042342acd1c91f8363b248a8cafd905a9612f349e493e0d",
-        "source": "py:src:src/sample_app/service.py",
-        "target": "py:call-target:py:src:src/sample_app/service.py:len:17"
-      },
-      {
-        "confidence": 0.9,
-        "kind": "calls",
-        "reason": "direct-same-file-or-imported-function-call",
-        "relationKey": "rel:sha256:0b98e12c11266ba2a5540c06e3128f0b9859dc07cb487044daba042c285894cc",
-        "source": "py:src:tests/test_math_utils.py",
+        "reason": "imported-symbol-call",
+        "relationKey": "rel:sha256:3c43a8fed210b08e9716425281790c6d715e076c8e15f7a5dccfe7aa4fd0deaf",
+        "source": "py:sym:src/sample_app/main.py:main:7",
         "target": "py:sym:src/sample_app/math_utils.py:add:4"
       },
       {
         "confidence": 0.9,
         "kind": "calls",
-        "reason": "direct-same-file-or-imported-function-call",
-        "relationKey": "rel:sha256:f3f4df1c4ce7a5c8cecae814bd48d8d90fd1a92c5e984e3085bca60f5f0cfe98",
-        "source": "py:src:tests/test_math_utils.py",
+        "reason": "imported-symbol-call",
+        "relationKey": "rel:sha256:641ef33d503ea9d6b1c2818f01535e7bfb49b85f50f4d7ab83be40da42ea396a",
+        "source": "py:sym:src/sample_app/main.py:main:7",
+        "target": "py:sym:src/sample_app/math_utils.py:multiply:9"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "calls",
+        "reason": "imported-constructor-call",
+        "relationKey": "rel:sha256:86e5655e8d30ac72ab2cc5713be1fab613b505e75e8e2f7247d2a413a7d6c979",
+        "source": "py:sym:src/sample_app/main.py:main:7",
+        "target": "py:sym:src/sample_app/service.py:UserService.__init__:10"
+      },
+      {
+        "confidence": 0.8,
+        "kind": "calls",
+        "reason": "typed-or-constructed-receiver-method-call",
+        "relationKey": "rel:sha256:3055082c1a18f47003a6bf87e258e5ed10e122536aa34f602ec4682de7ae9f3a",
+        "source": "py:sym:src/sample_app/main.py:main:7",
+        "target": "py:sym:src/sample_app/service.py:UserService.run:15"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "calls",
+        "reason": "imported-symbol-call",
+        "relationKey": "rel:sha256:415609962e965c2f3b38524a6b756315a131f5ad64e54e628f2222cae6b047bd",
+        "source": "py:sym:src/sample_app/service.py:UserService.__init__:10",
+        "target": "py:sym:src/sample_app/math_utils.py:add:4"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "calls",
+        "reason": "imported-symbol-call",
+        "relationKey": "rel:sha256:a405bb5af1a285ee5d704593a9707a3e73e2548861daf8669b29db0c1f121059",
+        "source": "py:sym:src/sample_app/service.py:UserService._private_helper:20",
+        "target": "py:sym:src/sample_app/math_utils.py:add:4"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "calls",
+        "reason": "imported-symbol-call",
+        "relationKey": "rel:sha256:b4cbf5d75f3c746c229dfa1d58994b617f7c30b507b0b9b86f3459202a21b1e8",
+        "source": "py:sym:src/sample_app/service.py:UserService.run:15",
+        "target": "py:sym:src/sample_app/math_utils.py:multiply:9"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "calls",
+        "reason": "imported-symbol-call",
+        "relationKey": "rel:sha256:d22af90ffd36f006e294870b40e4816ee69e9710d2443d0accd1c17a2a868978",
+        "source": "py:sym:src/sample_app/service.py:process_items:30",
+        "target": "py:sym:src/sample_app/math_utils.py:add:4"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "calls",
+        "reason": "imported-symbol-call",
+        "relationKey": "rel:sha256:da7bc8e6064dfc7e5ec4971d22f8238e2d0bafb456252c952636afc94198794d",
+        "source": "py:sym:tests/test_math_utils.py:test_add:6",
+        "target": "py:sym:src/sample_app/math_utils.py:add:4"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "calls",
+        "reason": "imported-symbol-call",
+        "relationKey": "rel:sha256:1fbbac6507463f023c470273760ca2e2a117eada51c353ebdc7cddf32be2aaef",
+        "source": "py:sym:tests/test_math_utils.py:test_add_with_multiply:18",
+        "target": "py:sym:src/sample_app/math_utils.py:add:4"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "calls",
+        "reason": "imported-symbol-call",
+        "relationKey": "rel:sha256:6f5c1a19f841b99873dfd5163a422acf9b9fd804efa704c6fcbd1a76d0622ced",
+        "source": "py:sym:tests/test_math_utils.py:test_add_with_multiply:18",
+        "target": "py:sym:src/sample_app/math_utils.py:multiply:9"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "calls",
+        "reason": "imported-symbol-call",
+        "relationKey": "rel:sha256:d12486066a71aba4e171d114cd860a102e23f206a096a5a2535e32ca1a955e7f",
+        "source": "py:sym:tests/test_math_utils.py:test_multiply:12",
         "target": "py:sym:src/sample_app/math_utils.py:multiply:9"
       }
     ],
@@ -612,37 +587,37 @@
         "file": "src/sample_app/__init__.py",
         "id": "py:src:src/sample_app/__init__.py",
         "kind": "src/sample_app/__init__.py",
-        "label": "py:src:src/sample_app/__init__.py"
+        "label": "src/sample_app/__init__.py"
       },
       {
         "file": "src/sample_app/main.py",
         "id": "py:src:src/sample_app/main.py",
         "kind": "src/sample_app/main.py",
-        "label": "py:src:src/sample_app/main.py"
+        "label": "src/sample_app/main.py"
       },
       {
         "file": "src/sample_app/math_utils.py",
         "id": "py:src:src/sample_app/math_utils.py",
         "kind": "src/sample_app/math_utils.py",
-        "label": "py:src:src/sample_app/math_utils.py"
+        "label": "src/sample_app/math_utils.py"
       },
       {
         "file": "src/sample_app/service.py",
         "id": "py:src:src/sample_app/service.py",
         "kind": "src/sample_app/service.py",
-        "label": "py:src:src/sample_app/service.py"
+        "label": "src/sample_app/service.py"
       },
       {
         "file": "tests/test_math_utils.py",
         "id": "py:src:tests/test_math_utils.py",
         "kind": "tests/test_math_utils.py",
-        "label": "py:src:tests/test_math_utils.py"
+        "label": "tests/test_math_utils.py"
       },
       {
         "file": "src/sample_app/__init__.py",
         "id": "py:sym:src/sample_app/__init__.py:__version__:3",
         "kind": "symbol",
-        "label": "py:sym:src/sample_app/__init__.py:__version__:3",
+        "label": "__version__",
         "language": "python",
         "line": 3,
         "visibility": "dunder"
@@ -651,43 +626,16 @@
         "file": "src/sample_app/main.py",
         "id": "py:sym:src/sample_app/main.py:main:7",
         "kind": "symbol",
-        "label": "py:sym:src/sample_app/main.py:main:7",
+        "label": "main",
         "language": "python",
         "line": 7,
-        "visibility": "public"
-      },
-      {
-        "file": "src/sample_app/main.py",
-        "id": "py:sym:src/sample_app/main.py:result:9",
-        "kind": "symbol",
-        "label": "py:sym:src/sample_app/main.py:result:9",
-        "language": "python",
-        "line": 9,
-        "visibility": "public"
-      },
-      {
-        "file": "src/sample_app/main.py",
-        "id": "py:sym:src/sample_app/main.py:product:10",
-        "kind": "symbol",
-        "label": "py:sym:src/sample_app/main.py:product:10",
-        "language": "python",
-        "line": 10,
-        "visibility": "public"
-      },
-      {
-        "file": "src/sample_app/main.py",
-        "id": "py:sym:src/sample_app/main.py:user:11",
-        "kind": "symbol",
-        "label": "py:sym:src/sample_app/main.py:user:11",
-        "language": "python",
-        "line": 11,
         "visibility": "public"
       },
       {
         "file": "src/sample_app/math_utils.py",
         "id": "py:sym:src/sample_app/math_utils.py:add:4",
         "kind": "symbol",
-        "label": "py:sym:src/sample_app/math_utils.py:add:4",
+        "label": "add",
         "language": "python",
         "line": 4,
         "visibility": "public"
@@ -696,7 +644,7 @@
         "file": "src/sample_app/math_utils.py",
         "id": "py:sym:src/sample_app/math_utils.py:multiply:9",
         "kind": "symbol",
-        "label": "py:sym:src/sample_app/math_utils.py:multiply:9",
+        "label": "multiply",
         "language": "python",
         "line": 9,
         "visibility": "public"
@@ -705,7 +653,7 @@
         "file": "src/sample_app/math_utils.py",
         "id": "py:sym:src/sample_app/math_utils.py:PI:14",
         "kind": "symbol",
-        "label": "py:sym:src/sample_app/math_utils.py:PI:14",
+        "label": "PI",
         "language": "python",
         "line": 14,
         "visibility": "public"
@@ -714,7 +662,7 @@
         "file": "src/sample_app/service.py",
         "id": "py:sym:src/sample_app/service.py:UserService:7",
         "kind": "symbol",
-        "label": "py:sym:src/sample_app/service.py:UserService:7",
+        "label": "UserService",
         "language": "python",
         "line": 7,
         "visibility": "public"
@@ -723,7 +671,7 @@
         "file": "src/sample_app/service.py",
         "id": "py:sym:src/sample_app/service.py:UserService.__init__:10",
         "kind": "symbol",
-        "label": "py:sym:src/sample_app/service.py:UserService.__init__:10",
+        "label": "__init__",
         "language": "python",
         "line": 10,
         "visibility": "dunder"
@@ -732,25 +680,16 @@
         "file": "src/sample_app/service.py",
         "id": "py:sym:src/sample_app/service.py:UserService.run:15",
         "kind": "symbol",
-        "label": "py:sym:src/sample_app/service.py:UserService.run:15",
+        "label": "run",
         "language": "python",
         "line": 15,
         "visibility": "public"
       },
       {
         "file": "src/sample_app/service.py",
-        "id": "py:sym:src/sample_app/service.py:result:17",
-        "kind": "symbol",
-        "label": "py:sym:src/sample_app/service.py:result:17",
-        "language": "python",
-        "line": 17,
-        "visibility": "public"
-      },
-      {
-        "file": "src/sample_app/service.py",
         "id": "py:sym:src/sample_app/service.py:UserService._private_helper:20",
         "kind": "symbol",
-        "label": "py:sym:src/sample_app/service.py:UserService._private_helper",
+        "label": "_private_helper",
         "language": "python",
         "line": 20,
         "visibility": "private"
@@ -759,7 +698,7 @@
         "file": "src/sample_app/service.py",
         "id": "py:sym:src/sample_app/service.py:fetch_data:25",
         "kind": "symbol",
-        "label": "py:sym:src/sample_app/service.py:fetch_data:25",
+        "label": "fetch_data",
         "language": "python",
         "line": 25,
         "visibility": "public"
@@ -768,7 +707,7 @@
         "file": "src/sample_app/service.py",
         "id": "py:sym:src/sample_app/service.py:process_items:30",
         "kind": "symbol",
-        "label": "py:sym:src/sample_app/service.py:process_items:30",
+        "label": "process_items",
         "language": "python",
         "line": 30,
         "visibility": "public"
@@ -777,7 +716,7 @@
         "file": "tests/test_math_utils.py",
         "id": "py:sym:tests/test_math_utils.py:test_add:6",
         "kind": "symbol",
-        "label": "py:sym:tests/test_math_utils.py:test_add:6",
+        "label": "test_add",
         "language": "python",
         "line": 6,
         "visibility": "public"
@@ -786,7 +725,7 @@
         "file": "tests/test_math_utils.py",
         "id": "py:sym:tests/test_math_utils.py:test_multiply:12",
         "kind": "symbol",
-        "label": "py:sym:tests/test_math_utils.py:test_multiply:12",
+        "label": "test_multiply",
         "language": "python",
         "line": 12,
         "visibility": "public"
@@ -795,61 +734,20 @@
         "file": "tests/test_math_utils.py",
         "id": "py:sym:tests/test_math_utils.py:test_add_with_multiply:18",
         "kind": "symbol",
-        "label": "py:sym:tests/test_math_utils.py:test_add_with_multiply:18",
+        "label": "test_add_with_multiply",
         "language": "python",
         "line": 18,
         "visibility": "public"
-      },
-      {
-        "file": "tests/test_math_utils.py",
-        "id": "py:sym:tests/test_math_utils.py:result:20",
-        "kind": "symbol",
-        "label": "py:sym:tests/test_math_utils.py:result:20",
-        "language": "python",
-        "line": 20,
-        "visibility": "public"
-      },
-      {
-        "file": "src/sample_app/main.py",
-        "id": "py:call-target:py:src:src/sample_app/main.py:print:13",
-        "kind": "symbol",
-        "label": "py:call-target:py:src:src/sample_app/main.py:print:13",
-        "language": "python",
-        "line": 13
-      },
-      {
-        "file": "src/sample_app/service.py",
-        "id": "py:call-target:py:src:src/sample_app/service.py:id:13",
-        "kind": "symbol",
-        "label": "py:call-target:py:src:src/sample_app/service.py:id:13",
-        "language": "python",
-        "line": 13
-      },
-      {
-        "file": "src/sample_app/service.py",
-        "id": "py:call-target:py:src:src/sample_app/service.py:mul:17",
-        "kind": "symbol",
-        "label": "py:call-target:py:src:src/sample_app/service.py:mul:17",
-        "language": "python",
-        "line": 17
-      },
-      {
-        "file": "src/sample_app/service.py",
-        "id": "py:call-target:py:src:src/sample_app/service.py:len:17",
-        "kind": "symbol",
-        "label": "py:call-target:py:src:src/sample_app/service.py:len:17",
-        "language": "python",
-        "line": 17
       }
     ],
     "stability": "preview",
     "status": "collected",
     "summary": {
-      "callEdgeCount": 12,
-      "edgeCount": 40,
+      "callEdgeCount": 13,
+      "edgeCount": 47,
       "fileNodeCount": 0,
-      "nodeCount": 29,
-      "symbolNodeCount": 23
+      "nodeCount": 20,
+      "symbolNodeCount": 14
     },
     "truncated": false
   },
@@ -858,11 +756,19 @@
       "Fan-in/out counts are based on resolved call edges only; unresolved calls are excluded.",
       "Entry-point detection is heuristic; may miss dynamic/conditional entries or include false positives."
     ],
-    "entryPoints": [],
+    "entryPoints": [
+      {
+        "file": "src/sample_app/main.py",
+        "id": "py:sym:src/sample_app/main.py:main:7",
+        "kind": "function",
+        "name": "main",
+        "reason": "well-known-entry-point"
+      }
+    ],
     "hotspots": [
       {
-        "fanIn": 1,
-        "fanOut": 12,
+        "fanIn": 2,
+        "fanOut": 9,
         "file": "",
         "id": "py:src:src/sample_app/service.py",
         "kind": "",
@@ -870,7 +776,7 @@
       },
       {
         "fanIn": 1,
-        "fanOut": 10,
+        "fanOut": 8,
         "file": "",
         "id": "py:src:src/sample_app/main.py",
         "kind": "",
@@ -894,11 +800,11 @@
       },
       {
         "fanIn": 2,
-        "fanOut": 3,
-        "file": "",
-        "id": "py:src:src/sample_app/math_utils.py",
-        "kind": "",
-        "name": "py:src:src/sample_app/math_utils.py"
+        "fanOut": 4,
+        "file": "src/sample_app/main.py",
+        "id": "py:sym:src/sample_app/main.py:main:7",
+        "kind": "function",
+        "name": "main"
       }
     ],
     "reviewFirst": [
@@ -938,13 +844,15 @@
   "moduleGraph": {
     "edges": [
       {
-        "count": 2,
+        "count": 7,
         "kinds": [
-          "calls"
+          "calls",
+          "imports"
         ],
         "minConfidence": 0.9,
         "reasons": [
-          "direct-same-file-or-imported-function-call"
+          "explicit-import: resolved to sample_app.math_utils",
+          "imported-symbol-call"
         ],
         "source": "tests",
         "target": "src/sample_app"
@@ -957,7 +865,7 @@
         "languages": [
           "python"
         ],
-        "symbols": 19
+        "symbols": 11
       },
       {
         "files": 1,
@@ -965,7 +873,7 @@
         "languages": [
           "python"
         ],
-        "symbols": 4
+        "symbols": 3
       }
     ],
     "truncated": false
@@ -1036,16 +944,16 @@
   "root": "<redacted-root>",
   "schemaVersion": "webui.snapshot.v1",
   "summary": {
-    "edgeCount": 40,
-    "generatedAt": "2026-09-13T03:40:55Z",
+    "edgeCount": 47,
+    "generatedAt": "2026-12-30T07:53:06Z",
     "language": "python",
     "moduleCount": 0,
-    "nodeCount": 29,
+    "nodeCount": 20,
     "packageCount": 1,
     "schemaVersion": "webui.snapshot.v1",
     "sourceFileCount": 5,
-    "symbolCount": 23,
-    "toolVersion": "0.17.0-beta.2"
+    "symbolCount": 14,
+    "toolVersion": "0.17.0-beta.3"
   },
   "workflowPresets": {
     "presets": [
