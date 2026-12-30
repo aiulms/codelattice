@@ -3,8 +3,8 @@ pub mod import;
 pub mod symbol;
 
 #[cfg(feature = "tree-sitter-python")]
-pub use call::extract_python_calls;
-pub use call::PythonCall;
+pub use call::{extract_python_calls, extract_python_calls_indexed};
+pub use call::{PythonCall, PythonProjectFnIndex};
 #[cfg(feature = "tree-sitter-python")]
 pub use import::extract_python_imports;
 pub use import::{PythonImport, PythonImportKind};

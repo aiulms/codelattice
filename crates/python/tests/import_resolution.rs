@@ -250,3 +250,62 @@ fn utils_init_reexport() {
         exports
     );
 }
+
+#[test]
+fn mixed_src_and_root_layout_resolves_both_package_roots() {
+    let dir = std::env::temp_dir().join(format!(
+        "codelattice-py-mixed-layout-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let src_pkg = dir.join("src/stage1");
+    let root_pkg = dir.join("mainpkg/lib");
+    let tools_dir = dir.join("Tools");
+    std::fs::create_dir_all(&src_pkg).unwrap();
+    std::fs::create_dir_all(&root_pkg).unwrap();
+    std::fs::create_dir_all(&tools_dir).unwrap();
+
+    let src_init = src_pkg.join("__init__.py");
+    let main_init = dir.join("mainpkg/__init__.py");
+    let lib_utils = root_pkg.join("utils.py");
+    let tool_script = tools_dir.join("run.py");
+    for f in [&src_init, &main_init] {
+        std::fs::write(f, "").unwrap();
+    }
+    std::fs::write(&lib_utils, "def helper():\n    return 1\n").unwrap();
+    std::fs::write(&tool_script, "from mainpkg.lib.utils import helper\n").unwrap();
+
+    let files = vec![
+        src_init.clone(),
+        main_init,
+        lib_utils.clone(),
+        tool_script.clone(),
+    ];
+    let idx = gitnexus_python::PythonModuleIndex::build(&dir, &files);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(idx.package_roots.iter().any(|r| r.ends_with("src")));
+    assert!(
+        idx.package_roots.len() >= 2,
+        "must retain project_root fallback"
+    );
+
+    let resolved_root = idx
+        .resolve_import("mainpkg.lib.utils", Some("helper"), None, 0, &tool_script)
+        .expect("root-level mainpkg.lib.utils must resolve even when src/ has __init__.py");
+    assert_eq!(
+        resolved_root.target_file.as_deref(),
+        Some(lib_utils.as_path())
+    );
+    let resolved_src = idx
+        .resolve_import("stage1", None, None, 0, &tool_script)
+        .expect("src-layout stage1 must also resolve");
+    assert_eq!(
+        resolved_src.target_file.as_deref(),
+        Some(src_init.as_path())
+    );
+}

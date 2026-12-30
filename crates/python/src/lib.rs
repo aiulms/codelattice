@@ -29,10 +29,13 @@ pub mod project;
 
 // Re-export key types for convenience
 #[cfg(feature = "tree-sitter-python")]
-pub use extractors::{extract_python_calls, extract_python_imports, extract_python_symbols};
 pub use extractors::{
-    is_python_parser_available, PythonCall, PythonImport, PythonImportKind, PythonSymbol,
-    PythonSymbolKind, PythonVisibility,
+    extract_python_calls, extract_python_calls_indexed, extract_python_imports,
+    extract_python_symbols,
+};
+pub use extractors::{
+    is_python_parser_available, PythonCall, PythonImport, PythonImportKind, PythonProjectFnIndex,
+    PythonSymbol, PythonSymbolKind, PythonVisibility,
 };
 pub use graph::{build_python_graph, PythonEdgeKind, PythonGraphOutput, PythonNodeKind};
 pub use module_resolution::{ImportDiagnostic, PythonModuleIndex, ReExportInfo, ResolvedImport};

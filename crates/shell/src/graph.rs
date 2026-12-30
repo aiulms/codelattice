@@ -18,7 +18,7 @@ pub enum ShellNodeKind {
     EnvironmentVariable,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ShellEdgeKind {
     OwnsSource,
@@ -422,12 +422,88 @@ pub fn build_shell_graph(
         }
     }
 
+    // 聚合去重同 (type, source, target) 三元组边，合并行号并累计次数，保证 --strict duplicate_edges == 0。
+    let edges = dedupe_and_aggregate_shell_edges(edges);
+
     ShellGraphOutput {
         schema_version: "shell-v0.1".to_string(),
         nodes,
         edges,
         diagnostics,
     }
+}
+
+fn dedupe_and_aggregate_shell_edges(edges: Vec<ShellGraphEdge>) -> Vec<ShellGraphEdge> {
+    let mut agg_map: BTreeMap<(ShellEdgeKind, Option<String>, String), ShellGraphEdge> =
+        BTreeMap::new();
+    let mut lines_map: BTreeMap<(ShellEdgeKind, Option<String>, String), BTreeSet<u64>> =
+        BTreeMap::new();
+    let mut counts_map: BTreeMap<(ShellEdgeKind, Option<String>, String), u64> = BTreeMap::new();
+
+    for e in edges {
+        let key = (e.kind, e.source.clone(), e.target.clone());
+        let line = e
+            .properties
+            .as_ref()
+            .and_then(|p| p.get("line"))
+            .and_then(serde_json::Value::as_u64);
+        if let Some(l) = line {
+            lines_map.entry(key.clone()).or_default().insert(l);
+        }
+        *counts_map.entry(key.clone()).or_insert(0) += 1;
+
+        match agg_map.get_mut(&key) {
+            None => {
+                agg_map.insert(key, e);
+            }
+            Some(existing) => {
+                let new_conf = e
+                    .properties
+                    .as_ref()
+                    .and_then(|p| p.get("confidence"))
+                    .and_then(serde_json::Value::as_f64);
+                let old_conf = existing
+                    .properties
+                    .as_ref()
+                    .and_then(|p| p.get("confidence"))
+                    .and_then(serde_json::Value::as_f64);
+                if let (Some(nc), Some(oc)) = (new_conf, old_conf) {
+                    if nc > oc {
+                        existing.properties = e.properties;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(agg_map.len());
+    for (key, mut e) in agg_map {
+        let count = counts_map.remove(&key).unwrap_or(1);
+        if let Some(ref mut props) = e.properties {
+            if let Some(obj) = props.as_object_mut() {
+                if let Some(lines) = lines_map.remove(&key) {
+                    if let Some(&first) = lines.iter().next() {
+                        obj.insert("line".to_string(), json!(first));
+                    }
+                    if lines.len() > 1 {
+                        obj.insert(
+                            "lines".to_string(),
+                            json!(lines.into_iter().collect::<Vec<_>>()),
+                        );
+                    }
+                }
+                if count > 1 {
+                    let count_key = match key.0 {
+                        ShellEdgeKind::Calls => "callCount",
+                        _ => "accessCount",
+                    };
+                    obj.insert(count_key.to_string(), json!(count));
+                }
+            }
+        }
+        out.push(e);
+    }
+    out
 }
 
 fn push_node(nodes: &mut Vec<ShellGraphNode>, ids: &mut BTreeSet<String>, node: ShellGraphNode) {

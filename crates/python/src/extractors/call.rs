@@ -6,6 +6,39 @@
 
 #[cfg(feature = "tree-sitter-python")]
 use std::collections::HashMap;
+use std::collections::HashSet;
+
+/// 项目函数/方法名 O(1) 查询索引，避免大型 Python 仓库退化为 O(N^2) 线性匹配。
+#[derive(Debug, Default, Clone)]
+pub struct PythonProjectFnIndex {
+    exact: HashSet<String>,
+    method_names: HashSet<String>,
+}
+
+impl PythonProjectFnIndex {
+    pub fn from_names(names: &[String]) -> Self {
+        let mut exact = HashSet::with_capacity(names.len());
+        let mut method_names = HashSet::with_capacity(names.len());
+        for name in names {
+            exact.insert(name.clone());
+            if let Some(leaf) = name.rsplit('.').next() {
+                method_names.insert(leaf.to_string());
+            }
+        }
+        Self {
+            exact,
+            method_names,
+        }
+    }
+
+    pub fn contains_exact(&self, name: &str) -> bool {
+        self.exact.contains(name)
+    }
+
+    pub fn contains_method(&self, method: &str) -> bool {
+        self.method_names.contains(method)
+    }
+}
 
 /// A call extracted from a Python source file.
 #[derive(Debug, Clone, PartialEq)]
@@ -166,6 +199,8 @@ pub fn is_common_python_stdlib_method(name: &str) -> bool {
             | "find"
             | "flush"
             | "format"
+            | "from_bytes"
+            | "fromhex"
             | "get"
             | "group"
             | "groups"
@@ -209,6 +244,7 @@ pub fn is_common_python_stdlib_method(name: &str) -> bool {
             | "sub"
             | "tell"
             | "title"
+            | "to_bytes"
             | "unlink"
             | "update"
             | "upper"
@@ -254,6 +290,16 @@ pub fn extract_python_calls(
     file_path: &str,
     project_function_names: &[String],
 ) -> Vec<PythonCall> {
+    let fn_index = PythonProjectFnIndex::from_names(project_function_names);
+    extract_python_calls_indexed(source, file_path, &fn_index)
+}
+
+#[cfg(feature = "tree-sitter-python")]
+pub fn extract_python_calls_indexed(
+    source: &str,
+    file_path: &str,
+    fn_index: &PythonProjectFnIndex,
+) -> Vec<PythonCall> {
     let mut parser = match super::try_init_python_parser() {
         Some(p) => p,
         None => return vec![],
@@ -274,7 +320,7 @@ pub fn extract_python_calls(
         &root,
         source_bytes,
         file_path,
-        project_function_names,
+        fn_index,
         &mut scope,
         &mut calls,
     );
@@ -286,7 +332,7 @@ fn collect_calls(
     node: &tree_sitter::Node,
     source: &[u8],
     file_path: &str,
-    project_fn_names: &[String],
+    fn_index: &PythonProjectFnIndex,
     scope: &mut CallScope,
     calls: &mut Vec<PythonCall>,
 ) {
@@ -297,10 +343,10 @@ fn collect_calls(
             for child in node.children(&mut cursor) {
                 match child.kind() {
                     "decorator" => {
-                        collect_calls(&child, source, file_path, project_fn_names, scope, calls);
+                        collect_calls(&child, source, file_path, fn_index, scope, calls);
                     }
                     "function_definition" | "class_definition" => {
-                        collect_calls(&child, source, file_path, project_fn_names, scope, calls);
+                        collect_calls(&child, source, file_path, fn_index, scope, calls);
                     }
                     _ => {}
                 }
@@ -310,14 +356,7 @@ fn collect_calls(
         "class_definition" => {
             // 基类列表在外层作用域求值；类体清空 caller_qualified 并压入类名。
             if let Some(superclasses) = node.child_by_field_name("superclasses") {
-                collect_calls(
-                    &superclasses,
-                    source,
-                    file_path,
-                    project_fn_names,
-                    scope,
-                    calls,
-                );
+                collect_calls(&superclasses, source, file_path, fn_index, scope, calls);
             }
             let class_name = node
                 .child_by_field_name("name")
@@ -327,7 +366,7 @@ fn collect_calls(
             let prev_hints = std::mem::take(&mut scope.receiver_types);
             scope.class_stack.push(class_name);
             if let Some(body) = node.child_by_field_name("body") {
-                collect_calls(&body, source, file_path, project_fn_names, scope, calls);
+                collect_calls(&body, source, file_path, fn_index, scope, calls);
             }
             scope.class_stack.pop();
             scope.caller_qualified = prev_caller;
@@ -337,7 +376,7 @@ fn collect_calls(
         "function_definition" => {
             // 参数默认值表达式在外层作用域求值。
             if let Some(params) = node.child_by_field_name("parameters") {
-                walk_parameter_defaults(&params, source, file_path, project_fn_names, scope, calls);
+                walk_parameter_defaults(&params, source, file_path, fn_index, scope, calls);
             }
 
             let fn_name = node
@@ -362,16 +401,14 @@ fn collect_calls(
                 apply_local_constructor_hints(&body, source, &mut next_hints);
                 let prev_caller = std::mem::replace(&mut scope.caller_qualified, next_caller);
                 let prev_hints = std::mem::replace(&mut scope.receiver_types, next_hints);
-                collect_calls(&body, source, file_path, project_fn_names, scope, calls);
+                collect_calls(&body, source, file_path, fn_index, scope, calls);
                 scope.caller_qualified = prev_caller;
                 scope.receiver_types = prev_hints;
             }
             return;
         }
         "call" => {
-            if let Some(call_info) =
-                extract_call_info(node, source, file_path, project_fn_names, scope)
-            {
+            if let Some(call_info) = extract_call_info(node, source, file_path, fn_index, scope) {
                 calls.push(call_info);
             }
         }
@@ -380,7 +417,7 @@ fn collect_calls(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_calls(&child, source, file_path, project_fn_names, scope, calls);
+        collect_calls(&child, source, file_path, fn_index, scope, calls);
     }
 }
 
@@ -389,7 +426,7 @@ fn walk_parameter_defaults(
     params: &tree_sitter::Node,
     source: &[u8],
     file_path: &str,
-    project_fn_names: &[String],
+    fn_index: &PythonProjectFnIndex,
     scope: &mut CallScope,
     calls: &mut Vec<PythonCall>,
 ) {
@@ -400,7 +437,7 @@ fn walk_parameter_defaults(
             "default_parameter" | "typed_default_parameter"
         ) {
             if let Some(value) = child.child_by_field_name("value") {
-                collect_calls(&value, source, file_path, project_fn_names, scope, calls);
+                collect_calls(&value, source, file_path, fn_index, scope, calls);
             }
         }
     }
@@ -620,7 +657,7 @@ fn extract_call_info(
     node: &tree_sitter::Node,
     source: &[u8],
     file_path: &str,
-    project_fn_names: &[String],
+    fn_index: &PythonProjectFnIndex,
     scope: &CallScope,
 ) -> Option<PythonCall> {
     let func_node = node.child_by_field_name("function")?;
@@ -632,11 +669,11 @@ fn extract_call_info(
         "identifier" => {
             let name = slice_text(&func_node, source);
             // 若项目本身未定义同名函数，直接丢弃 Python 内置调用以消除噪音。
-            if is_python_builtin(&name) && !project_fn_names.iter().any(|f| f == &name) {
+            let is_project_fn = fn_index.contains_exact(&name);
+            if is_python_builtin(&name) && !is_project_fn {
                 return None;
             }
 
-            let is_project_fn = project_fn_names.iter().any(|f| f == &name);
             let (confidence, reason) = if is_project_fn {
                 (
                     0.90,
@@ -691,9 +728,9 @@ fn extract_call_info(
                 format!("{recv}.{method}")
             };
 
-            let is_project_fn = project_fn_names
-                .iter()
-                .any(|n| n == &qualified || n == &method || n.ends_with(&format!(".{method}")));
+            let is_project_fn = fn_index.contains_exact(&qualified)
+                || fn_index.contains_exact(&method)
+                || fn_index.contains_method(&method);
 
             let (confidence, reason) = if is_project_fn {
                 (0.80, "module-qualified-project-call".to_string())

@@ -34,13 +34,13 @@ pub mod project;
 pub use compile_commands::{load_compile_commands, CompileCommandDb, CompileCommandEntry};
 #[cfg(feature = "tree-sitter-cpp")]
 pub use extractors::{
-    extract_cpp_calls, extract_cpp_calls_from_root, extract_cpp_file_base, extract_cpp_includes,
-    extract_cpp_includes_from_root, extract_cpp_symbols, extract_cpp_symbols_from_root,
-    CppBaseExtraction,
+    extract_cpp_calls, extract_cpp_calls_from_root, extract_cpp_calls_from_root_indexed,
+    extract_cpp_file_base, extract_cpp_includes, extract_cpp_includes_from_root,
+    extract_cpp_symbols, extract_cpp_symbols_from_root, CppBaseExtraction,
 };
 pub use extractors::{
     is_cpp_parser_available, is_cpp_stdlib_or_builtin, CppCall, CppInclude, CppIncludeKind,
-    CppSymbol, CppSymbolKind, CppVisibility,
+    CppProjectFnIndex, CppSymbol, CppSymbolKind, CppVisibility,
 };
 pub use graph::{build_cpp_graph, CppEdgeKind, CppGraphOutput, CppNodeKind};
 pub use include_resolution::{CppIncludeResolver, CppResolvedInclude, CppResolvedIncludeKind};

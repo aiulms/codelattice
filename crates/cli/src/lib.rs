@@ -4645,8 +4645,9 @@ fn run_cpp_analysis_with_trace(
         .collect();
     let function_index_ms = elapsed_ms(stage_start);
 
-    // 4. Extract calls per file
+    // 4. Extract calls per file (O(1) 项目函数名哈希索引，避免大型 C++ 仓 O(N^2) 退化)
     let stage_start = std::time::Instant::now();
+    let project_fn_index = gitnexus_cpp::CppProjectFnIndex::from_names(&project_fn_names);
     let mut calls_by_file: BTreeMap<std::path::PathBuf, Vec<gitnexus_cpp::CppCall>> =
         BTreeMap::new();
     // tree_sitter::Tree 为 Send（非 Sync），使用 into_par_iter 转移所有权并行提取调用。
@@ -4656,11 +4657,11 @@ fn run_cpp_analysis_with_trace(
             let rel = file.strip_prefix(root).unwrap_or(&file);
             let rel_path = rel.to_string_lossy();
             let root_node = tree.root_node();
-            let calls = gitnexus_cpp::extract_cpp_calls_from_root(
+            let calls = gitnexus_cpp::extract_cpp_calls_from_root_indexed(
                 &root_node,
                 &source,
                 &rel_path,
-                &project_fn_names,
+                &project_fn_index,
             );
             if calls.is_empty() {
                 None
@@ -4893,8 +4894,9 @@ fn run_python_analysis_with_trace(
         .collect();
     let function_index_ms = elapsed_ms(stage_start);
 
-    // 4. Extract calls per file
+    // 4. Extract calls per file (O(1) 哈希索引查询，避免大仓 O(N^2) 扫描)
     let stage_start = std::time::Instant::now();
+    let project_fn_index = gitnexus_python::PythonProjectFnIndex::from_names(&project_fn_names);
     let mut calls_by_file: BTreeMap<std::path::PathBuf, Vec<gitnexus_python::PythonCall>> =
         BTreeMap::new();
     let call_entries = source_by_file
@@ -4905,8 +4907,11 @@ fn run_python_analysis_with_trace(
                 .unwrap_or(file)
                 .to_string_lossy()
                 .to_string();
-            let calls =
-                gitnexus_python::extract_python_calls(&source, &rel_path, &project_fn_names);
+            let calls = gitnexus_python::extract_python_calls_indexed(
+                &source,
+                &rel_path,
+                &project_fn_index,
+            );
             if calls.is_empty() {
                 None
             } else {

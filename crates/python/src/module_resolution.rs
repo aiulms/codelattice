@@ -392,7 +392,8 @@ impl PythonModuleIndex {
 fn detect_package_roots(project_root: &Path, source_files: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
 
-    // Check for src-layout: project_root/src/ contains dirs with __init__.py
+    // 混合布局（如项目根目录有主包 mtkclient/，而 src/ 下另有子包 __init__.py）时，
+    // 优先匹配 src/，同时保留 project_root 作为兜底，避免根级主包全部隐身。
     let src_dir = project_root.join("src");
     if src_dir.is_dir() {
         let has_package_in_src = source_files.iter().any(|f| {
@@ -400,11 +401,10 @@ fn detect_package_roots(project_root: &Path, source_files: &[PathBuf]) -> Vec<Pa
         });
         if has_package_in_src {
             roots.push(src_dir);
-            return roots; // src-layout takes priority
         }
     }
 
-    // Flat-layout: project root is the package root
+    // Flat-layout / fallback: project root is always kept after src/ if present.
     roots.push(project_root.to_path_buf());
     roots
 }

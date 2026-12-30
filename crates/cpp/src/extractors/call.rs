@@ -6,6 +6,53 @@
 
 #[cfg(feature = "tree-sitter-cpp")]
 use std::collections::HashMap;
+use std::collections::HashSet;
+
+/// 项目函数/方法名 O(1) 查询索引，避免大型 C++ 仓库（如 Flutter）退化为 O(N^2) 扫描。
+#[derive(Debug, Default, Clone)]
+pub struct CppProjectFnIndex {
+    exact: HashSet<String>,
+    suffixes: HashSet<String>,
+}
+
+impl CppProjectFnIndex {
+    pub fn from_names(names: &[String]) -> Self {
+        let mut exact = HashSet::with_capacity(names.len());
+        let mut suffixes = HashSet::with_capacity(names.len());
+        for name in names {
+            exact.insert(name.clone());
+            if let Some(leaf) = name.rsplit("::").next() {
+                suffixes.insert(leaf.to_string());
+            }
+        }
+        Self { exact, suffixes }
+    }
+
+    pub fn contains_exact(&self, name: &str) -> bool {
+        self.exact.contains(name)
+    }
+
+    pub fn contains_suffix(&self, leaf: &str) -> bool {
+        self.suffixes.contains(leaf)
+    }
+}
+
+/// 过滤 C++ 强制类型转换与标准转发/智能指针工厂模板函数，防止误报为未解析调用。
+#[cfg(feature = "tree-sitter-cpp")]
+fn is_cpp_cast_or_utility(name: &str) -> bool {
+    matches!(
+        name,
+        "static_cast"
+            | "reinterpret_cast"
+            | "const_cast"
+            | "dynamic_cast"
+            | "bit_cast"
+            | "move"
+            | "forward"
+            | "make_unique"
+            | "make_shared"
+    )
+}
 
 /// A call extracted from a C++ source file.
 #[derive(Debug, Clone, PartialEq)]
@@ -130,12 +177,33 @@ impl CallScope {
     }
 }
 
+#[cfg(not(feature = "tree-sitter-cpp"))]
+pub fn extract_cpp_calls_from_root_indexed(
+    _root: &(),
+    _source: &str,
+    _file_path: &str,
+    _fn_index: &CppProjectFnIndex,
+) -> Vec<CppCall> {
+    vec![]
+}
+
 #[cfg(feature = "tree-sitter-cpp")]
 pub fn extract_cpp_calls_from_root(
     root: &tree_sitter::Node,
     source: &str,
     file_path: &str,
     project_function_names: &[String],
+) -> Vec<CppCall> {
+    let fn_index = CppProjectFnIndex::from_names(project_function_names);
+    extract_cpp_calls_from_root_indexed(root, source, file_path, &fn_index)
+}
+
+#[cfg(feature = "tree-sitter-cpp")]
+pub fn extract_cpp_calls_from_root_indexed(
+    root: &tree_sitter::Node,
+    source: &str,
+    file_path: &str,
+    fn_index: &CppProjectFnIndex,
 ) -> Vec<CppCall> {
     let source_bytes = source.as_bytes();
     let mut calls = Vec::new();
@@ -151,7 +219,7 @@ pub fn extract_cpp_calls_from_root(
         root,
         source_bytes,
         file_path,
-        project_function_names,
+        fn_index,
         &mut scope,
         &mut calls,
     );
@@ -163,7 +231,7 @@ fn collect_calls(
     node: &tree_sitter::Node,
     source: &[u8],
     file_path: &str,
-    project_fn_names: &[String],
+    fn_index: &CppProjectFnIndex,
     scope: &mut CallScope,
     calls: &mut Vec<CppCall>,
 ) {
@@ -186,7 +254,7 @@ fn collect_calls(
             let prev_using_len = scope.using_namespaces.len();
             scope.namespace_stack.push(ns_name);
             if let Some(body) = node.child_by_field_name("body") {
-                collect_calls(&body, source, file_path, project_fn_names, scope, calls);
+                collect_calls(&body, source, file_path, fn_index, scope, calls);
             }
             scope.namespace_stack.pop();
             scope.using_namespaces.truncate(prev_using_len);
@@ -200,7 +268,7 @@ fn collect_calls(
                 scope.class_stack.push(cn.clone());
             }
             if let Some(body) = node.child_by_field_name("body") {
-                collect_calls(&body, source, file_path, project_fn_names, scope, calls);
+                collect_calls(&body, source, file_path, fn_index, scope, calls);
             }
             if cls_name.is_some() {
                 scope.class_stack.pop();
@@ -218,7 +286,7 @@ fn collect_calls(
                 let prev_caller = std::mem::replace(&mut scope.caller_qualified, next_caller);
                 let prev_class = std::mem::replace(&mut scope.caller_class, next_class);
                 let prev_vars = std::mem::replace(&mut scope.local_var_types, next_vars);
-                collect_calls(&body, source, file_path, project_fn_names, scope, calls);
+                collect_calls(&body, source, file_path, fn_index, scope, calls);
                 scope.caller_qualified = prev_caller;
                 scope.caller_class = prev_class;
                 scope.local_var_types = prev_vars;
@@ -226,9 +294,7 @@ fn collect_calls(
             return;
         }
         "call_expression" => {
-            if let Some(call_info) =
-                extract_call_info(node, source, file_path, project_fn_names, scope)
-            {
+            if let Some(call_info) = extract_call_info(node, source, file_path, fn_index, scope) {
                 calls.push(call_info);
             }
         }
@@ -237,7 +303,7 @@ fn collect_calls(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_calls(&child, source, file_path, project_fn_names, scope, calls);
+        collect_calls(&child, source, file_path, fn_index, scope, calls);
     }
 }
 
@@ -477,7 +543,7 @@ fn extract_call_info(
     node: &tree_sitter::Node,
     source: &[u8],
     file_path: &str,
-    project_fn_names: &[String],
+    fn_index: &CppProjectFnIndex,
     scope: &CallScope,
 ) -> Option<CppCall> {
     let func_node = node
@@ -488,10 +554,8 @@ fn extract_call_info(
     match func_node.kind() {
         "identifier" => {
             let name = text_of_node(&func_node, source);
-            let is_project_fn = project_fn_names.iter().any(|f| f == &name);
-            let matches_suffix = project_fn_names
-                .iter()
-                .any(|f| f.ends_with(&format!("::{name}")));
+            let is_project_fn = fn_index.contains_exact(&name);
+            let matches_suffix = fn_index.contains_suffix(&name);
             // 跳过明显标准库/内建函数，保留其余自由调用交由 graph_calls 做精确作用域与头文件解析。
             if !is_project_fn && !matches_suffix && is_cpp_stdlib_or_builtin(&name) {
                 return None;
@@ -526,9 +590,13 @@ fn extract_call_info(
             let full_name = text_of_node(&func_node, source);
             let method_name = full_name.rsplit("::").next().unwrap_or("").to_string();
 
-            let matches_project = project_fn_names
-                .iter()
-                .any(|f| f == &full_name || f.ends_with(&format!("::{method_name}")));
+            // 忽略 std::move / std::forward / std::make_unique / std::*_cast 等语法/工具辅助。
+            if full_name.starts_with("std::") && is_cpp_cast_or_utility(&method_name) {
+                return None;
+            }
+
+            let matches_project =
+                fn_index.contains_exact(&full_name) || fn_index.contains_suffix(&method_name);
 
             let (confidence, reason) = if matches_project {
                 (0.80, "qualified-project-function-call".to_string())
@@ -554,6 +622,12 @@ fn extract_call_info(
 
         "template_function" | "template_method" => {
             let name = text_of_node(&func_node, source);
+            let base = name.split('<').next().unwrap_or(&name).trim();
+            let leaf = base.rsplit("::").next().unwrap_or(base).trim();
+            // 强制类型转换操作符与智能指针工厂不是可解析业务调用，直接过滤。
+            if is_cpp_cast_or_utility(leaf) {
+                return None;
+            }
             Some(CppCall {
                 callee_name: name,
                 callee_qualified: None,

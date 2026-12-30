@@ -54,14 +54,19 @@ pub(super) fn extract_js_references_from_root(
 #[cfg(feature = "tree-sitter-javascript")]
 fn collect_refs(node: &tree_sitter::Node, source: &str, refs: &mut Vec<JsReference>) {
     if node.kind() == "call_expression" {
-        if let Some(callee) = node.child(0) {
-            let name = callee_name(&callee, source);
-            if !name.is_empty() {
-                refs.push(JsReference {
-                    name,
-                    kind: JsReferenceKind::Call,
-                    line: node.start_position().row + 1,
-                });
+        if let Some(callee) = node
+            .child_by_field_name("function")
+            .or_else(|| node.child(0))
+        {
+            if callee.kind() != "import" {
+                let name = callee_name(&callee, source);
+                if !name.is_empty() && name != "import" {
+                    refs.push(JsReference {
+                        name,
+                        kind: JsReferenceKind::Call,
+                        line: node.start_position().row + 1,
+                    });
+                }
             }
         }
     }
@@ -73,18 +78,27 @@ fn collect_refs(node: &tree_sitter::Node, source: &str, refs: &mut Vec<JsReferen
 #[cfg(feature = "tree-sitter-javascript")]
 fn callee_name(node: &tree_sitter::Node, source: &str) -> String {
     match node.kind() {
-        "identifier" => source[node.byte_range()].to_string(),
+        "import" => String::new(),
+        "identifier" | "this" | "super" => source[node.byte_range()].trim().to_string(),
+        "await_expression" | "parenthesized_expression" => node
+            .child_by_field_name("expression")
+            .or_else(|| node.named_child(0))
+            .map(|inner| callee_name(&inner, source))
+            .unwrap_or_default(),
+        // 按字段取 object/property，修复可选链 `obj?.method()` 时 child(2) 错位。
         "member_expression" => {
             let obj = node
-                .child(0)
-                .map(|n| source[n.byte_range()].to_string())
+                .child_by_field_name("object")
+                .map(|n| callee_name(&n, source))
                 .unwrap_or_default();
             let prop = node
-                .child(2)
-                .map(|n| source[n.byte_range()].to_string())
+                .child_by_field_name("property")
+                .map(|n| source[n.byte_range()].trim().to_string())
                 .unwrap_or_default();
             if obj.is_empty() {
                 prop
+            } else if prop.is_empty() {
+                obj
             } else {
                 format!("{obj}.{prop}")
             }

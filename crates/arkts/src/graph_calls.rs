@@ -59,6 +59,39 @@ enum ArkTsCallResolution {
     Unresolved,
 }
 
+fn is_arkts_or_js_bare_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "String"
+            | "Number"
+            | "Boolean"
+            | "Array"
+            | "Object"
+            | "Error"
+            | "TypeError"
+            | "RangeError"
+            | "Map"
+            | "Set"
+            | "WeakMap"
+            | "WeakSet"
+            | "RegExp"
+            | "Promise"
+            | "Date"
+            | "Symbol"
+            | "BigInt"
+            | "parseInt"
+            | "parseFloat"
+            | "isNaN"
+            | "isFinite"
+            | "setTimeout"
+            | "setInterval"
+            | "clearTimeout"
+            | "clearInterval"
+            | "encodeURIComponent"
+            | "decodeURIComponent"
+    )
+}
+
 fn is_arkts_or_js_stdlib_prefix(callee: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "console.",
@@ -314,6 +347,7 @@ pub(crate) fn append_arkts_call_edges(
                 || raw_name.starts_with('.')
                 || is_arkui_builtin_component(raw_name)
                 || is_arkts_or_js_stdlib_prefix(raw_name)
+                || is_arkts_or_js_bare_builtin(raw_name)
             {
                 continue;
             }

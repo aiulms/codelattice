@@ -3,8 +3,10 @@ pub mod include;
 pub mod symbol;
 
 #[cfg(feature = "tree-sitter-cpp")]
-pub use call::{extract_cpp_calls, extract_cpp_calls_from_root};
-pub use call::{is_cpp_stdlib_or_builtin, CppCall};
+pub use call::{
+    extract_cpp_calls, extract_cpp_calls_from_root, extract_cpp_calls_from_root_indexed,
+};
+pub use call::{is_cpp_stdlib_or_builtin, CppCall, CppProjectFnIndex};
 #[cfg(feature = "tree-sitter-cpp")]
 pub use include::{extract_cpp_includes, extract_cpp_includes_from_root};
 pub use include::{CppInclude, CppIncludeKind};

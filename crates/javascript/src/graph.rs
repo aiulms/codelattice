@@ -740,6 +740,11 @@ fn is_js_builtin_or_stdlib_call(callee: &str) -> bool {
         "document.",
         "globalThis.",
         "Buffer.",
+        "hilog.",
+        "router.",
+        "AppStorage.",
+        "LocalStorage.",
+        "PersistentStorage.",
     ];
     if PREFIXES.iter().any(|p| callee.starts_with(p)) {
         return true;
@@ -777,6 +782,39 @@ fn is_js_builtin_or_stdlib_call(callee: &str) -> bool {
             | "decodeURIComponent"
             | "atob"
             | "btoa"
+            | "URLSearchParams"
+            | "URL"
+            | "Headers"
+            | "Request"
+            | "Response"
+            | "FormData"
+            | "AbortController"
+            | "TextEncoder"
+            | "TextDecoder"
+            | "Blob"
+            | "File"
+            | "Uint8Array"
+            | "Int32Array"
+            | "ArrayBuffer"
+            | "DataView"
+            | "structuredClone"
+            | "queueMicrotask"
+            | "requestAnimationFrame"
+            | "cancelAnimationFrame"
+            | "useState"
+            | "useEffect"
+            | "useCallback"
+            | "useMemo"
+            | "useRef"
+            | "useContext"
+            | "useReducer"
+            | "useLayoutEffect"
+            | "useImperativeHandle"
+            | "useDebugValue"
+            | "useId"
+            | "useTransition"
+            | "useDeferredValue"
+            | "useSyncExternalStore"
     ) {
         return true;
     }
