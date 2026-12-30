@@ -19,13 +19,41 @@ pub(crate) fn facade_language_runtime_capabilities(language: &str) -> Value {
         .as_str()
     {
         "rust" => (true, true, true, true, "detailed"),
-        "typescript" | "javascript" | "python" | "c" | "cpp" | "arkts" | "shell" => {
-            (true, true, false, true, "stage")
-        }
+        "typescript" => (
+            true,
+            true,
+            cfg!(feature = "tree-sitter-typescript"),
+            true,
+            "stage",
+        ),
+        "javascript" => (
+            true,
+            true,
+            cfg!(feature = "tree-sitter-javascript"),
+            true,
+            "stage",
+        ),
+        "python" => (
+            true,
+            true,
+            cfg!(feature = "tree-sitter-python"),
+            true,
+            "stage",
+        ),
+        "c" => (true, true, cfg!(feature = "tree-sitter-c"), true, "stage"),
+        "cpp" => (true, true, cfg!(feature = "tree-sitter-cpp"), true, "stage"),
+        "arkts" => (
+            true,
+            true,
+            cfg!(feature = "tree-sitter-arkts"),
+            true,
+            "stage",
+        ),
+        "shell" => (true, true, false, true, "stage"),
         // ObjC 支持符号级增量 overlay；消息边不重算（由 completeness 声明）。
         "objc" if cfg!(feature = "tree-sitter-objc") => (true, true, true, true, "stage"),
         "objc" => (false, false, false, false, "none"),
-        "go" if cfg!(feature = "tree-sitter-go") => (true, true, false, true, "stage"),
+        "go" if cfg!(feature = "tree-sitter-go") => (true, true, true, true, "stage"),
         "go" => (false, false, false, false, "none"),
         "cangjie" if cfg!(feature = "tree-sitter-cangjie") => (true, true, false, true, "stage"),
         "cangjie" => (false, false, false, false, "none"),
