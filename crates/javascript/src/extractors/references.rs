@@ -69,6 +69,27 @@ fn collect_refs(node: &tree_sitter::Node, source: &str, refs: &mut Vec<JsReferen
                 }
             }
         }
+    } else if matches!(
+        node.kind(),
+        "jsx_opening_element" | "jsx_self_closing_element"
+    ) {
+        // 仅提取首字母大写的 JSX 自定义组件渲染边，跳过 HTML 原生标签。
+        if let Some(tag_node) = node.child_by_field_name("name") {
+            let tag = source[tag_node.byte_range()].trim();
+            let first_seg = tag.split('.').next().unwrap_or(tag);
+            let is_component = first_seg
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase())
+                && !matches!(tag, "React.Fragment" | "Fragment");
+            if is_component {
+                refs.push(JsReference {
+                    name: tag.to_string(),
+                    kind: JsReferenceKind::Call,
+                    line: node.start_position().row + 1,
+                });
+            }
+        }
     }
     for i in 0..node.child_count() {
         collect_refs(&node.child(i as u32).unwrap(), source, refs);

@@ -109,6 +109,10 @@ pub struct CppSymbol {
     pub visibility: CppVisibility,
     pub storage_class: CppStorageClass,
     pub is_definition: bool,
+    /// Direct base class/struct names from `base_class_clause` (empty for non-class symbols).
+    pub base_classes: Vec<String>,
+    /// Unwrapped syntactic field type (for member fields, including `unique_ptr<T>` / `shared_ptr<T>`).
+    pub field_type: Option<String>,
 }
 
 /// Returns empty vec when tree-sitter-cpp feature is disabled.
@@ -181,6 +185,8 @@ fn collect_symbols(
                     visibility: CppVisibility::Default,
                     storage_class: CppStorageClass::Default,
                     is_definition: true,
+                    base_classes: vec![],
+                    field_type: None,
                 });
             } else {
                 // 匿名命名空间压入占位标记，保证出栈配对且不破坏外层命名空间栈。
@@ -228,6 +234,7 @@ fn collect_symbols(
 
                 let class_name_ref = &class_name;
                 let qualified = qualified_name(namespace_stack, &[class_name_ref]);
+                let base_classes = extract_base_classes(node, source);
                 symbols.push(CppSymbol {
                     kind: if is_class {
                         CppSymbolKind::Class
@@ -246,6 +253,8 @@ fn collect_symbols(
                     visibility: CppVisibility::Default,
                     storage_class: CppStorageClass::Default,
                     is_definition: true,
+                    base_classes,
+                    field_type: None,
                 });
             }
 
@@ -500,6 +509,8 @@ fn extract_free_function(
                     visibility: CppVisibility::Default,
                     storage_class: storage,
                     is_definition: true,
+                    base_classes: vec![],
+                    field_type: None,
                 });
                 return;
             }
@@ -529,6 +540,8 @@ fn extract_free_function(
         visibility: CppVisibility::Default,
         storage_class: storage,
         is_definition,
+        base_classes: vec![],
+        field_type: None,
     });
 }
 
@@ -582,6 +595,8 @@ fn extract_method_or_function(
         visibility,
         storage_class: storage,
         is_definition,
+        base_classes: vec![],
+        field_type: None,
     });
 }
 
@@ -617,6 +632,8 @@ fn extract_constructor(
         visibility,
         storage_class: CppStorageClass::Default,
         is_definition: is_def,
+        base_classes: vec![],
+        field_type: None,
     });
 }
 
@@ -652,6 +669,8 @@ fn extract_destructor(
         visibility,
         storage_class: CppStorageClass::Default,
         is_definition: is_def,
+        base_classes: vec![],
+        field_type: None,
     });
 }
 
@@ -718,13 +737,10 @@ fn extract_field_declaration(
     class_stack: &[ClassContext],
     visibility: CppVisibility,
 ) {
-    // Only extract static fields as symbols
     let text = text_of(node, source);
-    if !text.contains("static") {
-        return;
-    }
+    let is_static = text.contains("static");
 
-    // Try to find the identifier
+    // 尝试提取字段名与解包后的显式类型（非 static 成员仅在含类型提示时记录，供跨文件 `field_->method()` 消歧）。
     let name = node
         .child_by_field_name("declarator")
         .and_then(|d| find_leaf_identifier(&d, source))
@@ -734,7 +750,15 @@ fn extract_field_declaration(
         return;
     }
 
+    let field_type = extract_unwrapped_cpp_field_type(node, source);
+    if !is_static && field_type.is_none() {
+        return;
+    }
+
     let class_name = class_stack.last().map(|c| c.name.clone());
+    let parent_qname = class_name
+        .as_ref()
+        .map(|cn| qualified_name(namespace_stack, &[cn]));
     let qualified = if let Some(ref cn) = class_name {
         qualified_name(namespace_stack, &[cn, &name])
     } else {
@@ -744,14 +768,146 @@ fn extract_field_declaration(
     symbols.push(CppSymbol {
         kind: CppSymbolKind::GlobalVariable,
         name,
-        qualified_name: qualified.clone(),
-        parent_name: class_name,
+        qualified_name: qualified,
+        parent_name: parent_qname,
         start_line: node.start_position().row + 1,
         end_line: node.end_position().row + 1,
         visibility,
-        storage_class: CppStorageClass::Static,
-        is_definition: true,
+        storage_class: if is_static {
+            CppStorageClass::Static
+        } else {
+            CppStorageClass::Default
+        },
+        is_definition: is_static,
+        base_classes: vec![],
+        field_type,
     });
+}
+
+#[cfg(feature = "tree-sitter-cpp")]
+fn extract_base_classes(node: &tree_sitter::Node, source: &[u8]) -> Vec<String> {
+    let mut bases = Vec::new();
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() != "base_class_clause" {
+            continue;
+        }
+        let mut b_cursor = child.walk();
+        for item in child.named_children(&mut b_cursor) {
+            if matches!(
+                item.kind(),
+                "access_specifier" | "virtual" | "type_qualifier"
+            ) {
+                continue;
+            }
+            if let Some(name) = unwrap_cpp_type_node(&item, source) {
+                if !bases.contains(&name) {
+                    bases.push(name);
+                }
+            }
+        }
+    }
+    bases
+}
+
+#[cfg(feature = "tree-sitter-cpp")]
+fn extract_unwrapped_cpp_field_type(node: &tree_sitter::Node, source: &[u8]) -> Option<String> {
+    let ty_node = node.child_by_field_name("type")?;
+    unwrap_cpp_type_node(&ty_node, source)
+}
+
+#[cfg(feature = "tree-sitter-cpp")]
+fn is_ignored_cpp_primitive(leaf: &str) -> bool {
+    matches!(
+        leaf,
+        "auto"
+            | "int"
+            | "double"
+            | "float"
+            | "bool"
+            | "char"
+            | "void"
+            | "size_t"
+            | "long"
+            | "short"
+            | "unsigned"
+            | "signed"
+            | "string"
+            | "uint8_t"
+            | "uint16_t"
+            | "uint32_t"
+            | "uint64_t"
+            | "int8_t"
+            | "int16_t"
+            | "int32_t"
+            | "int64_t"
+    )
+}
+
+#[cfg(feature = "tree-sitter-cpp")]
+pub(crate) fn unwrap_cpp_type_node(node: &tree_sitter::Node, source: &[u8]) -> Option<String> {
+    match node.kind() {
+        "qualified_identifier" => {
+            // `std::unique_ptr<Worker>` 在 tree-sitter-cpp 中为 qualified_identifier 包裹 template_type。
+            if let Some(name_node) = node.child_by_field_name("name") {
+                if name_node.kind() == "template_type" {
+                    return unwrap_cpp_type_node(&name_node, source);
+                }
+            }
+            let ty = text_of(node, source);
+            let leaf = ty.rsplit("::").next().unwrap_or(&ty);
+            if ty.is_empty() || is_ignored_cpp_primitive(leaf) {
+                None
+            } else {
+                Some(ty)
+            }
+        }
+        "type_identifier" => {
+            let ty = text_of(node, source);
+            let leaf = ty.rsplit("::").next().unwrap_or(&ty);
+            if ty.is_empty() || is_ignored_cpp_primitive(leaf) {
+                None
+            } else {
+                Some(ty)
+            }
+        }
+        "template_type" => {
+            let name_node = node.child_by_field_name("name")?;
+            let wrapper = text_of(&name_node, source);
+            let leaf = wrapper.rsplit("::").next().unwrap_or(&wrapper);
+            // 仅解包常见智能指针 / 可选包装类型，不做完整模板实例化。
+            if matches!(
+                leaf,
+                "unique_ptr"
+                    | "shared_ptr"
+                    | "weak_ptr"
+                    | "optional"
+                    | "RefPtr"
+                    | "sk_sp"
+                    | "StatusOr"
+                    | "scoped_refptr"
+                    | "observer_ptr"
+                    | "auto_ptr"
+            ) {
+                let args = node.child_by_field_name("arguments")?;
+                let mut cursor = args.walk();
+                for arg in args.named_children(&mut cursor) {
+                    if arg.kind() == "type_descriptor" {
+                        if let Some(ty) = arg.child_by_field_name("type") {
+                            return unwrap_cpp_type_node(&ty, source);
+                        }
+                    }
+                    if let Some(inner) = unwrap_cpp_type_node(&arg, source) {
+                        return Some(inner);
+                    }
+                }
+                None
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 #[cfg(feature = "tree-sitter-cpp")]
@@ -808,6 +964,8 @@ fn extract_enum(
         visibility: CppVisibility::Default,
         storage_class: CppStorageClass::Default,
         is_definition: true,
+        base_classes: vec![],
+        field_type: None,
     });
 }
 
@@ -854,6 +1012,8 @@ fn extract_typedef(
         visibility: CppVisibility::Default,
         storage_class: CppStorageClass::Default,
         is_definition: true,
+        base_classes: vec![],
+        field_type: None,
     });
 }
 
@@ -902,6 +1062,8 @@ fn extract_using(
         visibility: CppVisibility::Default,
         storage_class: CppStorageClass::Default,
         is_definition: true,
+        base_classes: vec![],
+        field_type: None,
     });
 }
 
@@ -926,6 +1088,8 @@ fn extract_macro(node: &tree_sitter::Node, source: &[u8], symbols: &mut Vec<CppS
         visibility: CppVisibility::Default,
         storage_class: CppStorageClass::Default,
         is_definition: true,
+        base_classes: vec![],
+        field_type: None,
     });
 }
 

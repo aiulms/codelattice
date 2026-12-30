@@ -326,7 +326,7 @@ pub fn augment_graph_with_arkts_full(
     }
 
     // 3. ArkTS 组件 / @Builder / 生命周期调用边解析
-    append_arkts_call_edges(base, references_by_file);
+    append_arkts_call_edges(base, components_by_file, references_by_file);
 
     // 4. 边三元组去重，确保 duplicate_edges == 0。
     let mut seen_edges: HashSet<(TsEdgeKind, Option<String>, String)> = HashSet::new();

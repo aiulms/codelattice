@@ -331,4 +331,104 @@ void caller_b(int unknown_obj) {
             );
         }
     }
+
+    #[test]
+    fn cpp_layer2_cast_filter_smart_ptr_field_and_inheritance() {
+        let dir = temp_project("layer2");
+        std::fs::write(dir.join("CMakeLists.txt"), "project(demo)\n").unwrap();
+        std::fs::write(
+            dir.join("types.hpp"),
+            r#"#include <memory>
+
+class BaseWorker {
+public:
+    void base_run();
+};
+
+class Worker : public BaseWorker {
+public:
+    void work();
+};
+
+class Rival {
+public:
+    void work();
+    void get();
+};
+
+class Host {
+public:
+    std::shared_ptr<Worker> worker_;
+    void dispatch();
+};
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("impl.cpp"),
+            r#"#include "types.hpp"
+
+void BaseWorker::base_run() {}
+void Worker::work() { this->base_run(); }
+void Rival::work() {}
+void Rival::get() {}
+
+void Host::dispatch() {
+    std::unique_ptr<Worker> local;
+    auto raw = reinterpret_cast<void*>(0);
+    auto n = static_cast<int>(0);
+    (void)raw;
+    (void)n;
+    local->work();
+    local.get();
+    worker_->base_run();
+}
+"#,
+        )
+        .unwrap();
+
+        let graph = analyze_cpp(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_graph_integrity(&graph);
+
+        let calls = call_pairs(&graph);
+        assert!(
+            calls.contains(&(
+                "Worker::work".to_string(),
+                "BaseWorker::base_run".to_string()
+            )),
+            "this->base_run() should resolve through inheritance: {calls:?}"
+        );
+        assert!(
+            calls.contains(&("Host::dispatch".to_string(), "Worker::work".to_string())),
+            "unique_ptr<Worker>->work() should unwrap and resolve to Worker::work: {calls:?}"
+        );
+        assert!(
+            !calls.contains(&("Host::dispatch".to_string(), "Rival::work".to_string())),
+            "must not bind typed Worker call to Rival::work: {calls:?}"
+        );
+        assert!(
+            calls.contains(&("Host::dispatch".to_string(), "BaseWorker::base_run".to_string())),
+            "field shared_ptr<Worker> worker_->base_run() should resolve via header field + inheritance: {calls:?}"
+        );
+        assert!(
+            !calls.contains(&("Host::dispatch".to_string(), "Rival::get".to_string())),
+            "smart-ptr .get() must not bind to Rival::get: {calls:?}"
+        );
+
+        let dispatch = graph
+            .nodes
+            .iter()
+            .find(|n| n.properties["qualifiedName"] == "Host::dispatch")
+            .unwrap();
+        if let Some(sites) = dispatch.properties["unresolvedCalls"].as_array() {
+            for s in sites {
+                let expr = s["expression"].as_str().unwrap_or("");
+                assert!(
+                    !expr.contains("reinterpret_cast") && !expr.contains("static_cast"),
+                    "C++ cast syntax must not appear in unresolvedCalls: {sites:?}"
+                );
+            }
+        }
+    }
 }

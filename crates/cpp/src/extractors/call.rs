@@ -431,39 +431,52 @@ fn flatten_qualified_identifier(node: &tree_sitter::Node, source: &[u8], out: &m
     }
 }
 
-#[cfg(feature = "tree-sitter-cpp")]
-fn is_ignored_cpp_type(ty: &str) -> bool {
+/// 判断方法名是否为常见 C++ 智能指针或标准容器辅助方法；
+/// 仅在接收者未解析为项目类时跳过全仓盲配，避免 `engine.get()` / `vec.push_back()` 误报歧义。
+pub(crate) fn is_cpp_smart_ptr_or_container_method(name: &str) -> bool {
     matches!(
-        ty,
-        "auto"
-            | "int"
-            | "double"
-            | "float"
-            | "bool"
-            | "char"
-            | "void"
-            | "size_t"
-            | "long"
-            | "short"
-            | "unsigned"
-            | "signed"
-            | "std::string"
-            | "string"
+        name,
+        "get"
+            | "reset"
+            | "release"
+            | "swap"
+            | "push_back"
+            | "emplace_back"
+            | "pop_back"
+            | "size"
+            | "empty"
+            | "begin"
+            | "end"
+            | "cbegin"
+            | "cend"
+            | "c_str"
+            | "data"
+            | "find"
+            | "insert"
+            | "erase"
+            | "clear"
+            | "reserve"
+            | "resize"
+            | "front"
+            | "back"
+            | "at"
+            | "contains"
+            | "count"
+            | "substr"
+            | "append"
+            | "has_value"
+            | "value"
+            | "value_or"
+            | "lock"
+            | "expired"
+            | "use_count"
     )
 }
 
 #[cfg(feature = "tree-sitter-cpp")]
 fn extract_type_name(node: &tree_sitter::Node, source: &[u8]) -> Option<String> {
     let ty_node = node.child_by_field_name("type")?;
-    if !matches!(ty_node.kind(), "type_identifier" | "qualified_identifier") {
-        return None;
-    }
-    let ty = text_of_node(&ty_node, source);
-    if ty.is_empty() || is_ignored_cpp_type(&ty) {
-        None
-    } else {
-        Some(ty)
-    }
+    super::symbol::unwrap_cpp_type_node(&ty_node, source)
 }
 
 #[cfg(feature = "tree-sitter-cpp")]

@@ -271,6 +271,7 @@ struct CallScope {
     class_stack: Vec<String>,
     caller_qualified: Option<String>,
     receiver_types: HashMap<String, String>,
+    class_attr_types: Vec<HashMap<String, String>>,
 }
 
 #[cfg(feature = "tree-sitter-python")]
@@ -315,6 +316,7 @@ pub fn extract_python_calls_indexed(
         class_stack: Vec::new(),
         caller_qualified: None,
         receiver_types: HashMap::new(),
+        class_attr_types: Vec::new(),
     };
     collect_calls(
         &root,
@@ -366,7 +368,10 @@ fn collect_calls(
             let prev_hints = std::mem::take(&mut scope.receiver_types);
             scope.class_stack.push(class_name);
             if let Some(body) = node.child_by_field_name("body") {
+                let attrs = collect_class_attr_type_hints(&body, source);
+                scope.class_attr_types.push(attrs);
                 collect_calls(&body, source, file_path, fn_index, scope, calls);
+                scope.class_attr_types.pop();
             }
             scope.class_stack.pop();
             scope.caller_qualified = prev_caller;
@@ -586,6 +591,30 @@ fn scan_body_assignments(
                 }
             }
         }
+        "with_item" => {
+            // `with Client() as c:` 绑定显式构造类型，同样遵循单次赋值保守规则。
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if child.kind() == "as_pattern" {
+                    if let (Some(expr), Some(alias)) =
+                        (child.named_child(0), child.child_by_field_name("alias"))
+                    {
+                        let mut idents = Vec::new();
+                        collect_target_identifiers(&alias, source, &mut idents);
+                        for ident in &idents {
+                            *assign_counts.entry(ident.clone()).or_insert(0) += 1;
+                        }
+                        if idents.len() == 1 {
+                            if let Some(ctor) = extract_constructor_type(&expr, source) {
+                                single_ctor_hints.insert(idents[0].clone(), ctor);
+                            } else {
+                                single_ctor_hints.remove(&idents[0]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         _ => {}
     }
 
@@ -627,6 +656,144 @@ fn extract_constructor_type(rhs: &tree_sitter::Node, source: &[u8]) -> Option<St
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(feature = "tree-sitter-python")]
+fn collect_class_attr_type_hints(
+    class_body: &tree_sitter::Node,
+    source: &[u8],
+) -> HashMap<String, String> {
+    let mut hints: HashMap<String, String> = HashMap::new();
+    let mut conflicted: HashSet<String> = HashSet::new();
+
+    let mut cursor = class_body.walk();
+    for stmt in class_body.named_children(&mut cursor) {
+        match stmt.kind() {
+            "expression_statement" => {
+                if let Some(assign) = stmt.named_child(0) {
+                    if assign.kind() == "assignment" {
+                        if let Some(left) = assign.child_by_field_name("left") {
+                            if left.kind() == "identifier" {
+                                let attr = slice_text(&left, source);
+                                if let Some(ty_node) = assign.child_by_field_name("type") {
+                                    if let Some(ty) = extract_annotated_type_name(&ty_node, source)
+                                    {
+                                        insert_attr_hint(&mut hints, &mut conflicted, attr, ty);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "function_definition" | "decorated_definition" => {
+                let func = if stmt.kind() == "decorated_definition" {
+                    stmt.child_by_field_name("definition")
+                } else {
+                    Some(stmt)
+                };
+                if let Some(fn_node) = func {
+                    let is_init = fn_node
+                        .child_by_field_name("name")
+                        .is_some_and(|n| slice_text(&n, source) == "__init__");
+                    if is_init {
+                        if let Some(body) = fn_node.child_by_field_name("body") {
+                            collect_self_attr_assignments(
+                                &body,
+                                source,
+                                &mut hints,
+                                &mut conflicted,
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    hints
+}
+
+#[cfg(feature = "tree-sitter-python")]
+fn extract_annotated_type_name(node: &tree_sitter::Node, source: &[u8]) -> Option<String> {
+    let inner = match node.kind() {
+        "type" => node.named_child(0)?,
+        _ => *node,
+    };
+    if !matches!(inner.kind(), "identifier" | "attribute") {
+        return None;
+    }
+    let ty_text = slice_text(&inner, source);
+    let base_name = ty_text.rsplit('.').next().unwrap_or(&ty_text);
+    if !ty_text.is_empty() && !is_ignored_type_annotation(base_name) {
+        Some(ty_text)
+    } else {
+        None
+    }
+}
+
+#[cfg(feature = "tree-sitter-python")]
+fn insert_attr_hint(
+    hints: &mut HashMap<String, String>,
+    conflicted: &mut HashSet<String>,
+    attr: String,
+    ty: String,
+) {
+    if conflicted.contains(&attr) {
+        return;
+    }
+    match hints.get(&attr) {
+        None => {
+            hints.insert(attr, ty);
+        }
+        Some(existing) if existing == &ty => {}
+        Some(_) => {
+            // 同一类属性在 __init__ 中被赋予不同类型时保守撤除，防止误绑。
+            hints.remove(&attr);
+            conflicted.insert(attr);
+        }
+    }
+}
+
+#[cfg(feature = "tree-sitter-python")]
+fn collect_self_attr_assignments(
+    node: &tree_sitter::Node,
+    source: &[u8],
+    hints: &mut HashMap<String, String>,
+    conflicted: &mut HashSet<String>,
+) {
+    if matches!(node.kind(), "function_definition" | "class_definition") {
+        return;
+    }
+    if node.kind() == "assignment" {
+        if let Some(left) = node.child_by_field_name("left") {
+            if left.kind() == "attribute" {
+                let obj = left
+                    .child_by_field_name("object")
+                    .map(|n| slice_text(&n, source));
+                let attr = left
+                    .child_by_field_name("attribute")
+                    .map(|n| slice_text(&n, source));
+                if obj.as_deref() == Some("self") {
+                    if let Some(attr_name) = attr.filter(|s| !s.is_empty()) {
+                        let explicit = node
+                            .child_by_field_name("type")
+                            .and_then(|t| extract_annotated_type_name(&t, source));
+                        let inferred = node
+                            .child_by_field_name("right")
+                            .and_then(|r| extract_constructor_type(&r, source));
+                        if let Some(ty) = explicit.or(inferred) {
+                            insert_attr_hint(hints, conflicted, attr_name, ty);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_self_attr_assignments(&child, source, hints, conflicted);
     }
 }
 
@@ -715,12 +882,20 @@ fn extract_call_info(
                 slice_text(&obj_node, source)
             };
 
-            let receiver_type_hint =
-                if !matches!(recv.as_str(), "self" | "cls" | "super") && !recv.contains('.') {
-                    scope.receiver_types.get(&recv).cloned()
-                } else {
-                    None
-                };
+            let receiver_type_hint = if let Some(attr) =
+                recv.strip_prefix("self.").filter(|a| !a.contains('.'))
+            {
+                // 跨方法 `self.attr.method()`：查当前类 __init__/注解收集到的属性类型。
+                scope
+                    .class_attr_types
+                    .last()
+                    .and_then(|m| m.get(attr))
+                    .cloned()
+            } else if !matches!(recv.as_str(), "self" | "cls" | "super") && !recv.contains('.') {
+                scope.receiver_types.get(&recv).cloned()
+            } else {
+                None
+            };
 
             let qualified = if recv.is_empty() {
                 method.clone()

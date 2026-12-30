@@ -196,4 +196,129 @@ export function caller(svc: any): number {
             );
         }
     }
+
+    #[test]
+    fn layer2_await_generic_optional_chain_typed_receivers_inheritance_and_jsx() {
+        let dir = temp_dir("layer2");
+        let file = dir.join("view.tsx");
+        let src = r#"async function fetchJson<T>(url: string): Promise<T> {
+  return {} as T;
+}
+
+class BaseRunner {
+  baseStep(): void {}
+}
+
+class ServiceA extends BaseRunner {
+  save(): void {}
+}
+
+class ServiceB {
+  save(): void {}
+}
+
+class Controller {
+  private repo: ServiceA = new ServiceA();
+
+  async load(svc: ServiceA): Promise<void> {
+    await fetchJson<string>("/api");
+    svc?.save();
+    this.repo.save();
+    this.repo.baseStep();
+    void import("./lazy");
+  }
+}
+
+class Derived extends BaseRunner {
+  exec(): void {
+    this.baseStep();
+  }
+}
+
+function UserCard() {
+  return <div>card</div>;
+}
+
+function Page() {
+  return <div><UserCard /></div>;
+}
+"#;
+        std::fs::write(&file, src).unwrap();
+
+        let ext = extract_ts_file(src, TsLanguage::Tsx);
+        let mut syms = BTreeMap::new();
+        let mut imps = BTreeMap::new();
+        let mut refs = BTreeMap::new();
+        syms.insert(file.clone(), ext.symbols);
+        imps.insert(file.clone(), ext.imports);
+        refs.insert(file.clone(), ext.references);
+
+        let project = TsProject {
+            root: dir.clone(),
+            kind: TsProjectKind::Tsx,
+            manifest: None,
+            source_files: vec![file],
+        };
+        let graph = build_ts_graph(&project, &syms, &imps, &refs, None);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let name_of = |id: &str| {
+            graph
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .map(|n| {
+                    let name = n.properties["name"].as_str().unwrap_or("");
+                    if let Some(owner) = n.properties["ownerName"].as_str() {
+                        format!("{owner}.{name}")
+                    } else {
+                        name.to_string()
+                    }
+                })
+                .unwrap_or_default()
+        };
+
+        let calls: HashSet<(String, String)> = graph
+            .edges
+            .iter()
+            .filter(|e| e.kind == TsEdgeKind::Calls)
+            .map(|e| {
+                (
+                    name_of(e.source.as_deref().unwrap_or("")),
+                    name_of(&e.target),
+                )
+            })
+            .collect();
+
+        assert!(
+            calls.contains(&("Controller.load".to_string(), "fetchJson".to_string())),
+            "await fetchJson<string>() should resolve to fetchJson: {calls:?}"
+        );
+        assert!(
+            calls.contains(&("Controller.load".to_string(), "ServiceA.save".to_string())),
+            "typed param/field should resolve to ServiceA.save: {calls:?}"
+        );
+        assert!(
+            !calls.contains(&("Controller.load".to_string(), "ServiceB.save".to_string())),
+            "typed ServiceA must not bind to ServiceB.save: {calls:?}"
+        );
+        assert!(
+            calls.contains(&(
+                "Controller.load".to_string(),
+                "BaseRunner.baseStep".to_string()
+            )),
+            "this.repo.baseStep() should resolve through ServiceA extends BaseRunner: {calls:?}"
+        );
+        assert!(
+            calls.contains(&(
+                "Derived.exec".to_string(),
+                "BaseRunner.baseStep".to_string()
+            )),
+            "Derived.exec should inherit BaseRunner.baseStep: {calls:?}"
+        );
+        assert!(
+            calls.contains(&("Page".to_string(), "UserCard".to_string())),
+            "TSX <UserCard /> should emit Page -> UserCard CALLS edge: {calls:?}"
+        );
+    }
 }

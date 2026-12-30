@@ -283,11 +283,14 @@ pub fn build_cpp_graph(
                 file: file.clone(),
                 name: sym.name.clone(),
                 qualified_name: sym.qualified_name.clone(),
+                parent_name: sym.parent_name.clone(),
                 kind: sym.kind,
                 start_line: sym.start_line,
                 end_line: sym.end_line,
                 is_definition: sym.is_definition,
                 is_static: sym.storage_class == CppStorageClass::Static,
+                base_classes: sym.base_classes.clone(),
+                field_type: sym.field_type.clone(),
             });
         }
     }

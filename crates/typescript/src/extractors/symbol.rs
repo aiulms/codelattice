@@ -52,6 +52,8 @@ pub struct TsSymbol {
     pub end_line: usize,
     /// Owning type name (for methods/properties, e.g., "UserService").
     pub owner_name: Option<String>,
+    /// Direct base class/interface names from `extends` clause (empty for non-class symbols).
+    pub bases: Vec<String>,
 }
 
 #[cfg(feature = "tree-sitter-typescript")]
@@ -98,17 +100,20 @@ fn collect_symbols(
                     start_line: node.start_position().row + 1,
                     end_line: node.end_position().row + 1,
                     owner_name: owner.map(String::from),
+                    bases: vec![],
                 });
             }
         }
         "class_declaration" | "class" => {
             if let Some(name) = first_child_text(node, "type_identifier", source) {
+                let bases = extract_extends_bases(node, source);
                 symbols.push(TsSymbol {
                     kind: TsSymbolKind::Class,
                     name: name.clone(),
                     start_line: node.start_position().row + 1,
                     end_line: node.end_position().row + 1,
                     owner_name: owner.map(String::from),
+                    bases,
                 });
                 // Recurse into class body for methods and properties
                 if let Some(body) = node.child_by_field_name("body") {
@@ -125,6 +130,7 @@ fn collect_symbols(
                     start_line: node.start_position().row + 1,
                     end_line: node.end_position().row + 1,
                     owner_name: owner.map(String::from),
+                    bases: vec![],
                 });
             }
         }
@@ -136,6 +142,7 @@ fn collect_symbols(
                     start_line: node.start_position().row + 1,
                     end_line: node.end_position().row + 1,
                     owner_name: owner.map(String::from),
+                    bases: vec![],
                 });
             }
         }
@@ -147,6 +154,7 @@ fn collect_symbols(
                     start_line: node.start_position().row + 1,
                     end_line: node.end_position().row + 1,
                     owner_name: owner.map(String::from),
+                    bases: vec![],
                 });
             }
         }
@@ -160,6 +168,7 @@ fn collect_symbols(
                         start_line: node.start_position().row + 1,
                         end_line: node.end_position().row + 1,
                         owner_name: None,
+                        bases: vec![],
                     });
                 }
             }
@@ -172,6 +181,7 @@ fn collect_symbols(
                     start_line: node.start_position().row + 1,
                     end_line: node.end_position().row + 1,
                     owner_name: owner.map(String::from),
+                    bases: vec![],
                 });
             }
         }
@@ -183,6 +193,7 @@ fn collect_symbols(
                     start_line: node.start_position().row + 1,
                     end_line: node.end_position().row + 1,
                     owner_name: owner.map(String::from),
+                    bases: vec![],
                 });
             }
         }
@@ -197,6 +208,50 @@ fn collect_symbols(
         let child = node.child(i as u32).unwrap();
         collect_symbols(&child, source, owner, symbols);
     }
+}
+
+#[cfg(feature = "tree-sitter-typescript")]
+fn extract_extends_bases(node: &tree_sitter::Node, source: &str) -> Vec<String> {
+    let mut bases = Vec::new();
+    for i in 0..node.child_count() {
+        let Some(child) = node.child(i as u32) else {
+            continue;
+        };
+        if child.kind() != "class_heritage" {
+            continue;
+        }
+        for j in 0..child.child_count() {
+            let Some(clause) = child.child(j as u32) else {
+                continue;
+            };
+            if clause.kind() != "extends_clause" {
+                continue;
+            }
+            for k in 0..clause.named_child_count() {
+                let Some(item) = clause.named_child(k as u32) else {
+                    continue;
+                };
+                match item.kind() {
+                    "identifier" | "type_identifier" => {
+                        let text = source[item.byte_range()].trim();
+                        if !text.is_empty() {
+                            bases.push(text.to_string());
+                        }
+                    }
+                    "member_expression" => {
+                        if let Some(prop) = item.child_by_field_name("property") {
+                            let text = source[prop.byte_range()].trim();
+                            if !text.is_empty() {
+                                bases.push(text.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    bases
 }
 
 /// Get the text of the first child node matching a given kind.

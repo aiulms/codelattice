@@ -7,6 +7,8 @@
 //! (including `export struct` / `export default struct`), state properties,
 //! `build()`, lifecycle hooks, `@Builder` / `@Styles`, and regular methods.
 
+use std::collections::BTreeMap;
+
 use crate::extractors::builder::{
     brace_delta_in_line, find_matching_brace_line, split_leading_decorator, strip_line_comment,
 };
@@ -43,6 +45,8 @@ pub struct ArkTsComponent {
     pub is_exported: bool,
     /// State-decorated properties declared on the struct.
     pub state_properties: Vec<ArkTsStateProperty>,
+    /// Explicit or `new`-initialized field type hints on the struct (e.g., `registry -> ProxyRegistry`).
+    pub field_types: BTreeMap<String, String>,
     /// The build method, if present.
     pub build_method: Option<BuildMethodInfo>,
     /// Component methods other than `build()` (lifecycle, `@Builder`, `@Styles`, helpers).
@@ -192,6 +196,7 @@ fn build_component(
     let end_line = end_idx + 1;
 
     let mut state_properties = Vec::new();
+    let mut field_types: BTreeMap<String, String> = BTreeMap::new();
     let mut build_method = None;
     let mut methods = Vec::new();
 
@@ -221,6 +226,9 @@ fn build_component(
                     if let Some(prop) =
                         try_parse_state_property(rest_trim, idx + 1, &member_decorators)
                     {
+                        if let Some((fname, ftype)) = try_parse_struct_field_type(rest_trim) {
+                            field_types.insert(fname, ftype);
+                        }
                         state_properties.push(prop);
                         member_decorators.clear();
                         idx += 1;
@@ -245,6 +253,9 @@ fn build_component(
             } else if let Some(prop) =
                 try_parse_state_property(trimmed, idx + 1, &member_decorators)
             {
+                if let Some((fname, ftype)) = try_parse_struct_field_type(trimmed) {
+                    field_types.insert(fname, ftype);
+                }
                 state_properties.push(prop);
                 member_decorators.clear();
             } else if let Some(method_name) = parse_method_name(trimmed) {
@@ -262,6 +273,11 @@ fn build_component(
                 idx = m_end + 1;
                 continue;
             } else {
+                // 普通未加状态装饰器的 struct 成员字段（如 `private registry: ProxyRegistry = new ProxyRegistry();`），
+                // 由于 tree-sitter-typescript 会将 struct 视为 ERROR，需在此处单独提取接收者类型提示。
+                if let Some((fname, ftype)) = try_parse_struct_field_type(trimmed) {
+                    field_types.insert(fname, ftype);
+                }
                 member_decorators.clear();
             }
         }
@@ -279,6 +295,7 @@ fn build_component(
         is_entry,
         is_exported,
         state_properties,
+        field_types,
         build_method,
         methods,
     }
@@ -374,6 +391,147 @@ fn try_parse_state_property(
         line,
         type_name: type_name.filter(|s| !s.is_empty()),
     })
+}
+
+fn is_ignored_arkts_field_type(ty: &str) -> bool {
+    matches!(
+        ty,
+        "string"
+            | "number"
+            | "boolean"
+            | "any"
+            | "unknown"
+            | "void"
+            | "never"
+            | "object"
+            | "null"
+            | "undefined"
+            | "symbol"
+            | "bigint"
+            | "Array"
+            | "Map"
+            | "Set"
+            | "Record"
+            | "Promise"
+            | "ResourceStr"
+    )
+}
+
+fn normalize_simple_arkts_type(raw: &str) -> Option<String> {
+    // 剔除 `| null`、`undefined |` 等可空联合分支；若剩余多个非空分支则保守放弃推断。
+    let mut candidate: Option<&str> = None;
+    for part in raw.split('|') {
+        let p = part.trim();
+        if p.is_empty() || p == "null" || p == "undefined" {
+            continue;
+        }
+        if candidate.is_some() {
+            return None;
+        }
+        candidate = Some(p);
+    }
+    let ty = candidate?.split('<').next()?.trim();
+    if ty.ends_with("[]") {
+        return None;
+    }
+    let ident_len = ty
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    if ident_len == 0 || ident_len != ty.len() {
+        return None;
+    }
+    let first = ty.as_bytes()[0];
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return None;
+    }
+    if is_ignored_arkts_field_type(ty) {
+        return None;
+    }
+    Some(ty.to_string())
+}
+
+fn try_parse_struct_field_type(trimmed: &str) -> Option<(String, String)> {
+    let mut rest = trimmed;
+    loop {
+        let mut stripped = false;
+        for kw in ["private ", "public ", "protected ", "readonly ", "static "] {
+            if let Some(after) = rest.strip_prefix(kw) {
+                rest = after.trim_start();
+                stripped = true;
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    let name_len = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    if name_len == 0 {
+        return None;
+    }
+    let prop_name = &rest[..name_len];
+    if matches!(
+        prop_name,
+        "if" | "for"
+            | "while"
+            | "switch"
+            | "catch"
+            | "return"
+            | "struct"
+            | "class"
+            | "const"
+            | "let"
+            | "var"
+            | "function"
+            | "import"
+            | "export"
+    ) {
+        return None;
+    }
+    let after_name = rest[name_len..].trim_start();
+    // 排除方法签名。
+    if after_name.starts_with('(') {
+        return None;
+    }
+    let after_opt = after_name
+        .strip_prefix('?')
+        .or_else(|| after_name.strip_prefix('!'))
+        .unwrap_or(after_name)
+        .trim_start();
+
+    // 1) 优先取显式类型注解 `: TypeName`
+    if let Some(after_colon) = after_opt.strip_prefix(':') {
+        let before_eq = after_colon
+            .split('=')
+            .next()
+            .unwrap_or(after_colon)
+            .split(';')
+            .next()
+            .unwrap_or(after_colon)
+            .trim();
+        let ty = normalize_simple_arkts_type(before_eq)?;
+        return Some((prop_name.to_string(), ty));
+    }
+
+    // 2) 无类型注解时，尝试 `= new TypeName(...)`
+    if let Some(after_eq) = after_opt.strip_prefix('=') {
+        let rhs = after_eq.trim_start();
+        if let Some(after_new) = rhs.strip_prefix("new ") {
+            let after_new = after_new.trim_start();
+            let raw_ty = after_new
+                .split(['(', '<', ';'])
+                .next()
+                .unwrap_or(after_new)
+                .trim();
+            let ty = normalize_simple_arkts_type(raw_ty)?;
+            return Some((prop_name.to_string(), ty));
+        }
+    }
+
+    None
 }
 
 fn parse_method_name(trimmed: &str) -> Option<String> {

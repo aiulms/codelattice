@@ -8,7 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use crate::extractors::call::{is_cpp_stdlib_or_builtin, CppCall};
+use crate::extractors::call::{
+    is_cpp_smart_ptr_or_container_method, is_cpp_stdlib_or_builtin, CppCall,
+};
 use crate::extractors::symbol::CppSymbolKind;
 use crate::graph::{CppEdgeKind, CppGraphEdge, CppGraphNode};
 
@@ -27,6 +29,8 @@ const CONFIDENCE_UNIQUE_PROJECT_FREE: f64 = 0.65;
 const CONFIDENCE_UNIQUE_METHOD_HEURISTIC: f64 = 0.45;
 
 const MAX_INCLUDE_DEPTH: usize = 4;
+const MAX_INHERITANCE_DEPTH: usize = 6;
+const CONFIDENCE_INHERITED_METHOD: f64 = 0.85;
 
 #[derive(Debug, Clone)]
 pub(crate) struct CppSymEntry {
@@ -34,11 +38,14 @@ pub(crate) struct CppSymEntry {
     pub file: PathBuf,
     pub name: String,
     pub qualified_name: String,
+    pub parent_name: Option<String>,
     pub kind: CppSymbolKind,
     pub start_line: usize,
     pub end_line: usize,
     pub is_definition: bool,
     pub is_static: bool,
+    pub base_classes: Vec<String>,
+    pub field_type: Option<String>,
 }
 
 impl CppSymEntry {
@@ -281,8 +288,37 @@ pub(crate) fn append_cpp_call_edges(
     let mut by_simple_free: BTreeMap<&str, Vec<&CppSymEntry>> = BTreeMap::new();
     let mut by_method_name: BTreeMap<&str, Vec<&CppSymEntry>> = BTreeMap::new();
     let mut callables_by_file: BTreeMap<&Path, Vec<&CppSymEntry>> = BTreeMap::new();
+    let mut class_bases: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut class_fields: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
 
     for entry in entries {
+        if matches!(entry.kind, CppSymbolKind::Class | CppSymbolKind::Struct)
+            && !entry.base_classes.is_empty()
+        {
+            let target = class_bases.entry(entry.qualified_name.clone()).or_default();
+            for b in &entry.base_classes {
+                if !target.contains(b) {
+                    target.push(b.clone());
+                }
+            }
+            if entry.name != entry.qualified_name {
+                let simple = class_bases.entry(entry.name.clone()).or_default();
+                for b in &entry.base_classes {
+                    if !simple.contains(b) {
+                        simple.push(b.clone());
+                    }
+                }
+            }
+        }
+        if entry.kind == CppSymbolKind::GlobalVariable {
+            if let (Some(ref parent), Some(ref ftype)) = (&entry.parent_name, &entry.field_type) {
+                class_fields
+                    .entry(parent.clone())
+                    .or_default()
+                    .entry(entry.name.clone())
+                    .or_insert_with(|| ftype.clone());
+            }
+        }
         if !entry.is_callable() {
             continue;
         }
@@ -337,6 +373,8 @@ pub(crate) fn append_cpp_call_edges(
                 &by_qualified,
                 &by_simple_free,
                 &by_method_name,
+                &class_bases,
+                &class_fields,
             ) {
                 CppCallResolution::Resolved {
                     target_id,
@@ -667,6 +705,102 @@ fn scope_candidates(call: &CppCall, suffix: &str) -> Vec<String> {
     out
 }
 
+/// 在基类继承链上做有界 BFS 查找方法（max depth = 6，visited 防循环继承）。
+fn resolve_method_in_bases(
+    file: &Path,
+    call: &CppCall,
+    start_class: &str,
+    method: &str,
+    included: Option<&BTreeSet<PathBuf>>,
+    by_qualified: &BTreeMap<&str, Vec<&CppSymEntry>>,
+    class_bases: &BTreeMap<String, Vec<String>>,
+) -> CppCallResolution {
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    visited.insert(start_class.to_string());
+    let mut frontier: Vec<String> = vec![start_class.to_string()];
+
+    for _depth in 0..MAX_INHERITANCE_DEPTH {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next: Vec<String> = Vec::new();
+        for cur in frontier {
+            let bases = class_bases.get(&cur).or_else(|| {
+                cur.rsplit("::")
+                    .next()
+                    .and_then(|leaf| class_bases.get(leaf))
+            });
+            let Some(bases) = bases else {
+                continue;
+            };
+            for base in bases {
+                if !visited.insert(base.clone()) {
+                    continue;
+                }
+                let suffix = format!("{base}::{method}");
+                let mut hit = false;
+                for cand in scope_candidates(call, &suffix) {
+                    if let Some(entries) = by_qualified.get(cand.as_str()) {
+                        let res = pick_preferred_entry(entries, included, file);
+                        if !matches!(res, CppCallResolution::Unresolved) {
+                            return res;
+                        }
+                        hit = true;
+                    }
+                }
+                if !hit {
+                    next.push(base.clone());
+                }
+            }
+        }
+        frontier = next;
+    }
+    CppCallResolution::Unresolved
+}
+
+/// 在当前类及基类字段表中查找显式声明的成员变量类型（如 `.hpp` 中 `std::shared_ptr<Worker> worker_;`）。
+fn lookup_class_field_type(
+    start_class: &str,
+    field_name: &str,
+    class_fields: &BTreeMap<String, BTreeMap<String, String>>,
+    class_bases: &BTreeMap<String, Vec<String>>,
+) -> Option<String> {
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    visited.insert(start_class.to_string());
+    let mut frontier: Vec<String> = vec![start_class.to_string()];
+
+    for _depth in 0..MAX_INHERITANCE_DEPTH {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next = Vec::new();
+        for cur in frontier {
+            let field_map = class_fields.get(&cur).or_else(|| {
+                cur.rsplit("::")
+                    .next()
+                    .and_then(|leaf| class_fields.get(leaf))
+            });
+            if let Some(ty) = field_map.and_then(|m| m.get(field_name)) {
+                return Some(ty.clone());
+            }
+            if let Some(bases) = class_bases.get(&cur).or_else(|| {
+                cur.rsplit("::")
+                    .next()
+                    .and_then(|leaf| class_bases.get(leaf))
+            }) {
+                for base in bases {
+                    if visited.insert(base.clone()) {
+                        next.push(base.clone());
+                    }
+                }
+            }
+        }
+        frontier = next;
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_cpp_callee(
     file: &Path,
     call: &CppCall,
@@ -674,8 +808,10 @@ fn resolve_cpp_callee(
     by_qualified: &BTreeMap<&str, Vec<&CppSymEntry>>,
     by_simple_free: &BTreeMap<&str, Vec<&CppSymEntry>>,
     by_method_name: &BTreeMap<&str, Vec<&CppSymEntry>>,
+    class_bases: &BTreeMap<String, Vec<String>>,
+    class_fields: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> CppCallResolution {
-    // 1. this->foo()：仅在当前所属类内解析。
+    // 1. this->foo()：先查本类，再沿基类继承链有界查找。
     if call.receiver.as_deref() == Some("this") {
         if let Some(ref cls) = call.caller_class {
             let key = format!("{cls}::{}", call.callee_name);
@@ -686,13 +822,42 @@ fn resolve_cpp_callee(
                     "this-pointer-class-method-call",
                 );
             }
+            let inherited = resolve_method_in_bases(
+                file,
+                call,
+                cls,
+                &call.callee_name,
+                included,
+                by_qualified,
+                class_bases,
+            );
+            if !matches!(inherited, CppCallResolution::Unresolved) {
+                return with_confidence(
+                    inherited,
+                    CONFIDENCE_INHERITED_METHOD,
+                    "inherited-class-method-call",
+                );
+            }
         }
         return CppCallResolution::Unresolved;
     }
 
-    // 2. obj.foo() / ptr->foo()：优先使用显式声明类型提示，否则仅在全仓唯一逻辑方法时低置信度兜底。
-    if call.receiver.is_some() {
-        if let Some(ref ty) = call.receiver_type_hint {
+    // 2. obj.foo() / ptr->foo() / this->field_->foo()：优先显式局部变量或类字段类型（含智能指针解包），
+    // 并沿基类继承链查找；仅对非容器/智能指针辅助方法执行全仓唯一名启发式兜底。
+    if let Some(ref recv) = call.receiver {
+        let effective_type = call.receiver_type_hint.clone().or_else(|| {
+            let cls = call.caller_class.as_deref()?;
+            let field_name = recv
+                .strip_prefix("this->")
+                .or_else(|| recv.strip_prefix("this."))
+                .unwrap_or(recv);
+            if field_name.contains("->") || field_name.contains('.') {
+                return None;
+            }
+            lookup_class_field_type(cls, field_name, class_fields, class_bases)
+        });
+
+        if let Some(ref ty) = effective_type {
             let suffix = format!("{ty}::{}", call.callee_name);
             for cand in scope_candidates(call, &suffix) {
                 if let Some(entries) = by_qualified.get(cand.as_str()) {
@@ -706,6 +871,26 @@ fn resolve_cpp_callee(
                     }
                 }
             }
+            let inherited = resolve_method_in_bases(
+                file,
+                call,
+                ty,
+                &call.callee_name,
+                included,
+                by_qualified,
+                class_bases,
+            );
+            if !matches!(inherited, CppCallResolution::Unresolved) {
+                return with_confidence(
+                    inherited,
+                    CONFIDENCE_INHERITED_METHOD,
+                    "typed-receiver-inherited-method-call",
+                );
+            }
+        }
+
+        if is_cpp_smart_ptr_or_container_method(&call.callee_name) {
+            return CppCallResolution::Unresolved;
         }
 
         if let Some(entries) = by_method_name.get(call.callee_name.as_str()) {
@@ -775,7 +960,7 @@ fn resolve_cpp_callee(
     }
 
     // 4. 未限定调用 foo()：
-    // 4a. 类成员函数内隐式 this 调用（如 Logger::~Logger() 调 log(...)）。
+    // 4a. 类成员函数内隐式 this 调用（如 Logger::~Logger() 调 log(...)，含继承链回退）。
     if let Some(ref cls) = call.caller_class {
         let member_key = format!("{cls}::{}", call.callee_name);
         if let Some(entries) = by_qualified.get(member_key.as_str()) {
@@ -787,6 +972,22 @@ fn resolve_cpp_callee(
                     "implicit-this-class-method-call",
                 );
             }
+        }
+        let inherited = resolve_method_in_bases(
+            file,
+            call,
+            cls,
+            &call.callee_name,
+            included,
+            by_qualified,
+            class_bases,
+        );
+        if !matches!(inherited, CppCallResolution::Unresolved) {
+            return with_confidence(
+                inherited,
+                CONFIDENCE_INHERITED_METHOD,
+                "inherited-class-method-call",
+            );
         }
     }
 

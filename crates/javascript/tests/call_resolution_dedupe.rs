@@ -192,4 +192,72 @@ export function caller(items) {
             );
         }
     }
+
+    #[test]
+    fn js_optional_chain_dynamic_import_and_jsx_component() {
+        let dir = temp_dir("jsx-opt");
+        let file = dir.join("app.jsx");
+        let src = r#"function Badge() {
+  return <span>ok</span>;
+}
+
+export async function renderView(svc) {
+  await import("./chunk.js");
+  svc?.customAction();
+  return <div><Badge /></div>;
+}
+"#;
+        std::fs::write(&file, src).unwrap();
+        let ext = extract_js_file(src, JsLanguage::Jsx);
+        let mut syms = BTreeMap::new();
+        let mut imps = BTreeMap::new();
+        let mut refs = BTreeMap::new();
+        syms.insert(file.clone(), ext.symbols);
+        imps.insert(file.clone(), ext.imports);
+        refs.insert(file.clone(), ext.references);
+
+        let project = JsProject {
+            root: dir.clone(),
+            kind: JsProjectKind::Jsx,
+            manifest: None,
+            source_files: vec![file],
+        };
+        let graph = build_js_graph(&project, &syms, &imps, &refs, None);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let name_of = |id: &str| {
+            graph
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .and_then(|n| n.properties["name"].as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+
+        assert!(
+            graph.edges.iter().any(|e| {
+                e.kind == JsEdgeKind::Calls
+                    && name_of(e.source.as_deref().unwrap_or("")) == "renderView"
+                    && name_of(&e.target) == "Badge"
+            }),
+            "JSX <Badge /> should emit renderView -> Badge CALLS edge"
+        );
+        let rv = graph
+            .nodes
+            .iter()
+            .find(|n| n.properties["name"] == "renderView")
+            .unwrap();
+        let sites = rv.properties["unresolvedCalls"]
+            .as_array()
+            .expect("svc?.customAction should be tracked");
+        assert!(
+            sites.iter().all(|s| s["expression"] != "import"),
+            "dynamic import() must not appear in unresolvedCalls: {sites:?}"
+        );
+        assert!(
+            sites.iter().any(|s| s["expression"] == "svc.customAction"),
+            "optional chain should normalize to svc.customAction: {sites:?}"
+        );
+    }
 }

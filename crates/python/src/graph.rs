@@ -750,6 +750,9 @@ fn find_method_on_class(
         .map(|s| s.id.clone())
 }
 
+/// 继承链 BFS 最大搜索深度，防止大型或循环继承网络退化。
+const MAX_INHERITANCE_DEPTH: usize = 6;
+
 fn resolve_methods_in_bases(
     file: &Path,
     cls_qname: &str,
@@ -759,36 +762,59 @@ fn resolve_methods_in_bases(
     imported_modules_by_file: &ImportedModuleMap,
     module_index: Option<&PythonModuleIndex>,
 ) -> Vec<String> {
-    let Some(bases) = symbols_by_file
-        .get(file)
-        .and_then(|syms| {
-            syms.iter()
-                .find(|s| s.kind == PythonSymbolKind::Class && s.qualified_name == cls_qname)
-        })
-        .map(|s| s.bases.clone())
-    else {
-        return Vec::new();
-    };
-
+    let mut visited: HashSet<(PathBuf, String)> = HashSet::new();
+    visited.insert((file.to_path_buf(), cls_qname.to_string()));
+    let mut frontier: Vec<(PathBuf, String)> = vec![(file.to_path_buf(), cls_qname.to_string())];
     let mut found: Vec<String> = Vec::new();
-    for base in bases {
-        if let Some((base_file, base_qname)) = resolve_class_ref(
-            &base,
-            file,
-            symbols_by_file,
-            imported_symbols_by_file,
-            imported_modules_by_file,
-            module_index,
-            false,
-        ) {
-            if let Some(mid) =
-                find_method_on_class(&base_file, &base_qname, method_name, symbols_by_file)
-            {
-                if !found.contains(&mid) {
-                    found.push(mid);
+
+    // 逐层 BFS 查找基类方法：一旦某层命中定义即停止向更深祖父类扩散（符合覆写语义），
+    // 并通过 visited 集合防止循环继承死循环。
+    for _depth in 0..MAX_INHERITANCE_DEPTH {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next_frontier: Vec<(PathBuf, String)> = Vec::new();
+        for (cur_file, cur_qname) in frontier {
+            let Some(bases) = symbols_by_file
+                .get(&cur_file)
+                .and_then(|syms| {
+                    syms.iter().find(|s| {
+                        s.kind == PythonSymbolKind::Class && s.qualified_name == cur_qname
+                    })
+                })
+                .map(|s| s.bases.clone())
+            else {
+                continue;
+            };
+            for base in bases {
+                if let Some((base_file, base_qname)) = resolve_class_ref(
+                    &base,
+                    &cur_file,
+                    symbols_by_file,
+                    imported_symbols_by_file,
+                    imported_modules_by_file,
+                    module_index,
+                    false,
+                ) {
+                    if !visited.insert((base_file.clone(), base_qname.clone())) {
+                        continue;
+                    }
+                    if let Some(mid) =
+                        find_method_on_class(&base_file, &base_qname, method_name, symbols_by_file)
+                    {
+                        if !found.contains(&mid) {
+                            found.push(mid);
+                        }
+                    } else {
+                        next_frontier.push((base_file, base_qname));
+                    }
                 }
             }
         }
+        if !found.is_empty() {
+            break;
+        }
+        frontier = next_frontier;
     }
 
     // 返回全部去重基类候选：恰好 1 个时连边，多个时交由上层报 ambiguous 并入五桶候选证据。
@@ -915,7 +941,7 @@ fn resolve_call_target(
             }
         }
 
-        // 4. ClassName.method()：receiver 直接指向同文件或已导入的类。
+        // 4. ClassName.method()：receiver 直接指向同文件或已导入的类（支持有界基类回退）。
         if let Some((cls_file, cls_qname)) = resolve_class_ref(
             recv,
             file,
@@ -934,9 +960,25 @@ fn resolve_call_target(
                     reason: "class-qualified-method-call",
                 };
             }
+            let mut inherited = resolve_methods_in_bases(
+                &cls_file,
+                &cls_qname,
+                &call.callee_name,
+                symbols_by_file,
+                imported_symbols_by_file,
+                imported_modules_by_file,
+                module_index,
+            );
+            if inherited.len() == 1 {
+                return CallResolution::Resolved {
+                    target_id: inherited.pop().expect("single inherited method"),
+                    confidence: 0.82,
+                    reason: "inherited-base-class-method-call",
+                };
+            }
         }
 
-        // 5. 有界接收者提示（显式参数注解或未重赋值的单次局部构造绑定）。
+        // 5. 有界接收者提示（显式参数注解、单次局部构造、`with` 绑定或 `__init__` `self.attr`）。
         if let Some(ref hint) = call.receiver_type_hint {
             if let Some((cls_file, cls_qname)) = resolve_class_ref(
                 hint,
@@ -954,6 +996,28 @@ fn resolve_call_target(
                         target_id: mid,
                         confidence: 0.80,
                         reason: "typed-or-constructed-receiver-method-call",
+                    };
+                }
+                let mut inherited = resolve_methods_in_bases(
+                    &cls_file,
+                    &cls_qname,
+                    &call.callee_name,
+                    symbols_by_file,
+                    imported_symbols_by_file,
+                    imported_modules_by_file,
+                    module_index,
+                );
+                if inherited.len() == 1 {
+                    return CallResolution::Resolved {
+                        target_id: inherited.pop().expect("single inherited method"),
+                        confidence: 0.78,
+                        reason: "typed-or-constructed-receiver-inherited-method-call",
+                    };
+                }
+                if inherited.len() > 1 {
+                    return CallResolution::Ambiguous {
+                        candidates: inherited,
+                        reason: "multiple-base-class-methods-match",
                     };
                 }
             }

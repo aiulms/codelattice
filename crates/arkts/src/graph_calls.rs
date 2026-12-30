@@ -13,6 +13,7 @@ use gitnexus_typescript::call_evidence::{
 use gitnexus_typescript::graph::{TsEdgeKind, TsGraphEdge, TsGraphOutput};
 use gitnexus_typescript::{TsReference, TsReferenceKind};
 
+use crate::extractors::component::ArkTsComponent;
 use crate::extractors::ui::is_arkui_builtin_component;
 
 const CONFIDENCE_THIS_METHOD: f64 = 0.92;
@@ -193,10 +194,25 @@ fn is_arkts_callable_kind(arkts_kind: &str) -> bool {
 /// 解析 ArkTS 组件方法 / `build()` / 顶层 `@Builder` 发起的 `CALLS` 边并合入 `base`。
 pub(crate) fn append_arkts_call_edges(
     base: &mut TsGraphOutput,
+    components_by_file: &BTreeMap<PathBuf, Vec<ArkTsComponent>>,
     references_by_file: &BTreeMap<PathBuf, Vec<TsReference>>,
 ) {
     if references_by_file.is_empty() {
         return;
+    }
+
+    // 收集 ArkTS struct 字段类型提示，用于解析 `this.<field>.<method>()`。
+    let mut component_field_types: BTreeMap<(String, String, String), String> = BTreeMap::new();
+    for (file, components) in components_by_file {
+        let file_id = format!("file:{}", file.display());
+        for comp in components {
+            for (field, ty) in &comp.field_types {
+                component_field_types.insert(
+                    (file_id.clone(), comp.name.clone(), field.clone()),
+                    ty.clone(),
+                );
+            }
+        }
     }
 
     // 1. 收集已有 IMPORTS 边构建 (file_id, imported_name) -> target_file_id。
@@ -227,6 +243,7 @@ pub(crate) fn append_arkts_call_edges(
     let mut by_file_name: BTreeMap<(String, String), Vec<ArkTsTarget>> = BTreeMap::new();
     let mut by_file_owner_name: BTreeMap<(String, String, String), Vec<ArkTsTarget>> =
         BTreeMap::new();
+    let mut by_owner_name: BTreeMap<(String, String), Vec<ArkTsTarget>> = BTreeMap::new();
     let mut by_global_name: BTreeMap<String, Vec<ArkTsTarget>> = BTreeMap::new();
     let mut arkts_callers_by_file: BTreeMap<String, Vec<ArkTsCallerRange>> = BTreeMap::new();
     let mut ts_callers_by_file: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
@@ -271,6 +288,10 @@ pub(crate) fn append_arkts_call_edges(
             if let Some(ref own) = owner {
                 by_file_owner_name
                     .entry((file_id.to_string(), own.clone(), name.to_string()))
+                    .or_default()
+                    .push(target.clone());
+                by_owner_name
+                    .entry((own.clone(), name.to_string()))
                     .or_default()
                     .push(target.clone());
             }
@@ -360,14 +381,29 @@ pub(crate) fn append_arkts_call_edges(
                 continue;
             }
 
+            // 若 TS AST 因 ArkTS `struct` ERROR 未采集到字段类型，则回退查结构扫描得到的组件字段类型表。
+            let effective_hint = rf.receiver_type_hint.as_deref().or_else(|| {
+                let comp = caller.owner_component.as_deref()?;
+                let rest = raw_name.strip_prefix("this.")?;
+                let (field, method) = rest.split_once('.')?;
+                if method.contains('.') {
+                    return None;
+                }
+                component_field_types
+                    .get(&(file_id.clone(), comp.to_string(), field.to_string()))
+                    .map(String::as_str)
+            });
+
             match resolve_arkts_callee(
                 &file_id,
                 caller.owner_component.as_deref(),
                 raw_name,
+                effective_hint,
                 rf.line,
                 &imported_targets,
                 &by_file_name,
                 &by_file_owner_name,
+                &by_owner_name,
                 &by_global_name,
                 &mut base.diagnostics,
             ) {
@@ -467,32 +503,83 @@ fn resolve_arkts_callee(
     file_id: &str,
     owner_component: Option<&str>,
     raw_name: &str,
+    receiver_type_hint: Option<&str>,
     line: usize,
     imported_targets: &BTreeMap<(String, String), String>,
     by_file_name: &BTreeMap<(String, String), Vec<ArkTsTarget>>,
     by_file_owner_name: &BTreeMap<(String, String, String), Vec<ArkTsTarget>>,
+    by_owner_name: &BTreeMap<(String, String), Vec<ArkTsTarget>>,
     by_global_name: &BTreeMap<String, Vec<ArkTsTarget>>,
     diagnostics: &mut Vec<serde_json::Value>,
 ) -> ArkTsCallResolution {
-    // 1. this.<method>()：仅在当前 ArkTS 组件内匹配。
-    if let Some(member) = raw_name.strip_prefix("this.") {
-        let method = member.split('.').next().unwrap_or(member);
-        if let Some(comp) = owner_component {
-            if let Some(matches) =
-                by_file_owner_name.get(&(file_id.to_string(), comp.to_string(), method.to_string()))
-            {
+    // 0.5) 显式类型注解/单次 `new` 构造接收者（如 `this.service.run()`）。
+    if let Some(hint_type) = receiver_type_hint {
+        let method = raw_name.rsplit('.').next().unwrap_or(raw_name);
+        if let Some(matches) = by_file_owner_name.get(&(
+            file_id.to_string(),
+            hint_type.to_string(),
+            method.to_string(),
+        )) {
+            if matches.len() == 1 {
+                return ArkTsCallResolution::Resolved {
+                    target_id: matches[0].id.clone(),
+                    confidence: 0.86,
+                    reason: "arkts-typed-receiver-method",
+                };
+            }
+        }
+        if let Some(target_file_id) =
+            imported_targets.get(&(file_id.to_string(), hint_type.to_string()))
+        {
+            if let Some(matches) = by_file_owner_name.get(&(
+                target_file_id.clone(),
+                hint_type.to_string(),
+                method.to_string(),
+            )) {
                 if matches.len() == 1 {
                     return ArkTsCallResolution::Resolved {
                         target_id: matches[0].id.clone(),
-                        confidence: CONFIDENCE_THIS_METHOD,
-                        reason: "arkts-this-component-method-call",
+                        confidence: 0.86,
+                        reason: "arkts-typed-receiver-method",
                     };
                 }
-                if matches.len() > 1 {
-                    return ArkTsCallResolution::Ambiguous {
-                        candidates: matches.iter().map(|m| m.id.clone()).collect(),
-                        reason: "multiple-component-methods-match",
-                    };
+            }
+        }
+        // 全仓唯一 owner+method 兜底，覆盖跨文件未直接命名导入的类型接收者。
+        if let Some(matches) = by_owner_name.get(&(hint_type.to_string(), method.to_string())) {
+            if matches.len() == 1 {
+                return ArkTsCallResolution::Resolved {
+                    target_id: matches[0].id.clone(),
+                    confidence: 0.78,
+                    reason: "arkts-typed-receiver-method-unique",
+                };
+            }
+        }
+    }
+
+    // 1. this.<method>()：仅在当前 ArkTS 组件内匹配。
+    if let Some(member) = raw_name.strip_prefix("this.") {
+        if !member.contains('.') {
+            let method = member;
+            if let Some(comp) = owner_component {
+                if let Some(matches) = by_file_owner_name.get(&(
+                    file_id.to_string(),
+                    comp.to_string(),
+                    method.to_string(),
+                )) {
+                    if matches.len() == 1 {
+                        return ArkTsCallResolution::Resolved {
+                            target_id: matches[0].id.clone(),
+                            confidence: CONFIDENCE_THIS_METHOD,
+                            reason: "arkts-this-component-method-call",
+                        };
+                    }
+                    if matches.len() > 1 {
+                        return ArkTsCallResolution::Ambiguous {
+                            candidates: matches.iter().map(|m| m.id.clone()).collect(),
+                            reason: "multiple-component-methods-match",
+                        };
+                    }
                 }
             }
         }

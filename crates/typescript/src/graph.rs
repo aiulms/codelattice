@@ -153,6 +153,8 @@ pub fn build_ts_graph(
     let mut symbol_ids_by_name: BTreeMap<String, Vec<TsSymbolCandidate>> = BTreeMap::new();
     let mut symbol_ids_by_file_name: BTreeMap<(PathBuf, String), Vec<TsSymbolCandidate>> =
         BTreeMap::new();
+    let mut class_bases_by_file_name: BTreeMap<(PathBuf, String), Vec<String>> = BTreeMap::new();
+    let mut class_bases_by_name: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut symbol_ranges_by_file: BTreeMap<PathBuf, Vec<(usize, usize, String, Option<String>)>> =
         BTreeMap::new();
     // CALLS 按 (caller, callee) 聚合后出边，调用点行号聚合进 lines/callCount。
@@ -231,6 +233,16 @@ pub fn build_ts_graph(
                     .entry((file.clone(), sym.name.clone()))
                     .or_default()
                     .push(candidate);
+                if !sym.bases.is_empty() {
+                    class_bases_by_file_name
+                        .entry((file.clone(), sym.name.clone()))
+                        .or_default()
+                        .extend(sym.bases.iter().cloned());
+                    class_bases_by_name
+                        .entry(sym.name.clone())
+                        .or_default()
+                        .extend(sym.bases.iter().cloned());
+                }
                 symbol_ranges_by_file
                     .entry(file.clone())
                     .or_default()
@@ -399,6 +411,8 @@ pub fn build_ts_graph(
                             &import_target_by_file_name,
                             &symbol_ids_by_file_name,
                             &symbol_ids_by_name,
+                            &class_bases_by_file_name,
+                            &class_bases_by_name,
                         ) {
                             TsCallTargetResolution::Resolved {
                                 target_id,
@@ -851,6 +865,116 @@ fn is_ts_builtin_or_stdlib_call(callee: &str) -> bool {
     false
 }
 
+/// 继承链 BFS 最大深度，防止循环继承或深层泛型树退化。
+const MAX_INHERITANCE_DEPTH: usize = 6;
+
+#[allow(clippy::too_many_arguments)]
+fn find_method_in_class_or_bases(
+    start_file: &PathBuf,
+    start_class: &str,
+    method: &str,
+    include_self: bool,
+    import_target_by_file_name: &BTreeMap<(PathBuf, String), PathBuf>,
+    symbol_ids_by_file_name: &BTreeMap<(PathBuf, String), Vec<TsSymbolCandidate>>,
+    symbol_ids_by_name: &BTreeMap<String, Vec<TsSymbolCandidate>>,
+    class_bases_by_file_name: &BTreeMap<(PathBuf, String), Vec<String>>,
+    class_bases_by_name: &BTreeMap<String, Vec<String>>,
+) -> Option<(String, bool)> {
+    let find_direct = |cls_file: &PathBuf, cls_name: &str| -> Option<String> {
+        let candidates = symbol_ids_by_file_name.get(&(cls_file.clone(), method.to_string()))?;
+        let owned: Vec<&TsSymbolCandidate> = candidates
+            .iter()
+            .filter(|c| c.owner_name.as_deref() == Some(cls_name))
+            .collect();
+        (owned.len() == 1).then(|| owned[0].id.clone())
+    };
+
+    if include_self {
+        if let Some(id) = find_direct(start_file, start_class) {
+            return Some((id, false));
+        }
+    }
+
+    let mut visited: std::collections::HashSet<(PathBuf, String)> =
+        std::collections::HashSet::new();
+    visited.insert((start_file.clone(), start_class.to_string()));
+    let mut frontier: Vec<(PathBuf, String)> = vec![(start_file.clone(), start_class.to_string())];
+
+    for _depth in 0..MAX_INHERITANCE_DEPTH {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next = Vec::new();
+        let mut hits: Vec<String> = Vec::new();
+        for (cur_file, cur_class) in frontier {
+            let bases = class_bases_by_file_name
+                .get(&(cur_file.clone(), cur_class.clone()))
+                .or_else(|| class_bases_by_name.get(&cur_class));
+            let Some(bases) = bases else {
+                continue;
+            };
+            for base in bases {
+                let base_file =
+                    if symbol_ids_by_file_name.contains_key(&(cur_file.clone(), base.clone())) {
+                        Some(cur_file.clone())
+                    } else if let Some(tf) =
+                        import_target_by_file_name.get(&(cur_file.clone(), base.clone()))
+                    {
+                        Some(tf.clone())
+                    } else if let Some(cands) = symbol_ids_by_name.get(base) {
+                        let classes: Vec<_> = cands
+                            .iter()
+                            .filter(|c| c.kind == TsSymbolKind::Class)
+                            .collect();
+                        if classes.len() == 1 {
+                            let direct_global = symbol_ids_by_name.get(method).and_then(|mc| {
+                                let owned: Vec<_> = mc
+                                    .iter()
+                                    .filter(|c| c.owner_name.as_deref() == Some(base.as_str()))
+                                    .collect();
+                                (owned.len() == 1).then(|| owned[0].id.clone())
+                            });
+                            if let Some(id) = direct_global {
+                                if !hits.contains(&id) {
+                                    hits.push(id);
+                                }
+                                continue;
+                            }
+                            None
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                let Some(bf) = base_file else {
+                    continue;
+                };
+                if !visited.insert((bf.clone(), base.clone())) {
+                    continue;
+                }
+                if let Some(id) = find_direct(&bf, base) {
+                    if !hits.contains(&id) {
+                        hits.push(id);
+                    }
+                } else {
+                    next.push((bf, base.clone()));
+                }
+            }
+        }
+        if hits.len() == 1 {
+            return Some((hits.pop().unwrap(), true));
+        }
+        if hits.len() > 1 {
+            return None;
+        }
+        frontier = next;
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_call_target(
     file: &PathBuf,
     reference: &TsReference,
@@ -858,23 +982,83 @@ fn resolve_call_target(
     import_target_by_file_name: &BTreeMap<(PathBuf, String), PathBuf>,
     symbol_ids_by_file_name: &BTreeMap<(PathBuf, String), Vec<TsSymbolCandidate>>,
     symbol_ids_by_name: &BTreeMap<String, Vec<TsSymbolCandidate>>,
+    class_bases_by_file_name: &BTreeMap<(PathBuf, String), Vec<String>>,
+    class_bases_by_name: &BTreeMap<String, Vec<String>>,
 ) -> TsCallTargetResolution {
-    // 0) `this.method()`：优先限定到同文件同 owner_name 类内方法。
-    if let Some(member) = reference.name.strip_prefix("this.") {
+    // 0) `this.method()` / `super.method()`：优先本类，其次有界继承链 BFS。
+    if let Some(member) = reference
+        .name
+        .strip_prefix("this.")
+        .or_else(|| reference.name.strip_prefix("super."))
+    {
+        let is_super = reference.name.starts_with("super.");
         let method = member.split('.').next().unwrap_or(member);
         if let Some(owner) = caller_owner {
-            if let Some(candidates) =
-                symbol_ids_by_file_name.get(&(file.clone(), method.to_string()))
-            {
-                let owned: Vec<&TsSymbolCandidate> = candidates
+            if !member.contains('.') {
+                if let Some((target_id, inherited)) = find_method_in_class_or_bases(
+                    file,
+                    owner,
+                    method,
+                    !is_super,
+                    import_target_by_file_name,
+                    symbol_ids_by_file_name,
+                    symbol_ids_by_name,
+                    class_bases_by_file_name,
+                    class_bases_by_name,
+                ) {
+                    return TsCallTargetResolution::Resolved {
+                        target_id,
+                        confidence: if inherited { 0.85 } else { 0.90 },
+                        reason: if inherited {
+                            "inherited-class-method"
+                        } else {
+                            "this-same-class-method"
+                        },
+                    };
+                }
+            }
+        }
+    }
+
+    // 0.5) 显式类型注解/单次 `new` 构造接收者（覆盖 `svc.run()` 与 `this.field.run()`）。
+    if let Some(ref hint_type) = reference.receiver_type_hint {
+        if let Some(method) = reference.name.rsplit('.').next() {
+            let type_file =
+                if symbol_ids_by_file_name.contains_key(&(file.clone(), hint_type.clone())) {
+                    Some(file.clone())
+                } else {
+                    import_target_by_file_name
+                        .get(&(file.clone(), hint_type.clone()))
+                        .cloned()
+                };
+            if let Some(tf) = type_file {
+                if let Some((target_id, inherited)) = find_method_in_class_or_bases(
+                    &tf,
+                    hint_type,
+                    method,
+                    true,
+                    import_target_by_file_name,
+                    symbol_ids_by_file_name,
+                    symbol_ids_by_name,
+                    class_bases_by_file_name,
+                    class_bases_by_name,
+                ) {
+                    return TsCallTargetResolution::Resolved {
+                        target_id,
+                        confidence: if inherited { 0.82 } else { 0.85 },
+                        reason: "typed-receiver-method",
+                    };
+                }
+            } else if let Some(cands) = symbol_ids_by_name.get(method) {
+                let owned: Vec<&TsSymbolCandidate> = cands
                     .iter()
-                    .filter(|c| c.owner_name.as_deref() == Some(owner))
+                    .filter(|c| c.owner_name.as_deref() == Some(hint_type.as_str()))
                     .collect();
                 if owned.len() == 1 {
                     return TsCallTargetResolution::Resolved {
                         target_id: owned[0].id.clone(),
-                        confidence: 0.90,
-                        reason: "this-same-class-method",
+                        confidence: 0.80,
+                        reason: "typed-receiver-method",
                     };
                 }
             }

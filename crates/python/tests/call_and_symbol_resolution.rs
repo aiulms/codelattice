@@ -505,4 +505,80 @@ def caller(target):
         assert!(clean_noop.properties.get("unresolvedCalls").is_none());
         assert!(clean_noop.properties.get("possibleCallerIds").is_none());
     }
+
+    #[test]
+    fn layer2_self_attr_multilevel_inheritance_with_and_cycle_safety() {
+        let dir = temp_project("layer2");
+        std::fs::write(dir.join("pyproject.toml"), "[project]\nname = \"demo\"\n").unwrap();
+        std::fs::write(
+            dir.join("app.py"),
+            r#"class ErrorHandler:
+    def status(self):
+        return 200
+
+
+class OtherHandler:
+    def status(self):
+        return 500
+
+
+class Client:
+    def fetch(self):
+        return "ok"
+
+
+class GrandBase:
+    def deep_action(self):
+        return 42
+
+
+class Mid(GrandBase):
+    pass
+
+
+class Leaf(Mid):
+    def __init__(self):
+        self.eh = ErrorHandler()
+
+    def run(self):
+        self.eh.status()
+        with Client() as c:
+            c.fetch()
+        super().deep_action()
+        return self.deep_action()
+
+
+class CycleA(CycleB):
+    pass
+
+
+class CycleB(CycleA):
+    def trigger(self):
+        return self.nonexistent_cyclic()
+"#,
+        )
+        .unwrap();
+
+        let graph = analyze_dir(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_graph_integrity(&graph);
+
+        let calls = call_pairs(&graph);
+        assert!(
+            calls.contains(&("Leaf.run".to_string(), "ErrorHandler.status".to_string())),
+            "self.eh.status() should resolve via __init__ self.eh = ErrorHandler(): {calls:?}"
+        );
+        assert!(
+            !calls.contains(&("Leaf.run".to_string(), "OtherHandler.status".to_string())),
+            "self.eh.status() must not bind to OtherHandler.status: {calls:?}"
+        );
+        assert!(
+            calls.contains(&("Leaf.run".to_string(), "Client.fetch".to_string())),
+            "with Client() as c: c.fetch() should resolve to Client.fetch: {calls:?}"
+        );
+        assert!(
+            calls.contains(&("Leaf.run".to_string(), "GrandBase.deep_action".to_string())),
+            "multilevel inheritance should resolve Leaf.run -> GrandBase.deep_action: {calls:?}"
+        );
+    }
 }

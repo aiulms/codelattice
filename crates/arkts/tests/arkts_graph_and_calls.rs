@@ -352,4 +352,82 @@ struct Host {
             );
         }
     }
+
+    #[test]
+    fn arkts_denoises_hilog_string_error_and_resolves_typed_field_calls() {
+        let dir = temp_project("layer2");
+        std::fs::write(dir.join("oh-package.json5"), r#"{"name": "demo"}"#).unwrap();
+        std::fs::write(
+            dir.join("entry/src/main/ets/pages/Service.ets"),
+            r#"export class ProxyRegistry {
+  isCurrent(): boolean {
+    return true;
+  }
+}
+
+export class OtherRegistry {
+  isCurrent(): boolean {
+    return false;
+  }
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("entry/src/main/ets/pages/Main.ets"),
+            r#"import { ProxyRegistry } from "./Service";
+
+@Component
+struct Main {
+  private registry: ProxyRegistry = new ProxyRegistry();
+
+  build() {
+    Column() {
+      hilog.info(0, "tag", String(123))
+      Text(new Error("boom").message)
+      this.registry.isCurrent()
+    }
+  }
+}
+"#,
+        )
+        .unwrap();
+
+        let graph = analyze_arkts(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_graph_integrity(&graph);
+
+        let calls = call_pairs(&graph);
+        assert!(
+            calls.contains(&(
+                "Main.build".to_string(),
+                "ProxyRegistry.isCurrent".to_string()
+            )),
+            "typed this.registry.isCurrent() should resolve to ProxyRegistry.isCurrent: {calls:?}"
+        );
+        assert!(
+            !calls.contains(&(
+                "Main.build".to_string(),
+                "OtherRegistry.isCurrent".to_string()
+            )),
+            "must not bind to OtherRegistry.isCurrent: {calls:?}"
+        );
+
+        let main_build = graph
+            .nodes
+            .iter()
+            .find(|n| {
+                n.properties["arktsKind"] == "buildMethod" && n.properties["parentName"] == "Main"
+            })
+            .unwrap();
+        if let Some(sites) = main_build.properties["unresolvedCalls"].as_array() {
+            for s in sites {
+                let expr = s["expression"].as_str().unwrap_or("");
+                assert!(
+                    !matches!(expr, "hilog.info" | "String" | "Error"),
+                    "builtin/hilog noise must be filtered from unresolvedCalls: {sites:?}"
+                );
+            }
+        }
+    }
 }
