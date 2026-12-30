@@ -3540,6 +3540,10 @@ fn run_arkts_analysis_with_trace(
         BTreeMap::new();
     let mut components_by_file: BTreeMap<std::path::PathBuf, Vec<gitnexus_arkts::ArkTsComponent>> =
         BTreeMap::new();
+    let mut decorated_fns_by_file: BTreeMap<
+        std::path::PathBuf,
+        Vec<gitnexus_arkts::ArkTsDecoratedFn>,
+    > = BTreeMap::new();
 
     for file in &source_files {
         let source = match std::fs::read_to_string(file) {
@@ -3555,6 +3559,9 @@ fn run_arkts_analysis_with_trace(
 
         if !extraction.components.is_empty() {
             components_by_file.insert(file.clone(), extraction.components);
+        }
+        if !extraction.decorated_fns.is_empty() {
+            decorated_fns_by_file.insert(file.clone(), extraction.decorated_fns);
         }
     }
     let extraction_ms = elapsed_ms(stage_start);
@@ -3583,9 +3590,14 @@ fn run_arkts_analysis_with_trace(
     );
     let graph_build_ms = elapsed_ms(stage_start);
 
-    // Augment with ArkTS-specific nodes
+    // Augment with ArkTS-specific nodes and component/builder/lifecycle CALLS edges
     let stage_start = std::time::Instant::now();
-    gitnexus_arkts::graph::augment_graph_with_arkts(&mut graph, &components_by_file);
+    gitnexus_arkts::graph::augment_graph_with_arkts_full(
+        &mut graph,
+        &components_by_file,
+        &decorated_fns_by_file,
+        &references_by_file,
+    );
     let arkts_augment_ms = elapsed_ms(stage_start);
 
     let stage_start = std::time::Instant::now();

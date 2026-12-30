@@ -21,6 +21,8 @@ pub const STATE_DECORATORS: &[&str] = &[
     "@State",
     "@Prop",
     "@Link",
+    "@ObjectLink",
+    "@BuilderParam",
     "@Local",
     "@StorageLink",
     "@StorageProp",
@@ -36,7 +38,17 @@ pub const STATE_DECORATORS: &[&str] = &[
     "@Monitor",
 ];
 
-/// Check if a decorator name is a known state decorator.
+/// 归一化装饰器名称：去掉参数列表（如 `@Watch('onChange')` → `@Watch`）及首尾空白。
+pub fn normalize_decorator_name(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed
+        .split_once('(')
+        .map(|(head, _)| head.trim())
+        .unwrap_or(trimmed)
+}
+
+/// Check if a decorator name (with or without arguments) is a known state decorator.
 pub fn is_state_decorator(decorator: &str) -> bool {
-    STATE_DECORATORS.contains(&decorator)
+    let normalized = normalize_decorator_name(decorator);
+    STATE_DECORATORS.contains(&normalized)
 }

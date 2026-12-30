@@ -173,10 +173,21 @@ fn partition_arkts_nodes(
                     .get("fileId")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
-                // Derive sourcePath from fileId (strip "file:" prefix)
-                let source_path = file_id
-                    .as_ref()
-                    .map(|fid| fid.strip_prefix("file:").unwrap_or(fid).to_string());
+                // 优先读取节点自身的相对 sourcePath，缺省再从 fileId 回推。
+                let source_path = props
+                    .get("sourcePath")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        file_id
+                            .as_ref()
+                            .map(|fid| fid.strip_prefix("file:").unwrap_or(fid).to_string())
+                    });
+                let parent_id = props
+                    .get("parentName")
+                    .or_else(|| props.get("ownerName"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
                 symbols.push(BridgeSymbol {
                     id,
                     name,
@@ -184,7 +195,7 @@ fn partition_arkts_nodes(
                     package_id: None,
                     file_id,
                     source_path,
-                    parent_id: None,
+                    parent_id,
                     properties: extra_props,
                 });
             }
@@ -207,7 +218,7 @@ fn convert_arkts_edges(edges: &[Value]) -> BridgeEdges {
     let all_edges: Vec<BridgeEdge> = edges
         .iter()
         .map(|edge| {
-            // ArkTS uses "source" / "target" — normalize to "sourceId" / "targetId"
+            // ArkTS/TS 图谱边使用 "type" 字段（兼容旧 "kind" 字段）。
             let source_id = edge
                 .get("source")
                 .and_then(|v| v.as_str())
@@ -219,17 +230,26 @@ fn convert_arkts_edges(edges: &[Value]) -> BridgeEdges {
                 .unwrap_or("")
                 .to_string();
             let kind = edge
-                .get("kind")
+                .get("type")
+                .or_else(|| edge.get("kind"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            let props = edge.get("properties");
+            let confidence = props
+                .and_then(|p| p.get("confidence"))
+                .and_then(|v| v.as_f64());
+            let reason = props
+                .and_then(|p| p.get("reason"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
 
             BridgeEdge {
                 source_id,
                 target_id,
                 kind,
-                confidence: None,
-                reason: None,
+                confidence,
+                reason,
                 properties: HashMap::new(),
             }
         })

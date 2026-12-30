@@ -7,11 +7,11 @@
       "Framework entry points (main/test/bin) should NEVER be removed based on this analysis.",
       "Auto-deletion is explicitly forbidden without human review + test regression check."
     ],
-    "deadCodeCandidateCount": 14,
+    "deadCodeCandidateCount": 15,
     "externalApiSurfaceCount": null,
     "frameworkEntryHintCount": null,
     "status": "partial",
-    "unreachableCandidateCount": 14
+    "unreachableCandidateCount": 15
   },
   "explore": {
     "sourceFiles": [
@@ -245,14 +245,14 @@
     "totalSymbols": 20,
     "truncated": false
   },
-  "generatedAt": "2026-09-13T03:40:55Z",
+  "generatedAt": "2026-12-30T08:23:23Z",
   "generatedFrom": {
     "generationMethod": "cli-format-webui-snapshot",
     "runtimeVerified": false,
     "snapshotSchema": "webui.snapshot.v1",
     "staticAnalysis": true,
     "tool": "CodeLattice",
-    "toolVersion": "0.17.0-beta.2"
+    "toolVersion": "0.17.0-beta.3"
   },
   "graph": {
     "cautions": [
@@ -451,14 +451,6 @@
         "relationKey": "rel:sha256:5b397d16023b2adcf8509a12dc0c8c038ce54d9e2283ab9e3b4761ab1b7eed9f",
         "source": "sym:src/index.ts:function:main:11",
         "target": "sym:src/math.ts:function:add:3"
-      },
-      {
-        "confidence": 0.55,
-        "kind": "calls",
-        "reason": "project-unique-callee-name",
-        "relationKey": "rel:sha256:1aa65f40907eab9b07fd4805d5c287788e434a8c820bb635178b19e27d304735",
-        "source": "sym:src/index.ts:function:main:11",
-        "target": "sym:src/math.ts:method:add:20"
       },
       {
         "confidence": 0.55,
@@ -762,8 +754,8 @@
     "stability": "preview",
     "status": "collected",
     "summary": {
-      "callEdgeCount": 6,
-      "edgeCount": 43,
+      "callEdgeCount": 5,
+      "edgeCount": 42,
       "fileNodeCount": 4,
       "nodeCount": 26,
       "symbolNodeCount": 20
@@ -810,20 +802,20 @@
         "name": "file:<redacted-root>/src/math.ts"
       },
       {
-        "fanIn": 1,
-        "fanOut": 6,
-        "file": "src/index.ts",
-        "id": "sym:src/index.ts:function:main:11",
-        "kind": "function",
-        "name": "main"
-      },
-      {
         "fanIn": 0,
         "fanOut": 5,
         "file": "",
         "id": "repo:<redacted-root>",
         "kind": "",
         "name": "repo:<redacted-root>"
+      },
+      {
+        "fanIn": 1,
+        "fanOut": 5,
+        "file": "src/index.ts",
+        "id": "sym:src/index.ts:function:main:11",
+        "kind": "function",
+        "name": "main"
       }
     ],
     "reviewFirst": [
@@ -946,8 +938,8 @@
   "root": "<redacted-root>",
   "schemaVersion": "webui.snapshot.v1",
   "summary": {
-    "edgeCount": 43,
-    "generatedAt": "2026-09-13T03:40:55Z",
+    "edgeCount": 42,
+    "generatedAt": "2026-12-30T08:23:23Z",
     "language": "typescript",
     "moduleCount": 0,
     "nodeCount": 26,
@@ -955,7 +947,7 @@
     "schemaVersion": "webui.snapshot.v1",
     "sourceFileCount": 4,
     "symbolCount": 20,
-    "toolVersion": "0.17.0-beta.2"
+    "toolVersion": "0.17.0-beta.3"
   },
   "workflowPresets": {
     "presets": [

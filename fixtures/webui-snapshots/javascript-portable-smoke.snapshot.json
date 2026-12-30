@@ -7,11 +7,11 @@
       "Framework entry points (main/test/bin) should NEVER be removed based on this analysis.",
       "Auto-deletion is explicitly forbidden without human review + test regression check."
     ],
-    "deadCodeCandidateCount": 44,
+    "deadCodeCandidateCount": 46,
     "externalApiSurfaceCount": null,
     "frameworkEntryHintCount": null,
     "status": "partial",
-    "unreachableCandidateCount": 44
+    "unreachableCandidateCount": 46
   },
   "explore": {
     "sourceFiles": [
@@ -584,14 +584,14 @@
     "totalSymbols": 51,
     "truncated": false
   },
-  "generatedAt": "2026-09-13T03:40:55Z",
+  "generatedAt": "2026-12-30T08:23:23Z",
   "generatedFrom": {
     "generationMethod": "cli-format-webui-snapshot",
     "runtimeVerified": false,
     "snapshotSchema": "webui.snapshot.v1",
     "staticAnalysis": true,
     "tool": "CodeLattice",
-    "toolVersion": "0.17.0-beta.2"
+    "toolVersion": "0.17.0-beta.3"
   },
   "graph": {
     "cautions": [
@@ -1148,22 +1148,6 @@
         "target": "file:<redacted-root>/src/index.js"
       },
       {
-        "confidence": 0.55,
-        "kind": "calls",
-        "reason": "project-unique-callee-name",
-        "relationKey": "rel:sha256:623cb839cfc87ae1e81a3b5dafbfd83065314bc37e9b2973643fd94416176725",
-        "source": "sym:bin/cli.js:variable:info:5",
-        "target": "sym:src/index.js:function:getAppInfo:10"
-      },
-      {
-        "confidence": 0.85,
-        "kind": "calls",
-        "reason": "same-file-callee-name",
-        "relationKey": "rel:sha256:bb40d5b703b84a03353103f832296ab814d72c3c20d0effb4e56c32a6f521a81",
-        "source": "sym:src/dynamic.js:function:loadModule:7",
-        "target": "sym:src/dynamic.js:variable:loader:8"
-      },
-      {
         "confidence": 0.9,
         "kind": "imports",
         "reason": "relative-path-resolved",
@@ -1188,12 +1172,26 @@
         "target": "file:<redacted-root>/src/utils.js"
       },
       {
-        "confidence": 0.55,
+        "kind": "related",
+        "relationKey": "rel:sha256:6a90be0c339a70d27742e34036aacfbcb3ed3b3aa6d2c3260a8e28c820d2a4ff",
+        "source": "file:<redacted-root>/src/logger.cjs",
+        "target": "pkg:codelattice-js-portable-smoke"
+      },
+      {
+        "confidence": 0.9,
+        "kind": "imports",
+        "reason": "relative-path-resolved",
+        "relationKey": "rel:sha256:c0951b4977df5e72bc463778e7faf84685bd2098fd4197c4a5250bc16d95cd8d",
+        "source": "file:<redacted-root>/tests/math.test.js",
+        "target": "file:<redacted-root>/src/math.js"
+      },
+      {
+        "confidence": 0.85,
         "kind": "calls",
-        "reason": "project-unique-callee-name",
-        "relationKey": "rel:sha256:698e3b6fe2af305f9fc3f852380deab2a64c1df4f800cbb58e02993fc9482dab",
-        "source": "sym:src/index.js:variable:product:6",
-        "target": "sym:src/math.js:function:multiply:5"
+        "reason": "same-file-callee-name",
+        "relationKey": "rel:sha256:bb40d5b703b84a03353103f832296ab814d72c3c20d0effb4e56c32a6f521a81",
+        "source": "sym:src/dynamic.js:function:loadModule:7",
+        "target": "sym:src/dynamic.js:variable:loader:8"
       },
       {
         "confidence": 0.85,
@@ -1204,41 +1202,19 @@
         "target": "sym:src/index.js:function:getAppInfo:10"
       },
       {
-        "kind": "related",
-        "relationKey": "rel:sha256:6a90be0c339a70d27742e34036aacfbcb3ed3b3aa6d2c3260a8e28c820d2a4ff",
-        "source": "file:<redacted-root>/src/logger.cjs",
-        "target": "pkg:codelattice-js-portable-smoke"
+        "confidence": 0.88,
+        "kind": "calls",
+        "reason": "imported-callee-name",
+        "relationKey": "rel:sha256:fe4c49dd3663220cf18b84aa1e249420fec8eaa11223d7c2f3edc0f3be4c1e67",
+        "source": "sym:src/index.js:method:run:21",
+        "target": "sym:src/logger.cjs:method:info:20"
       },
       {
         "confidence": 0.85,
         "kind": "calls",
         "reason": "same-file-callee-name",
-        "relationKey": "rel:sha256:b060352a4c7bc1d7d348c0f97108f7f001a47551f2902f0d99339e34e3bf947e",
-        "source": "sym:src/logger.cjs:method:warn:26",
-        "target": "sym:src/logger.cjs:method:warn:26"
-      },
-      {
-        "confidence": 0.85,
-        "kind": "calls",
-        "reason": "same-file-callee-name",
-        "relationKey": "rel:sha256:fd6c2474543a5211b795c289583edc03e02bc12061adbfbb1b048b92fb926996",
-        "source": "sym:src/logger.cjs:method:error:32",
-        "target": "sym:src/logger.cjs:method:error:32"
-      },
-      {
-        "confidence": 0.55,
-        "kind": "calls",
-        "reason": "project-unique-callee-name",
-        "relationKey": "rel:sha256:368339da8445b565636b26833a5199d0ece20151fc21634b27cdb8d7751e8cfb",
-        "source": "sym:src/routes.js:function:createServer:6",
-        "target": "sym:src/logger.cjs:method:error:32"
-      },
-      {
-        "confidence": 0.85,
-        "kind": "calls",
-        "reason": "same-file-callee-name",
-        "relationKey": "rel:sha256:461bb0073bb7e5bb0b80fd8f85d3b411e06f213ea893318a57740bb148b41739",
-        "source": "sym:src/routes.js:variable:server:41",
+        "relationKey": "rel:sha256:d14bdce8346748156990d43676f503b6799a92ca92e5c8bcfa074157364bdcb6",
+        "source": "sym:src/routes.js:function:startServer:40",
         "target": "sym:src/routes.js:function:createServer:6"
       },
       {
@@ -1256,22 +1232,6 @@
         "relationKey": "rel:sha256:e925f5a2eb49fdc6ca1c63a3836333f2aff1b3c5e43d6645a0a332781a00ac2b",
         "source": "sym:src/utils.js:method:isUrl:21",
         "target": "sym:tests/math.test.js:function:test:3"
-      },
-      {
-        "confidence": 0.9,
-        "kind": "imports",
-        "reason": "relative-path-resolved",
-        "relationKey": "rel:sha256:c0951b4977df5e72bc463778e7faf84685bd2098fd4197c4a5250bc16d95cd8d",
-        "source": "file:<redacted-root>/tests/math.test.js",
-        "target": "file:<redacted-root>/src/math.js"
-      },
-      {
-        "confidence": 0.55,
-        "kind": "calls",
-        "reason": "project-unique-callee-name",
-        "relationKey": "rel:sha256:53d18e3e3c77c711dc876e0ced437cf97011b8f0a503dfa58b835d061d1bf509",
-        "source": "sym:tests/math.test.js:function:test:3",
-        "target": "sym:src/logger.cjs:method:error:32"
       }
     ],
     "nodes": [
@@ -1811,8 +1771,8 @@
     "stability": "preview",
     "status": "collected",
     "summary": {
-      "callEdgeCount": 11,
-      "edgeCount": 104,
+      "callEdgeCount": 6,
+      "edgeCount": 99,
       "fileNodeCount": 11,
       "nodeCount": 72,
       "symbolNodeCount": 51
@@ -1904,15 +1864,13 @@
   "moduleGraph": {
     "edges": [
       {
-        "count": 2,
+        "count": 1,
         "kinds": [
-          "calls",
           "imports"
         ],
-        "minConfidence": 0.55,
+        "minConfidence": 0.9,
         "reasons": [
-          "relative-path-resolved",
-          "project-unique-callee-name"
+          "relative-path-resolved"
         ],
         "source": "bin",
         "target": "src"
@@ -1930,15 +1888,13 @@
         "target": "tests"
       },
       {
-        "count": 2,
+        "count": 1,
         "kinds": [
-          "calls",
           "imports"
         ],
-        "minConfidence": 0.55,
+        "minConfidence": 0.9,
         "reasons": [
-          "relative-path-resolved",
-          "project-unique-callee-name"
+          "relative-path-resolved"
         ],
         "source": "tests",
         "target": "src"
@@ -1997,7 +1953,7 @@
     "diagnosticsSummary": {
       "error": 0,
       "info": 0,
-      "total": 10,
+      "total": 8,
       "warning": 0
     },
     "failedGateCount": 0,
@@ -2059,8 +2015,8 @@
   "root": "<redacted-root>",
   "schemaVersion": "webui.snapshot.v1",
   "summary": {
-    "edgeCount": 104,
-    "generatedAt": "2026-09-13T03:40:55Z",
+    "edgeCount": 99,
+    "generatedAt": "2026-12-30T08:23:23Z",
     "language": "javascript",
     "moduleCount": 0,
     "nodeCount": 72,
@@ -2068,7 +2024,7 @@
     "schemaVersion": "webui.snapshot.v1",
     "sourceFileCount": 11,
     "symbolCount": 51,
-    "toolVersion": "0.17.0-beta.2"
+    "toolVersion": "0.17.0-beta.3"
   },
   "workflowPresets": {
     "presets": [

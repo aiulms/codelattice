@@ -1,9 +1,30 @@
 //! ArkTS component extraction.
 //!
-//! ArkTS uses `@Component` / `@Entry` decorators on `struct` declarations
-//! to define UI components. In tree-sitter-typescript, these appear as
-//! ERROR nodes (since TS doesn't have `struct`), so we recover them by
-//! pattern-matching on the AST structure.
+//! ArkTS uses decorators (`@Component`, `@ComponentV2`, `@Entry`, `@CustomDialog`,
+//! `@Reusable`) on `struct` declarations to define UI components. Since
+//! `tree-sitter-typescript` parses `struct` as ERROR nodes, we use a
+//! comment/string-aware structural scanner to reliably extract components
+//! (including `export struct` / `export default struct`), state properties,
+//! `build()`, lifecycle hooks, `@Builder` / `@Styles`, and regular methods.
+
+use crate::extractors::builder::{
+    brace_delta_in_line, find_matching_brace_line, split_leading_decorator, strip_line_comment,
+};
+use crate::extractors::state::{is_state_decorator, normalize_decorator_name, ArkTsStateProperty};
+use crate::extractors::ui::extract_arkui_calls_from_slice;
+
+/// A non-`build` method inside an ArkTS component struct.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArkTsComponentMethod {
+    pub name: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub decorators: Vec<String>,
+    pub is_builder: bool,
+    pub is_styles: bool,
+    pub is_lifecycle: bool,
+    pub ui_calls: Vec<String>,
+}
 
 /// An ArkTS component extracted from a source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,8 +39,14 @@ pub struct ArkTsComponent {
     pub decorators: Vec<String>,
     /// Whether this is an entry component (has @Entry decorator).
     pub is_entry: bool,
+    /// Whether this component struct is exported (`export struct` / `export default struct`).
+    pub is_exported: bool,
+    /// State-decorated properties declared on the struct.
+    pub state_properties: Vec<ArkTsStateProperty>,
     /// The build method, if present.
     pub build_method: Option<BuildMethodInfo>,
+    /// Component methods other than `build()` (lifecycle, `@Builder`, `@Styles`, helpers).
+    pub methods: Vec<ArkTsComponentMethod>,
 }
 
 /// Information about the `build()` method in an ArkTS component.
@@ -31,217 +58,354 @@ pub struct BuildMethodInfo {
     pub ui_calls: Vec<String>,
 }
 
+const LIFECYCLE_HOOKS: &[&str] = &[
+    "aboutToAppear",
+    "aboutToDisappear",
+    "onPageShow",
+    "onPageHide",
+    "onBackPress",
+    "onDidBuild",
+    "aboutToReuse",
+    "aboutToRecycle",
+];
+
 /// Extract ArkTS components from source code.
-///
-/// Since tree-sitter-typescript parses `struct` as ERROR nodes, we walk
-/// the AST looking for the pattern:
-/// ```text
-/// ERROR
-///   decorator: @Entry / @Component / @ComponentV2
-///   ERROR
-///     identifier: "struct"
-///     identifier: "ComponentName"
-///     "{"
-/// ```
 #[cfg(feature = "tree-sitter-arkts")]
 pub fn extract_arkts_components(source: &str) -> Vec<ArkTsComponent> {
-    let mut parser = match gitnexus_typescript::extractors::try_init_ts_parser(
-        gitnexus_typescript::extractors::TsLanguage::TypeScript,
-    ) {
-        Some(p) => p,
-        None => return vec![],
-    };
-
-    let tree = match parser.parse(source, None) {
-        Some(t) => t,
-        None => return vec![],
-    };
-
-    let root = tree.root_node();
-    extract_arkts_components_from_root(&root, source)
+    extract_components_from_source(source)
 }
 
-/// Extract ArkTS components from an existing TypeScript parse tree.
+/// Extract ArkTS components from an existing TypeScript parse tree (reuses the
+/// structural scanner so root-based and source-based extraction always agree).
 #[cfg(feature = "tree-sitter-arkts")]
 pub fn extract_arkts_components_from_root(
-    root: &tree_sitter::Node,
+    _root: &tree_sitter::Node,
     source: &str,
 ) -> Vec<ArkTsComponent> {
-    let mut components = Vec::new();
+    extract_components_from_source(source)
+}
 
-    for i in 0..root.child_count() {
-        let child = root.child(i as u32).unwrap();
-        if child.kind() == "ERROR" {
-            try_extract_component_from_error(&child, source, &mut components);
+/// 无 `tree-sitter-arkts` 依赖也可直接运行的结构扫描入口，便于跨平台测试与复用。
+pub fn extract_components_from_source(source: &str) -> Vec<ArkTsComponent> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut components = Vec::new();
+    let mut depth: i32 = 0;
+    let mut in_block_comment = false;
+    let mut pending_decorators: Vec<(String, usize)> = Vec::new();
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let raw_line = lines[i];
+        let trimmed = strip_line_comment(raw_line).trim();
+
+        if depth == 0 && !in_block_comment {
+            if trimmed.is_empty() {
+                i += 1;
+                continue;
+            }
+            if trimmed.starts_with('@') {
+                if let Some((dec, rest)) = split_leading_decorator(trimmed) {
+                    pending_decorators.push((dec.to_string(), i + 1));
+                    let rest_trim = rest.trim();
+                    if rest_trim.is_empty() {
+                        i += 1;
+                        continue;
+                    }
+                    if let Some((name, is_exported)) = parse_struct_decl(rest_trim) {
+                        let end_idx = find_matching_brace_line(&lines, i);
+                        components.push(build_component(
+                            &lines,
+                            i,
+                            end_idx,
+                            name,
+                            is_exported,
+                            &pending_decorators,
+                        ));
+                        pending_decorators.clear();
+                        i = end_idx + 1;
+                        continue;
+                    }
+                }
+            } else if let Some((name, is_exported)) = parse_struct_decl(trimmed) {
+                let end_idx = find_matching_brace_line(&lines, i);
+                components.push(build_component(
+                    &lines,
+                    i,
+                    end_idx,
+                    name,
+                    is_exported,
+                    &pending_decorators,
+                ));
+                pending_decorators.clear();
+                i = end_idx + 1;
+                continue;
+            } else {
+                pending_decorators.clear();
+            }
         }
+
+        let (opens, closes) = brace_delta_in_line(raw_line, &mut in_block_comment);
+        depth = (depth + opens as i32 - closes as i32).max(0);
+        i += 1;
     }
 
     components
 }
 
-#[cfg(feature = "tree-sitter-arkts")]
-fn try_extract_component_from_error(
-    error_node: &tree_sitter::Node,
-    source: &str,
-    components: &mut Vec<ArkTsComponent>,
-) {
-    // Collect decorators before the struct keyword
-    let mut decorators = Vec::new();
-    let mut found_struct = false;
-    let mut struct_name = None;
-
-    for i in 0..error_node.child_count() {
-        let child = error_node.child(i as u32).unwrap();
-
-        if child.kind() == "decorator" {
-            let text = source[child.byte_range()].to_string();
-            decorators.push(text);
+fn parse_struct_decl(trimmed: &str) -> Option<(String, bool)> {
+    let mut rest = trimmed;
+    let mut is_exported = false;
+    if let Some(after) = rest.strip_prefix("export ") {
+        is_exported = true;
+        rest = after.trim_start();
+        if let Some(after_default) = rest.strip_prefix("default ") {
+            rest = after_default.trim_start();
         }
+    }
+    let after_struct = rest.strip_prefix("struct ")?.trim_start();
+    let name_len = after_struct
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    if name_len == 0 {
+        return None;
+    }
+    Some((after_struct[..name_len].to_string(), is_exported))
+}
 
-        if child.kind() == "ERROR" {
-            // Inner ERROR containing "struct Name {"
-            let mut cursor = child.walk();
-            let mut inner_iter = child.children(&mut cursor);
-            if let Some(first) = inner_iter.next() {
-                if &source[first.byte_range()] == "struct" {
-                    found_struct = true;
-                    if let Some(name_node) = inner_iter.next() {
-                        if name_node.kind() == "identifier" {
-                            struct_name = Some(source[name_node.byte_range()].to_string());
-                        }
+fn build_component(
+    lines: &[&str],
+    struct_line_idx: usize,
+    end_idx: usize,
+    name: String,
+    is_exported: bool,
+    raw_decorators: &[(String, usize)],
+) -> ArkTsComponent {
+    let decorators: Vec<String> = raw_decorators.iter().map(|(d, _)| d.clone()).collect();
+    let is_entry = decorators
+        .iter()
+        .any(|d| normalize_decorator_name(d) == "@Entry");
+    let start_line = raw_decorators
+        .first()
+        .map(|(_, l)| *l)
+        .unwrap_or(struct_line_idx + 1);
+    let end_line = end_idx + 1;
+
+    let mut state_properties = Vec::new();
+    let mut build_method = None;
+    let mut methods = Vec::new();
+
+    // 在 struct 体内（相对 depth == 1）扫描状态属性、build()、生命周期与 @Builder/@Styles 方法。
+    let mut body_depth: i32 = 1;
+    let mut in_block_comment = false;
+    let mut member_decorators: Vec<String> = Vec::new();
+    let mut idx = struct_line_idx + 1;
+
+    while idx < end_idx {
+        let raw_line = lines[idx];
+        let trimmed = strip_line_comment(raw_line).trim();
+
+        if body_depth == 1 && !in_block_comment {
+            if trimmed.is_empty() {
+                idx += 1;
+                continue;
+            }
+            if trimmed.starts_with('@') {
+                if let Some((dec, rest)) = split_leading_decorator(trimmed) {
+                    member_decorators.push(dec.to_string());
+                    let rest_trim = rest.trim();
+                    if rest_trim.is_empty() {
+                        idx += 1;
+                        continue;
+                    }
+                    if let Some(prop) =
+                        try_parse_state_property(rest_trim, idx + 1, &member_decorators)
+                    {
+                        state_properties.push(prop);
+                        member_decorators.clear();
+                        idx += 1;
+                        continue;
+                    }
+                    if let Some(method_name) = parse_method_name(rest_trim) {
+                        let m_end = find_matching_brace_line(lines, idx);
+                        record_component_method(
+                            lines,
+                            idx,
+                            m_end,
+                            method_name,
+                            &member_decorators,
+                            &mut build_method,
+                            &mut methods,
+                        );
+                        member_decorators.clear();
+                        idx = m_end + 1;
+                        continue;
                     }
                 }
+            } else if let Some(prop) =
+                try_parse_state_property(trimmed, idx + 1, &member_decorators)
+            {
+                state_properties.push(prop);
+                member_decorators.clear();
+            } else if let Some(method_name) = parse_method_name(trimmed) {
+                let m_end = find_matching_brace_line(lines, idx);
+                record_component_method(
+                    lines,
+                    idx,
+                    m_end,
+                    method_name,
+                    &member_decorators,
+                    &mut build_method,
+                    &mut methods,
+                );
+                member_decorators.clear();
+                idx = m_end + 1;
+                continue;
+            } else {
+                member_decorators.clear();
             }
         }
+
+        let (opens, closes) = brace_delta_in_line(raw_line, &mut in_block_comment);
+        body_depth = (body_depth + opens as i32 - closes as i32).max(0);
+        idx += 1;
     }
 
-    if found_struct {
-        if let Some(name) = struct_name {
-            let is_entry = decorators.iter().any(|d| d == "@Entry");
-            // Try to find build() method inside the struct body
-            let build_method = find_build_method(error_node, source);
-            components.push(ArkTsComponent {
-                name,
-                start_line: error_node.start_position().row + 1,
-                end_line: error_node.end_position().row + 1,
-                decorators,
-                is_entry,
-                build_method,
-            });
-        }
-    }
-}
-
-#[cfg(feature = "tree-sitter-arkts")]
-fn find_build_method(error_node: &tree_sitter::Node, source: &str) -> Option<BuildMethodInfo> {
-    // Walk all descendants looking for "build" identifier followed by arguments
-    let mut cursor = error_node.walk();
-    loop {
-        let node = cursor.node();
-        if node.kind() == "call_expression" {
-            if let Some(func) = node.child(0) {
-                if &source[func.byte_range()] == "build" {
-                    let start_line = node.start_position().row + 1;
-                    let end_line = node.end_position().row + 1;
-                    // Collect UI calls inside build
-                    let mut ui_calls = Vec::new();
-                    collect_ui_calls(&node, source, &mut ui_calls);
-                    return Some(BuildMethodInfo {
-                        start_line,
-                        end_line,
-                        ui_calls,
-                    });
-                }
-            }
-        }
-        if !cursor.goto_first_child() {
-            while !cursor.goto_next_sibling() {
-                if !cursor.goto_parent() {
-                    return None;
-                }
-            }
-        }
+    ArkTsComponent {
+        name,
+        start_line,
+        end_line,
+        decorators,
+        is_entry,
+        is_exported,
+        state_properties,
+        build_method,
+        methods,
     }
 }
 
-/// Known ArkUI declarative UI components.
-#[cfg(feature = "tree-sitter-arkts")]
-const ARKUI_COMPONENTS: &[&str] = &[
-    "Column",
-    "Row",
-    "Stack",
-    "Flex",
-    "List",
-    "Grid",
-    "Scroll",
-    "Tabs",
-    "Text",
-    "Image",
-    "Button",
-    "TextInput",
-    "Toggle",
-    "Slider",
-    "Progress",
-    "Divider",
-    "Blank",
-    "Navigation",
-    "NavRouter",
-    "NavDestination",
-    "Swiper",
-    "Video",
-    "Web",
-    "Canvas",
-    "Clock",
-    "Calendar",
-    "AlphabetIndexer",
-    "SideBarContainer",
-    "Panel",
-    "AlertDialog",
-    "ActionSheet",
-    "Toast",
-    "LoadingProgress",
-    "Marquee",
-    "RichEditor",
-    "Search",
-    "Select",
-    "Counter",
-    "Rating",
-    "Stepper",
-    "TimePicker",
-    "DatePicker",
-    "TextPicker",
-    "DataPanel",
-    "Gauge",
-    "QRCode",
-    "Shape",
-    "Path",
-    "Circle",
-    "Rect",
-    "Ellipse",
-    "Polyline",
-    "Polygon",
-    "Line",
-    "Arc",
-    "WaterFlow",
-    "RelativeContainer",
-    "GridRow",
-    "GridCol",
-];
+fn record_component_method(
+    lines: &[&str],
+    start_idx: usize,
+    end_idx: usize,
+    method_name: String,
+    member_decorators: &[String],
+    build_method: &mut Option<BuildMethodInfo>,
+    methods: &mut Vec<ArkTsComponentMethod>,
+) {
+    let is_builder = member_decorators
+        .iter()
+        .any(|d| normalize_decorator_name(d) == "@Builder");
+    let is_styles = member_decorators
+        .iter()
+        .any(|d| normalize_decorator_name(d) == "@Styles");
+    let is_lifecycle = LIFECYCLE_HOOKS.contains(&method_name.as_str());
+    let body_slice = lines[start_idx..=end_idx].join("\n");
 
-#[cfg(feature = "tree-sitter-arkts")]
-fn collect_ui_calls(node: &tree_sitter::Node, source: &str, ui_calls: &mut Vec<String>) {
-    for i in 0..node.child_count() {
-        let child = node.child(i as u32).unwrap();
-        if child.kind() == "call_expression" {
-            if let Some(func) = child.child(0) {
-                let name = source[func.byte_range()].to_string();
-                if ARKUI_COMPONENTS.contains(&name.as_str()) {
-                    ui_calls.push(name);
-                }
-            }
-        }
-        collect_ui_calls(&child, source, ui_calls);
+    if method_name == "build" {
+        let ui_calls = extract_arkui_calls_from_slice(&body_slice);
+        *build_method = Some(BuildMethodInfo {
+            start_line: start_idx + 1,
+            end_line: end_idx + 1,
+            ui_calls,
+        });
+    } else {
+        let ui_calls = if is_builder {
+            extract_arkui_calls_from_slice(&body_slice)
+        } else {
+            vec![]
+        };
+        methods.push(ArkTsComponentMethod {
+            name: method_name,
+            start_line: start_idx + 1,
+            end_line: end_idx + 1,
+            decorators: member_decorators.to_vec(),
+            is_builder,
+            is_styles,
+            is_lifecycle,
+            ui_calls,
+        });
     }
+}
+
+fn try_parse_state_property(
+    trimmed: &str,
+    line: usize,
+    decorators: &[String],
+) -> Option<ArkTsStateProperty> {
+    let state_dec = decorators.iter().find(|d| is_state_decorator(d))?;
+    let mut rest = trimmed;
+    for kw in ["private ", "public ", "protected ", "readonly "] {
+        if let Some(after) = rest.strip_prefix(kw) {
+            rest = after.trim_start();
+        }
+    }
+    let name_len = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    if name_len == 0 {
+        return None;
+    }
+    let prop_name = rest[..name_len].to_string();
+    let after_name = rest[name_len..].trim_start();
+    // 排除方法签名（如 `@Builder foo() {`）。
+    if after_name.starts_with('(') {
+        return None;
+    }
+    let after_opt = after_name
+        .strip_prefix('?')
+        .or_else(|| after_name.strip_prefix('!'))
+        .unwrap_or(after_name)
+        .trim_start();
+    let type_name = after_opt.strip_prefix(':').map(|t| {
+        t.split('=')
+            .next()
+            .unwrap_or(t)
+            .split(';')
+            .next()
+            .unwrap_or(t)
+            .trim()
+            .to_string()
+    });
+    Some(ArkTsStateProperty {
+        name: prop_name,
+        decorator: state_dec.clone(),
+        line,
+        type_name: type_name.filter(|s| !s.is_empty()),
+    })
+}
+
+fn parse_method_name(trimmed: &str) -> Option<String> {
+    let mut rest = trimmed;
+    for kw in ["private ", "public ", "protected ", "async "] {
+        if let Some(after) = rest.strip_prefix(kw) {
+            rest = after.trim_start();
+        }
+    }
+    let name_len = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    if name_len == 0 {
+        return None;
+    }
+    let name = &rest[..name_len];
+    if matches!(
+        name,
+        "if" | "for" | "while" | "switch" | "catch" | "return" | "struct" | "class"
+    ) {
+        return None;
+    }
+    let after_name = rest[name_len..].trim_start();
+    if !after_name.starts_with('(') {
+        return None;
+    }
+    // 必须含有方法体 `{`，防止将属性回调声明误判为方法。
+    if !rest.contains('{') {
+        return None;
+    }
+    Some(name.to_string())
 }
 
 #[cfg(all(test, feature = "tree-sitter-arkts"))]
@@ -301,6 +465,12 @@ export function hello(): void {
         );
         assert!(c.start_line > 0);
         assert!(c.end_line >= c.start_line);
+        assert_eq!(c.state_properties.len(), 1);
+        assert_eq!(c.state_properties[0].name, "vm");
+        assert_eq!(
+            c.build_method.as_ref().unwrap().ui_calls,
+            vec!["Column", "Text"]
+        );
     }
 
     #[test]
@@ -355,9 +525,10 @@ export function hello(): void {
     fn test_multiple_components() {
         let source = format!("{FIXTURE_ENTRY}\n{FIXTURE_COMPONENT}");
         let components = extract_arkts_components(&source);
-        assert!(
-            components.len() >= 1,
-            "multi-component source should yield >= 1 component, got {}",
+        assert_eq!(
+            components.len(),
+            2,
+            "multi-component source should yield 2 components, got {}",
             components.len()
         );
     }

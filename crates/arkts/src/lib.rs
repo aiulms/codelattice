@@ -17,6 +17,7 @@
 
 pub mod extractors;
 pub mod graph;
+mod graph_calls;
 pub mod project;
 
 // Re-export base types from the TypeScript crate (always available)
@@ -34,7 +35,13 @@ pub use gitnexus_typescript::extractors::{
 };
 
 // Re-export ArkTS-specific types
-pub use extractors::component::ArkTsComponent;
+pub use extractors::builder::{
+    extract_arkts_decorated_fns, ArkTsDecoratedFn, ArkTsDecoratedFnKind,
+};
+pub use extractors::component::{
+    extract_components_from_source, ArkTsComponent, ArkTsComponentMethod,
+};
+pub use extractors::ui::is_arkui_builtin_component;
 
 #[cfg(feature = "tree-sitter-arkts")]
 pub use extractors::component::{extract_arkts_components, extract_arkts_components_from_root};
@@ -45,9 +52,10 @@ pub use extractors::component::{extract_arkts_components, extract_arkts_componen
 pub struct ArkTsExtraction {
     pub base: TsExtraction,
     pub components: Vec<ArkTsComponent>,
+    pub decorated_fns: Vec<ArkTsDecoratedFn>,
 }
 
-/// Extract TypeScript-base data and ArkTS components from a single parse tree.
+/// Extract TypeScript-base data and ArkTS components/decorated functions from a single parse tree.
 #[cfg(feature = "tree-sitter-arkts")]
 pub fn extract_arkts_file(source: &str) -> ArkTsExtraction {
     let mut parser = match try_init_ts_parser(TsLanguage::TypeScript) {
@@ -60,6 +68,7 @@ pub fn extract_arkts_file(source: &str) -> ArkTsExtraction {
                     references: vec![],
                 },
                 components: vec![],
+                decorated_fns: vec![],
             };
         }
     };
@@ -73,6 +82,7 @@ pub fn extract_arkts_file(source: &str) -> ArkTsExtraction {
                     references: vec![],
                 },
                 components: vec![],
+                decorated_fns: vec![],
             };
         }
     };
@@ -80,6 +90,7 @@ pub fn extract_arkts_file(source: &str) -> ArkTsExtraction {
     ArkTsExtraction {
         base: extract_ts_file_from_root(&root, source),
         components: extract_arkts_components_from_root(&root, source),
+        decorated_fns: extract_arkts_decorated_fns(source),
     }
 }
 
@@ -112,5 +123,6 @@ struct Index {
             extract_ts_references(source, lang)
         );
         assert_eq!(combined.components, extract_arkts_components(source));
+        assert_eq!(combined.decorated_fns, extract_arkts_decorated_fns(source));
     }
 }

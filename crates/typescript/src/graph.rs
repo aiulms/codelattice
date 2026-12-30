@@ -153,7 +153,8 @@ pub fn build_ts_graph(
     let mut symbol_ids_by_name: BTreeMap<String, Vec<TsSymbolCandidate>> = BTreeMap::new();
     let mut symbol_ids_by_file_name: BTreeMap<(PathBuf, String), Vec<TsSymbolCandidate>> =
         BTreeMap::new();
-    let mut symbol_ranges_by_file: BTreeMap<PathBuf, Vec<(usize, usize, String)>> = BTreeMap::new();
+    let mut symbol_ranges_by_file: BTreeMap<PathBuf, Vec<(usize, usize, String, Option<String>)>> =
+        BTreeMap::new();
     // CALLS 按 (caller, callee) 聚合后出边，调用点行号聚合进 lines/callCount。
     let mut resolved_calls: BTreeMap<(String, String), TsCallEdgeAgg> = BTreeMap::new();
 
@@ -220,6 +221,7 @@ pub fn build_ts_graph(
                 let candidate = TsSymbolCandidate {
                     id: sym_id.clone(),
                     kind: sym.kind,
+                    owner_name: sym.owner_name.clone(),
                 };
                 symbol_ids_by_name
                     .entry(sym.name.clone())
@@ -232,7 +234,12 @@ pub fn build_ts_graph(
                 symbol_ranges_by_file
                     .entry(file.clone())
                     .or_default()
-                    .push((sym.start_line, sym.end_line, sym_id.clone()));
+                    .push((
+                        sym.start_line,
+                        sym.end_line,
+                        sym_id.clone(),
+                        sym.owner_name.clone(),
+                    ));
             }
         }
     }
@@ -379,7 +386,7 @@ pub fn build_ts_graph(
             for rf in refs {
                 match rf.kind {
                     TsReferenceKind::Call | TsReferenceKind::NewExpression => {
-                        let Some(source_id) =
+                        let Some((source_id, caller_owner)) =
                             source_symbol_for_call(file, rf.line, &symbol_ranges_by_file)
                         else {
                             continue;
@@ -387,6 +394,7 @@ pub fn build_ts_graph(
                         match resolve_call_target(
                             file,
                             rf,
+                            caller_owner.as_deref(),
                             &import_target_by_file_name,
                             &symbol_ids_by_file_name,
                             &symbol_ids_by_name,
@@ -507,6 +515,11 @@ pub fn build_ts_graph(
         }));
     }
 
+    // 最终按 (type, source, target) 三元组去重，确保 duplicate_edges == 0。
+    let mut seen_edges: std::collections::HashSet<(TsEdgeKind, Option<String>, String)> =
+        std::collections::HashSet::new();
+    edges.retain(|e| seen_edges.insert((e.kind, e.source.clone(), e.target.clone())));
+
     TsGraphOutput {
         nodes,
         edges,
@@ -518,6 +531,7 @@ pub fn build_ts_graph(
 struct TsSymbolCandidate {
     id: String,
     kind: TsSymbolKind,
+    owner_name: Option<String>,
 }
 
 enum TsCallTargetResolution {
@@ -619,39 +633,209 @@ fn resolve_type_use_target(
 fn source_symbol_for_call(
     file: &PathBuf,
     line: usize,
-    symbol_ranges_by_file: &BTreeMap<PathBuf, Vec<(usize, usize, String)>>,
-) -> Option<String> {
+    symbol_ranges_by_file: &BTreeMap<PathBuf, Vec<(usize, usize, String, Option<String>)>>,
+) -> Option<(String, Option<String>)> {
     symbol_ranges_by_file.get(file).and_then(|ranges| {
         ranges
             .iter()
-            .filter(|(start, end, _)| *start <= line && line <= *end)
-            .min_by_key(|(start, end, _)| end.saturating_sub(*start))
-            .map(|(_, _, id)| id.clone())
+            .filter(|(start, end, _, _)| *start <= line && line <= *end)
+            .min_by_key(|(start, end, _, _)| end.saturating_sub(*start))
+            .map(|(_, _, id, owner)| (id.clone(), owner.clone()))
     })
+}
+
+/// 拦截 JS/TS 全局内置对象、常见内置函数与非 `this.` 的通用原型方法，防止跨文件盲配。
+fn is_ts_builtin_or_stdlib_call(callee: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "console.",
+        "Math.",
+        "JSON.",
+        "Object.",
+        "Array.",
+        "Promise.",
+        "Number.",
+        "Date.",
+        "Reflect.",
+        "Symbol.",
+        "process.",
+        "window.",
+        "document.",
+        "globalThis.",
+        "Buffer.",
+    ];
+    if PREFIXES.iter().any(|p| callee.starts_with(p)) {
+        return true;
+    }
+    if matches!(
+        callee,
+        "parseInt"
+            | "parseFloat"
+            | "isNaN"
+            | "isFinite"
+            | "setTimeout"
+            | "setInterval"
+            | "clearTimeout"
+            | "clearInterval"
+            | "fetch"
+            | "require"
+            | "Number"
+            | "String"
+            | "Boolean"
+            | "Array"
+            | "Object"
+            | "Error"
+            | "TypeError"
+            | "RangeError"
+            | "Map"
+            | "Set"
+            | "WeakMap"
+            | "WeakSet"
+            | "RegExp"
+            | "Promise"
+            | "Date"
+            | "Symbol"
+            | "BigInt"
+            | "encodeURIComponent"
+            | "decodeURIComponent"
+            | "atob"
+            | "btoa"
+    ) {
+        return true;
+    }
+    if callee.contains('.') && !callee.starts_with("this.") {
+        if let Some(method) = callee.rsplit('.').next() {
+            return matches!(
+                method,
+                "map"
+                    | "filter"
+                    | "forEach"
+                    | "reduce"
+                    | "reduceRight"
+                    | "flatMap"
+                    | "flat"
+                    | "push"
+                    | "pop"
+                    | "shift"
+                    | "unshift"
+                    | "slice"
+                    | "splice"
+                    | "concat"
+                    | "join"
+                    | "split"
+                    | "trim"
+                    | "trimStart"
+                    | "trimEnd"
+                    | "replace"
+                    | "replaceAll"
+                    | "match"
+                    | "includes"
+                    | "indexOf"
+                    | "lastIndexOf"
+                    | "startsWith"
+                    | "endsWith"
+                    | "find"
+                    | "findIndex"
+                    | "some"
+                    | "every"
+                    | "sort"
+                    | "reverse"
+                    | "fill"
+                    | "get"
+                    | "set"
+                    | "has"
+                    | "delete"
+                    | "clear"
+                    | "keys"
+                    | "values"
+                    | "entries"
+                    | "add"
+                    | "then"
+                    | "catch"
+                    | "finally"
+                    | "toString"
+                    | "valueOf"
+                    | "toLowerCase"
+                    | "toUpperCase"
+                    | "substring"
+                    | "substr"
+                    | "padStart"
+                    | "padEnd"
+                    | "bind"
+                    | "call"
+                    | "apply"
+            );
+        }
+    }
+    false
 }
 
 fn resolve_call_target(
     file: &PathBuf,
     reference: &TsReference,
+    caller_owner: Option<&str>,
     import_target_by_file_name: &BTreeMap<(PathBuf, String), PathBuf>,
     symbol_ids_by_file_name: &BTreeMap<(PathBuf, String), Vec<TsSymbolCandidate>>,
     symbol_ids_by_name: &BTreeMap<String, Vec<TsSymbolCandidate>>,
 ) -> TsCallTargetResolution {
-    let candidate_names = candidate_call_names(&reference.name);
-
-    for (import_name, callee_name) in imported_call_lookup_keys(reference) {
-        if let Some(target_file) = import_target_by_file_name.get(&(file.clone(), import_name)) {
-            if let Some(resolved) = resolve_candidates(
-                symbol_ids_by_file_name.get(&(target_file.clone(), callee_name)),
-                reference,
-                0.88,
-                "imported-callee-name",
-            ) {
-                return resolved;
+    // 0) `this.method()`：优先限定到同文件同 owner_name 类内方法。
+    if let Some(member) = reference.name.strip_prefix("this.") {
+        let method = member.split('.').next().unwrap_or(member);
+        if let Some(owner) = caller_owner {
+            if let Some(candidates) =
+                symbol_ids_by_file_name.get(&(file.clone(), method.to_string()))
+            {
+                let owned: Vec<&TsSymbolCandidate> = candidates
+                    .iter()
+                    .filter(|c| c.owner_name.as_deref() == Some(owner))
+                    .collect();
+                if owned.len() == 1 {
+                    return TsCallTargetResolution::Resolved {
+                        target_id: owned[0].id.clone(),
+                        confidence: 0.90,
+                        reason: "this-same-class-method",
+                    };
+                }
             }
         }
     }
 
+    // 1) 显式 import 绑定（`Prefix.method` 优先匹配 owner_name == Prefix）。
+    for (import_name, callee_name) in imported_call_lookup_keys(reference) {
+        if let Some(target_file) =
+            import_target_by_file_name.get(&(file.clone(), import_name.clone()))
+        {
+            if let Some(candidates) =
+                symbol_ids_by_file_name.get(&(target_file.clone(), callee_name))
+            {
+                if reference.name.contains('.') {
+                    let owned: Vec<TsSymbolCandidate> = candidates
+                        .iter()
+                        .filter(|c| c.owner_name.as_deref() == Some(import_name.as_str()))
+                        .cloned()
+                        .collect();
+                    if owned.len() == 1 {
+                        return TsCallTargetResolution::Resolved {
+                            target_id: owned[0].id.clone(),
+                            confidence: 0.88,
+                            reason: "imported-callee-name",
+                        };
+                    }
+                }
+                if let Some(resolved) =
+                    resolve_candidates(Some(candidates), reference, 0.88, "imported-callee-name")
+                {
+                    return resolved;
+                }
+            }
+        }
+    }
+
+    // 2) 内置/标准库/通用原型方法不落入同文件或全仓盲配。
+    if is_ts_builtin_or_stdlib_call(&reference.name) {
+        return TsCallTargetResolution::Unresolved;
+    }
+
+    let candidate_names = candidate_call_names(&reference.name);
     for name in &candidate_names {
         if let Some(resolved) = resolve_candidates(
             symbol_ids_by_file_name.get(&(file.clone(), name.clone())),

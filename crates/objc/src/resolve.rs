@@ -323,7 +323,7 @@ impl ProjectIndex {
             .max()
             .unwrap();
         effective.retain(|binding| binding.start_byte == deepest);
-        let mut types: BTreeSet<String> = effective
+        let types: BTreeSet<String> = effective
             .iter()
             .map(|binding| simplify_type(&binding.type_text))
             .filter(|type_name| !type_name.is_empty())

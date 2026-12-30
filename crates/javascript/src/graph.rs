@@ -172,9 +172,14 @@ pub fn build_js_graph(
 
     let mut file_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut canonical_to_file_id: BTreeMap<PathBuf, String> = BTreeMap::new();
-    let mut symbol_ids_by_name: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut symbol_ids_by_file_name: BTreeMap<(PathBuf, String), Vec<String>> = BTreeMap::new();
-    let mut symbol_ranges_by_file: BTreeMap<PathBuf, Vec<(usize, usize, String)>> = BTreeMap::new();
+    let mut canonical_to_source_file: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+    let mut symbol_ids_by_name: BTreeMap<String, Vec<JsSymbolCandidate>> = BTreeMap::new();
+    let mut symbol_ids_by_file_name: BTreeMap<(PathBuf, String), Vec<JsSymbolCandidate>> =
+        BTreeMap::new();
+    let mut symbol_ranges_by_file: BTreeMap<PathBuf, Vec<(usize, usize, String, Option<String>)>> =
+        BTreeMap::new();
+    let mut import_target_by_file_name: BTreeMap<(PathBuf, String), PathBuf> = BTreeMap::new();
+    let mut resolved_calls: BTreeMap<(String, String), JsCallEdgeAgg> = BTreeMap::new();
     let mut exported_symbols: Vec<serde_json::Value> = Vec::new();
 
     for file in &project.source_files {
@@ -182,9 +187,11 @@ pub fn build_js_graph(
         let rel = file.strip_prefix(&project.root).unwrap_or(file);
         file_ids.insert(file_id.clone());
         if let Ok(canonical) = std::fs::canonicalize(file) {
-            canonical_to_file_id.insert(canonical, file_id.clone());
+            canonical_to_file_id.insert(canonical.clone(), file_id.clone());
+            canonical_to_source_file.insert(canonical, file.clone());
         } else {
             canonical_to_file_id.insert(file.clone(), file_id.clone());
+            canonical_to_source_file.insert(file.clone(), file.clone());
         }
         nodes.push(JsGraphNode {
             id: file_id.clone(),
@@ -228,18 +235,37 @@ pub fn build_js_graph(
                         "isDefaultExport": sym.is_default_export,
                     }),
                 });
+                let cand = JsSymbolCandidate {
+                    id: sym_id.clone(),
+                    owner_name: sym.owner_name.clone(),
+                };
                 symbol_ids_by_name
                     .entry(sym.name.clone())
                     .or_default()
-                    .push(sym_id.clone());
+                    .push(cand.clone());
                 symbol_ids_by_file_name
                     .entry((file.clone(), sym.name.clone()))
                     .or_default()
-                    .push(sym_id.clone());
-                symbol_ranges_by_file
-                    .entry(file.clone())
-                    .or_default()
-                    .push((sym.start_line, sym.end_line, sym_id.clone()));
+                    .push(cand);
+                // 仅将可调用符号纳入调用起点区间，防止函数体内的局部 `const x = foo()`
+                // 抢占所属函数的 caller 归属。
+                if matches!(
+                    sym.kind,
+                    crate::extractors::symbol::JsSymbolKind::Function
+                        | crate::extractors::symbol::JsSymbolKind::ArrowFunction
+                        | crate::extractors::symbol::JsSymbolKind::Method
+                        | crate::extractors::symbol::JsSymbolKind::Component
+                ) {
+                    symbol_ranges_by_file
+                        .entry(file.clone())
+                        .or_default()
+                        .push((
+                            sym.start_line,
+                            sym.end_line,
+                            sym_id.clone(),
+                            sym.owner_name.clone(),
+                        ));
+                }
                 edges.push(JsGraphEdge {
                     kind: JsEdgeKind::Defines,
                     source: Some(file_id.clone()),
@@ -275,8 +301,6 @@ pub fn build_js_graph(
         }
     }
 
-    let mut emitted_call_edges: std::collections::BTreeSet<(String, String, usize)> =
-        std::collections::BTreeSet::new();
     for file in &project.source_files {
         let file_id = format!("file:{}", file.display());
         if let Some(imps) = imports.get(file) {
@@ -325,7 +349,23 @@ pub fn build_js_graph(
                                             .unwrap_or_else(|| {
                                                 format!("file:{}", target.display())
                                             });
+                                        let target_src = canonical_to_source_file
+                                            .get(&target)
+                                            .cloned()
+                                            .unwrap_or_else(|| target.clone());
                                         if file_ids.contains(&target_id) {
+                                            for name in &imp.imported_names {
+                                                import_target_by_file_name.insert(
+                                                    (file.clone(), name.clone()),
+                                                    target_src.clone(),
+                                                );
+                                            }
+                                            if let Some(ref alias) = imp.namespace_alias {
+                                                import_target_by_file_name.insert(
+                                                    (file.clone(), alias.clone()),
+                                                    target_src.clone(),
+                                                );
+                                            }
                                             edges.push(JsGraphEdge {
                                                 kind: JsEdgeKind::Requires,
                                                 source: Some(file_id.clone()),
@@ -388,7 +428,23 @@ pub fn build_js_graph(
                                             .unwrap_or_else(|| {
                                                 format!("file:{}", target.display())
                                             });
+                                        let target_src = canonical_to_source_file
+                                            .get(&target)
+                                            .cloned()
+                                            .unwrap_or_else(|| target.clone());
                                         if file_ids.contains(&target_id) {
+                                            for name in &imp.imported_names {
+                                                import_target_by_file_name.insert(
+                                                    (file.clone(), name.clone()),
+                                                    target_src.clone(),
+                                                );
+                                            }
+                                            if let Some(ref alias) = imp.namespace_alias {
+                                                import_target_by_file_name.insert(
+                                                    (file.clone(), alias.clone()),
+                                                    target_src.clone(),
+                                                );
+                                            }
                                             edges.push(JsGraphEdge {
                                                 kind: JsEdgeKind::Imports,
                                                 source: Some(file_id.clone()),
@@ -411,12 +467,13 @@ pub fn build_js_graph(
         }
 
         if let Some(refs) = references.get(file) {
-            // JS Phase A 不做类型推断；CALLS 只用同文件/项目唯一名称做保守启发式连边。
+            // JS 调用解析：支持 this.method()、已解析 import/require 作用域绑定、
+            // 内置/原型方法防误绑，按 (caller, callee) 聚合保证 duplicate_edges == 0。
             for reference in refs {
                 if reference.kind != JsReferenceKind::Call {
                     continue;
                 }
-                let Some(source_id) =
+                let Some((source_id, caller_owner)) =
                     source_symbol_for_call(file, reference.line, &symbol_ranges_by_file)
                 else {
                     continue;
@@ -424,6 +481,8 @@ pub fn build_js_graph(
                 let target = resolve_call_target(
                     file,
                     &reference.name,
+                    caller_owner.as_deref(),
+                    &import_target_by_file_name,
                     &symbol_ids_by_file_name,
                     &symbol_ids_by_name,
                 );
@@ -433,22 +492,27 @@ pub fn build_js_graph(
                         confidence,
                         reason,
                     } => {
-                        if emitted_call_edges.insert((
-                            source_id.clone(),
-                            target_id.clone(),
-                            reference.line,
-                        )) {
-                            edges.push(JsGraphEdge {
-                                kind: JsEdgeKind::Calls,
-                                source: Some(source_id),
-                                target: target_id,
-                                properties: Some(serde_json::json!({
-                                    "line": reference.line,
-                                    "callee": reference.name,
-                                    "confidence": confidence,
-                                    "reason": reason,
-                                })),
-                            });
+                        let agg =
+                            resolved_calls
+                                .entry((source_id, target_id))
+                                .or_insert_with(|| JsCallEdgeAgg {
+                                    first_line: reference.line,
+                                    lines: Vec::new(),
+                                    call_count: 0,
+                                    callee: reference.name.clone(),
+                                    confidence,
+                                    reason,
+                                });
+                        agg.call_count += 1;
+                        if reference.line < agg.first_line {
+                            agg.first_line = reference.line;
+                        }
+                        if !agg.lines.contains(&reference.line) {
+                            agg.lines.push(reference.line);
+                        }
+                        if confidence > agg.confidence {
+                            agg.confidence = confidence;
+                            agg.reason = reason;
                         }
                     }
                     CallTargetResolution::Ambiguous { candidates } => {
@@ -467,6 +531,28 @@ pub fn build_js_graph(
             }
         }
     }
+
+    for ((source_id, target_id), mut agg) in resolved_calls {
+        agg.lines.sort_unstable();
+        edges.push(JsGraphEdge {
+            kind: JsEdgeKind::Calls,
+            source: Some(source_id),
+            target: target_id,
+            properties: Some(serde_json::json!({
+                "line": agg.first_line,
+                "lines": agg.lines,
+                "callCount": agg.call_count,
+                "callee": agg.callee,
+                "confidence": agg.confidence,
+                "reason": agg.reason,
+            })),
+        });
+    }
+
+    // 边三元组去重，确保 duplicate_edges == 0；summary 统计在去重后实算。
+    let mut seen_edges: std::collections::HashSet<(JsEdgeKind, Option<String>, String)> =
+        std::collections::HashSet::new();
+    edges.retain(|e| seen_edges.insert((e.kind, e.source.clone(), e.target.clone())));
 
     let framework_hints = if let Some(ref manifest) = project.manifest {
         detect_framework_hints(manifest)
@@ -550,6 +636,21 @@ pub fn build_js_graph(
     }
 }
 
+#[derive(Clone)]
+struct JsSymbolCandidate {
+    id: String,
+    owner_name: Option<String>,
+}
+
+struct JsCallEdgeAgg {
+    first_line: usize,
+    lines: Vec<usize>,
+    call_count: usize,
+    callee: String,
+    confidence: f64,
+    reason: &'static str,
+}
+
 enum CallTargetResolution {
     Resolved {
         target_id: String,
@@ -565,23 +666,215 @@ enum CallTargetResolution {
 fn source_symbol_for_call(
     file: &PathBuf,
     line: usize,
-    symbol_ranges_by_file: &BTreeMap<PathBuf, Vec<(usize, usize, String)>>,
-) -> Option<String> {
+    symbol_ranges_by_file: &BTreeMap<PathBuf, Vec<(usize, usize, String, Option<String>)>>,
+) -> Option<(String, Option<String>)> {
     symbol_ranges_by_file.get(file).and_then(|ranges| {
         ranges
             .iter()
-            .filter(|(start, end, _)| *start <= line && line <= *end)
-            .min_by_key(|(start, end, _)| end.saturating_sub(*start))
-            .map(|(_, _, id)| id.clone())
+            .filter(|(start, end, _, _)| *start <= line && line <= *end)
+            .min_by_key(|(start, end, _, _)| end.saturating_sub(*start))
+            .map(|(_, _, id, owner)| (id.clone(), owner.clone()))
     })
+}
+
+fn is_js_builtin_or_stdlib_call(callee: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "console.",
+        "Math.",
+        "JSON.",
+        "Object.",
+        "Array.",
+        "Promise.",
+        "Number.",
+        "Date.",
+        "Reflect.",
+        "Symbol.",
+        "process.",
+        "window.",
+        "document.",
+        "globalThis.",
+        "Buffer.",
+    ];
+    if PREFIXES.iter().any(|p| callee.starts_with(p)) {
+        return true;
+    }
+    if matches!(
+        callee,
+        "parseInt"
+            | "parseFloat"
+            | "isNaN"
+            | "isFinite"
+            | "setTimeout"
+            | "setInterval"
+            | "clearTimeout"
+            | "clearInterval"
+            | "fetch"
+            | "require"
+            | "Number"
+            | "String"
+            | "Boolean"
+            | "Array"
+            | "Object"
+            | "Error"
+            | "TypeError"
+            | "RangeError"
+            | "Map"
+            | "Set"
+            | "WeakMap"
+            | "WeakSet"
+            | "RegExp"
+            | "Promise"
+            | "Date"
+            | "Symbol"
+            | "BigInt"
+            | "encodeURIComponent"
+            | "decodeURIComponent"
+            | "atob"
+            | "btoa"
+    ) {
+        return true;
+    }
+    if callee.contains('.') && !callee.starts_with("this.") {
+        if let Some(method) = callee.rsplit('.').next() {
+            return matches!(
+                method,
+                "map"
+                    | "filter"
+                    | "forEach"
+                    | "reduce"
+                    | "reduceRight"
+                    | "flatMap"
+                    | "flat"
+                    | "push"
+                    | "pop"
+                    | "shift"
+                    | "unshift"
+                    | "slice"
+                    | "splice"
+                    | "concat"
+                    | "join"
+                    | "split"
+                    | "trim"
+                    | "trimStart"
+                    | "trimEnd"
+                    | "replace"
+                    | "replaceAll"
+                    | "match"
+                    | "includes"
+                    | "indexOf"
+                    | "lastIndexOf"
+                    | "startsWith"
+                    | "endsWith"
+                    | "find"
+                    | "findIndex"
+                    | "some"
+                    | "every"
+                    | "sort"
+                    | "reverse"
+                    | "fill"
+                    | "get"
+                    | "set"
+                    | "has"
+                    | "delete"
+                    | "clear"
+                    | "keys"
+                    | "values"
+                    | "entries"
+                    | "add"
+                    | "then"
+                    | "catch"
+                    | "finally"
+                    | "toString"
+                    | "valueOf"
+                    | "toLowerCase"
+                    | "toUpperCase"
+                    | "substring"
+                    | "substr"
+                    | "padStart"
+                    | "padEnd"
+                    | "bind"
+                    | "call"
+                    | "apply"
+            );
+        }
+    }
+    false
 }
 
 fn resolve_call_target(
     file: &PathBuf,
     callee: &str,
-    symbol_ids_by_file_name: &BTreeMap<(PathBuf, String), Vec<String>>,
-    symbol_ids_by_name: &BTreeMap<String, Vec<String>>,
+    caller_owner: Option<&str>,
+    import_target_by_file_name: &BTreeMap<(PathBuf, String), PathBuf>,
+    symbol_ids_by_file_name: &BTreeMap<(PathBuf, String), Vec<JsSymbolCandidate>>,
+    symbol_ids_by_name: &BTreeMap<String, Vec<JsSymbolCandidate>>,
 ) -> CallTargetResolution {
+    // 0) `this.method()`：优先匹配同文件同 owner_name 方法。
+    if let Some(member) = callee.strip_prefix("this.") {
+        let method = member.split('.').next().unwrap_or(member);
+        if let Some(owner) = caller_owner {
+            if let Some(cands) = symbol_ids_by_file_name.get(&(file.clone(), method.to_string())) {
+                let owned: Vec<&JsSymbolCandidate> = cands
+                    .iter()
+                    .filter(|c| c.owner_name.as_deref() == Some(owner))
+                    .collect();
+                if owned.len() == 1 {
+                    return CallTargetResolution::Resolved {
+                        target_id: owned[0].id.clone(),
+                        confidence: 0.90,
+                        reason: "this-same-class-method",
+                    };
+                }
+            }
+        }
+    }
+
+    // 1) 显式 import/require 绑定。
+    let lookup_pair = if let Some((prefix, last)) = callee.split_once('.') {
+        (
+            prefix.to_string(),
+            last.rsplit('.').next().unwrap_or(last).to_string(),
+        )
+    } else {
+        (callee.to_string(), callee.to_string())
+    };
+    if let Some(target_file) =
+        import_target_by_file_name.get(&(file.clone(), lookup_pair.0.clone()))
+    {
+        if let Some(cands) = symbol_ids_by_file_name.get(&(target_file.clone(), lookup_pair.1)) {
+            if callee.contains('.') {
+                let owned: Vec<&JsSymbolCandidate> = cands
+                    .iter()
+                    .filter(|c| c.owner_name.as_deref() == Some(lookup_pair.0.as_str()))
+                    .collect();
+                if owned.len() == 1 {
+                    return CallTargetResolution::Resolved {
+                        target_id: owned[0].id.clone(),
+                        confidence: 0.88,
+                        reason: "imported-callee-name",
+                    };
+                }
+            }
+            if cands.len() == 1 {
+                return CallTargetResolution::Resolved {
+                    target_id: cands[0].id.clone(),
+                    confidence: 0.88,
+                    reason: "imported-callee-name",
+                };
+            }
+            if !cands.is_empty() {
+                return CallTargetResolution::Ambiguous {
+                    candidates: cands.len(),
+                };
+            }
+        }
+    }
+
+    // 2) 内置/标准库/通用原型方法不落入同文件或全仓盲配。
+    if is_js_builtin_or_stdlib_call(callee) {
+        return CallTargetResolution::Unresolved;
+    }
+
     let mut candidate_names = vec![callee.to_string()];
     if let Some(last) = callee.rsplit('.').next() {
         if last != callee {
@@ -590,34 +883,34 @@ fn resolve_call_target(
     }
 
     for name in &candidate_names {
-        if let Some(ids) = symbol_ids_by_file_name.get(&(file.clone(), name.clone())) {
-            if ids.len() == 1 {
+        if let Some(cands) = symbol_ids_by_file_name.get(&(file.clone(), name.clone())) {
+            if cands.len() == 1 {
                 return CallTargetResolution::Resolved {
-                    target_id: ids[0].clone(),
+                    target_id: cands[0].id.clone(),
                     confidence: 0.85,
                     reason: "same-file-callee-name",
                 };
             }
-            if !ids.is_empty() {
+            if !cands.is_empty() {
                 return CallTargetResolution::Ambiguous {
-                    candidates: ids.len(),
+                    candidates: cands.len(),
                 };
             }
         }
     }
 
     for name in &candidate_names {
-        if let Some(ids) = symbol_ids_by_name.get(name) {
-            if ids.len() == 1 {
+        if let Some(cands) = symbol_ids_by_name.get(name) {
+            if cands.len() == 1 {
                 return CallTargetResolution::Resolved {
-                    target_id: ids[0].clone(),
+                    target_id: cands[0].id.clone(),
                     confidence: 0.55,
                     reason: "project-unique-callee-name",
                 };
             }
-            if !ids.is_empty() {
+            if !cands.is_empty() {
                 return CallTargetResolution::Ambiguous {
-                    candidates: ids.len(),
+                    candidates: cands.len(),
                 };
             }
         }
