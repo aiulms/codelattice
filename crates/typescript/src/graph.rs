@@ -758,6 +758,10 @@ fn is_ts_builtin_or_stdlib_call(callee: &str) -> bool {
         "AppStorage.",
         "LocalStorage.",
         "PersistentStorage.",
+        "LengthMetrics.",
+        "ColorMetrics.",
+        "ResourceManager.",
+        "systemDateTime.",
         "Response.",
         "Request.",
         "URL.",
@@ -869,7 +873,22 @@ fn is_ts_builtin_or_stdlib_call(callee: &str) -> bool {
             | "Deque"
             | "Queue"
             | "Stack"
+            | "$r"
+            | "$rawfile"
+            | "getUIContext"
+            | "Int8Array"
+            | "Uint8ClampedArray"
+            | "Int16Array"
+            | "Uint16Array"
+            | "Uint32Array"
+            | "Float32Array"
+            | "Float64Array"
+            | "BigInt64Array"
+            | "BigUint64Array"
     ) {
+        return true;
+    }
+    if callee == "this.getUIContext" {
         return true;
     }
     if callee.contains('.') && (!callee.starts_with("this.") || callee.matches('.').count() >= 2) {
@@ -960,6 +979,7 @@ fn is_ts_builtin_or_stdlib_call(callee: &str) -> bool {
                     | "stopPropagation"
                     | "focus"
                     | "blur"
+                    | "getUIContext"
             );
         }
     }

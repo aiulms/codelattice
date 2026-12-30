@@ -103,6 +103,9 @@ fn is_arkts_or_js_bare_builtin(name: &str) -> bool {
             | "HashSet"
             | "LinkedList"
             | "animateTo"
+            | "$r"
+            | "$rawfile"
+            | "getUIContext"
     )
 }
 
@@ -125,6 +128,10 @@ fn is_arkts_or_js_stdlib_prefix(callee: &str) -> bool {
         "LocalStorage.",
         "PersistentStorage.",
         "hilog.",
+        "LengthMetrics.",
+        "ColorMetrics.",
+        "ResourceManager.",
+        "systemDateTime.",
     ];
     PREFIXES.iter().any(|p| callee.starts_with(p))
 }
@@ -202,6 +209,7 @@ fn is_common_chain_or_proto_method(method: &str) -> bool {
             | "onTouch"
             | "onFocus"
             | "onBlur"
+            | "getUIContext"
     )
 }
 
@@ -475,9 +483,11 @@ pub(crate) fn append_arkts_call_edges(
                     });
                 }
                 ArkTsCallResolution::Unresolved => {
-                    // 跳过通用原型/链式方法，仅记录真实未确认调用。
+                    // 跳过通用原型/链式方法及未命中的框架 helper（如 this.getUIContext），仅记录真实未确认调用。
                     let method_tail = raw_name.rsplit('.').next().unwrap_or(raw_name);
-                    if !is_common_chain_or_proto_method(method_tail) {
+                    if !is_common_chain_or_proto_method(method_tail)
+                        && raw_name != "this.getUIContext"
+                    {
                         call_evidence.record(UnresolvedCallRecord {
                             caller_id: caller.id.clone(),
                             line: rf.line,

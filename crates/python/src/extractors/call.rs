@@ -307,6 +307,44 @@ pub fn is_common_python_test_or_framework_call(
     false
 }
 
+/// 常见 Python 标准库模块限定调用前缀；仅在项目导入解析失败后的未解析噪音过滤阶段使用，
+/// 不会拦截项目同名模块。
+pub fn is_common_python_stdlib_module_call(callee_qualified: Option<&str>) -> bool {
+    let Some(q) = callee_qualified else {
+        return false;
+    };
+    const PREFIXES: &[&str] = &[
+        "uuid.",
+        "copy.",
+        "math.",
+        "os.",
+        "sys.",
+        "re.",
+        "json.",
+        "time.",
+        "datetime.",
+        "logging.",
+        "functools.",
+        "itertools.",
+        "pathlib.",
+        "typing.",
+        "collections.",
+        "dataclasses.",
+        "enum.",
+        "warnings.",
+        "inspect.",
+        "traceback.",
+        "subprocess.",
+        "shutil.",
+        "tempfile.",
+        "hashlib.",
+        "base64.",
+        "struct.",
+        "binascii.",
+    ];
+    PREFIXES.iter().any(|p| q.starts_with(p))
+}
+
 /// Returns empty vec when tree-sitter-python feature is disabled.
 #[cfg(not(feature = "tree-sitter-python"))]
 pub fn extract_python_calls(

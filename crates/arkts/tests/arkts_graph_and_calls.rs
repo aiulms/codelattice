@@ -385,6 +385,8 @@ struct Main {
     Column() {
       hilog.info(0, "tag", String(123))
       Text(new Error("boom").message)
+      $r("app.string.ok")
+      this.getUIContext()
       this.registry.isCurrent()
     }
   }
@@ -424,7 +426,10 @@ struct Main {
             for s in sites {
                 let expr = s["expression"].as_str().unwrap_or("");
                 assert!(
-                    !matches!(expr, "hilog.info" | "String" | "Error"),
+                    !matches!(
+                        expr,
+                        "hilog.info" | "String" | "Error" | "$r" | "this.getUIContext"
+                    ),
                     "builtin/hilog noise must be filtered from unresolvedCalls: {sites:?}"
                 );
             }

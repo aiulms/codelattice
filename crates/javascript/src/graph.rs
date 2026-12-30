@@ -860,6 +860,15 @@ fn is_js_builtin_or_stdlib_call(callee: &str) -> bool {
             | "afterEach"
             | "beforeAll"
             | "afterAll"
+            | "Int8Array"
+            | "Uint8ClampedArray"
+            | "Int16Array"
+            | "Uint16Array"
+            | "Uint32Array"
+            | "Float32Array"
+            | "Float64Array"
+            | "BigInt64Array"
+            | "BigUint64Array"
     ) {
         return true;
     }

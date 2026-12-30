@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::extractors::call::{
-    is_common_python_stdlib_method, is_common_python_test_or_framework_call, is_python_builtin,
-    PythonCall,
+    is_common_python_stdlib_method, is_common_python_stdlib_module_call,
+    is_common_python_test_or_framework_call, is_python_builtin, PythonCall,
 };
 use crate::extractors::import::PythonImport;
 use crate::extractors::symbol::{PythonSymbol, PythonSymbolKind};
@@ -496,15 +496,21 @@ pub fn build_python_graph(
                     });
                 }
                 CallResolution::Unresolved => {
-                    // 跳过裸内置函数及常见标准库容器/IO/测试/Mock/asyncio 调用，避免产生低价值噪音诊断。
-                    let is_noise = is_common_python_test_or_framework_call(
-                        call.callee_qualified.as_deref(),
-                        &call.callee_name,
-                    ) || if call.receiver.is_none() {
-                        is_python_builtin(&call.callee_name)
-                    } else {
-                        is_common_python_stdlib_method(&call.callee_name)
-                    };
+                    // 跳过裸内置函数及常见标准库容器/IO/测试/Mock/asyncio/标准库模块调用，
+                    // 以及外部基类未命中的 `super().__init__()`，避免低价值噪音诊断。
+                    let is_external_super_init =
+                        call.receiver.as_deref() == Some("super") && call.callee_name == "__init__";
+                    let is_noise = is_external_super_init
+                        || is_common_python_test_or_framework_call(
+                            call.callee_qualified.as_deref(),
+                            &call.callee_name,
+                        )
+                        || is_common_python_stdlib_module_call(call.callee_qualified.as_deref())
+                        || if call.receiver.is_none() {
+                            is_python_builtin(&call.callee_name)
+                        } else {
+                            is_common_python_stdlib_method(&call.callee_name)
+                        };
                     if !is_noise {
                         let callee_display = call
                             .callee_qualified

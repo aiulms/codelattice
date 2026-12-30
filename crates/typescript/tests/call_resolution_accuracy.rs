@@ -421,6 +421,10 @@ class Child extends Base {
     expect(1);
     this.arr.push("a");
     fs.readFileSync("x");
+    Float32Array.from([1, 2]);
+    new Float32Array(4);
+    $r("app.string.title");
+    LengthMetrics.vp(12);
     realMissingTsCall();
   }
 }
@@ -486,7 +490,15 @@ class Child extends Base {
             sites.iter().any(|s| s["expression"] == "realMissingTsCall"),
             "real unresolved call must stay: {sites:?}"
         );
-        for noise in ["super", "expect", "this.arr.push", "fs.readFileSync"] {
+        for noise in [
+            "super",
+            "expect",
+            "this.arr.push",
+            "fs.readFileSync",
+            "Float32Array",
+            "$r",
+            "LengthMetrics.vp",
+        ] {
             assert!(
                 sites.iter().all(|s| s["expression"] != noise),
                 "noise {noise} should be filtered: {sites:?}"

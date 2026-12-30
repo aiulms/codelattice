@@ -595,10 +595,13 @@ class CycleB(CycleA):
 
 class TestSuite:
     def test_case(self):
+        super().__init__()
         self.assertEqual(1, 1)
         m = MagicMock()
         pytest.raises(ValueError)
         asyncio.run(self.test_case)
+        uuid.uuid4()
+        copy.deepcopy(m)
         real_missing_call()
 "#,
         )
@@ -631,6 +634,9 @@ class TestSuite:
             "MagicMock",
             "pytest.raises",
             "asyncio.run",
+            "uuid.uuid4",
+            "copy.deepcopy",
+            "super.__init__",
         ] {
             assert!(
                 sites.iter().all(|s| s["expression"] != noise),
