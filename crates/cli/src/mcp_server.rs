@@ -23648,7 +23648,7 @@ fn handle_cross_project_impact(_cache: &mut McpCache, params: &Value) -> Result<
     let root = params["root"]
         .as_str()
         .ok_or_else(|| mcp_error("missing_parameter", "Missing required parameter: root"))?;
-    let (validated, _protected) = validate_workspace_root_path(root)?;
+    let (validated, protected) = validate_workspace_root_path(root)?;
     let compact = params["compact"].as_bool().unwrap_or(false);
     let redact_root = params["redactRoot"].as_bool().unwrap_or(true);
 
@@ -23721,6 +23721,10 @@ fn handle_cross_project_impact(_cache: &mut McpCache, params: &Value) -> Result<
                 obj.insert("recommendedNextCalls".to_string(), recommended);
             }
         }
+    }
+
+    if !protected {
+        crate::polyglot_bridge::attach_cross_project_bridge_hints(&validated, &target, &mut out);
     }
 
     Ok(tool_result(&out))

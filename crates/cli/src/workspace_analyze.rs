@@ -31,6 +31,7 @@ fn analyze_project(root: &Path, language: &str) -> Result<(Value, Vec<Value>, Ve
         "go" => crate::run_go_analysis(root),
         "c" => crate::run_c_analysis(root),
         "cpp" => crate::run_cpp_analysis(root),
+        "objc" => crate::run_objc_analysis(root),
         "shell" => crate::run_shell_analysis(root),
         "arkts" => crate::run_arkts_analysis(root),
         "cangjie" => crate::run_cangjie_analysis(root),
@@ -254,6 +255,11 @@ where
         return Err(());
     }
 
+    // 4.5. 跨语言显式静态调用桥发现（Cangjie FFI / Go CGO / ArkTS+TS NAPI）。
+    let bridge_outcome =
+        crate::polyglot_bridge::discover_polyglot_bridges(root_path, &merged_nodes, &merged_edges);
+    merged_edges.extend(bridge_outcome.edges);
+
     // 5. 构造合成 analyze Value 供转换器复用（relationKey 在转换器里按最终 id 重算）。
     let synthetic = json!({
         "schemaVersion": "0.3.0",
@@ -294,13 +300,22 @@ where
             inspection_summary["failedProjects"] = json!(failures.len());
         }
         obj.insert("inspectionSummary".to_string(), inspection_summary);
+        obj.insert("polyglotBridges".to_string(), bridge_outcome.summary);
 
-        // limitations：跨语言调用未解析 + 单语言失败点名。
+        // limitations：保留 "Cross-language calls are NOT resolved" 兼容子串，
+        // 若发现显式静态桥则诚实说明解析范围与未覆盖的动态边界。
         if let Some(limitations) = obj.get_mut("limitations").and_then(Value::as_object_mut) {
             if let Some(notes) = limitations.get_mut("notes").and_then(Value::as_array_mut) {
-                notes.push(json!(
-                    "Cross-language calls are NOT resolved; this is a union of per-language subgraphs, not a cross-language graph."
-                ));
+                if bridge_outcome.edge_count == 0 {
+                    notes.push(json!(
+                        "Cross-language calls are NOT resolved; this is a union of per-language subgraphs, not a cross-language graph."
+                    ));
+                } else {
+                    notes.push(json!(format!(
+                        "Cross-language calls are NOT resolved generally; only explicit static FFI/CGO/NAPI bridges ({} edge(s)) were linked with bounded evidence — dynamic dispatch/RPC/reflection remain unresolved.",
+                        bridge_outcome.edge_count
+                    )));
+                }
                 for f in &failures {
                     // Value 的 Display 会带 JSON 引号，点名必须取原字符串
                     notes.push(json!(format!(
@@ -315,6 +330,41 @@ where
     }
 
     Ok(snapshot)
+}
+
+/// 判断被标记为 `"c"` 的目录（常见于 CMakeLists.txt）是否实为纯 C++ 源码目录。
+fn area_prefers_cpp(dir: &Path) -> bool {
+    let mut has_c = false;
+    let mut has_cpp = false;
+    let mut stack = vec![dir.to_path_buf()];
+    let mut seen_dirs = 0usize;
+    while let Some(cur) = stack.pop() {
+        seen_dirs += 1;
+        if seen_dirs > 64 {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if matches!(name, ".git" | "build" | "out" | "target" | "node_modules") {
+                        continue;
+                    }
+                }
+                stack.push(path);
+            } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                match ext {
+                    "c" => has_c = true,
+                    "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => has_cpp = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+    has_cpp && !has_c
 }
 
 /// analyze-workspace 子命令入口。
@@ -342,6 +392,8 @@ pub fn run_analyze_workspace_command(root: &str, format: &str) {
     };
 
     // 2. 候选 = projects ∪ sourceOnlyAreas 中 analyzable 行。
+    //    CMakeLists.txt 在 workspace-model 中默认标为 "c"；若目录下实为 C++ 源码而无 .c，
+    //    改走 "cpp" 分析器，避免漏掉 C++ extern "C" 与 NAPI 注册文件。
     let mut candidates: Vec<(String, String)> = Vec::new();
     for area in inspection
         .projects
@@ -351,9 +403,15 @@ pub fn run_analyze_workspace_command(root: &str, format: &str) {
         let Some(lang) = area.language.as_deref() else {
             continue;
         };
-        let (ok, _reason) = language_analyzable(lang);
+        let resolved_lang = if lang == "c" && area_prefers_cpp(&root_path.join(&area.relative_path))
+        {
+            "cpp"
+        } else {
+            lang
+        };
+        let (ok, _reason) = language_analyzable(resolved_lang);
         if ok {
-            candidates.push((area.relative_path.clone(), lang.to_string()));
+            candidates.push((area.relative_path.clone(), resolved_lang.to_string()));
         }
     }
 

@@ -333,6 +333,7 @@ const SUPPORTED_MANIFESTS: &[(&str, &str)] = &[
     ("pyproject.toml", "python"),
     ("setup.py", "python"),
     ("cjpm.toml", "cangjie"),
+    ("oh-package.json5", "arkts"),
     ("CMakeLists.txt", "c"),
     ("go.mod", "go"),
 ];

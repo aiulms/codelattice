@@ -38,6 +38,7 @@ mod mcp_server;
     feature = "tree-sitter-arkts"
 ))]
 pub mod native_bindings;
+pub(crate) mod polyglot_bridge;
 mod python_bridge;
 mod rust_bridge;
 mod shell_bridge;

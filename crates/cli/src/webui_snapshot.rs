@@ -325,8 +325,18 @@ fn language_for_path(path: &str) -> Option<&'static str> {
 }
 
 fn build_graph_section(nodes: &[Value], edge_list: &[Value]) -> Value {
-    // 边上引用到的节点 id（只扫前 MAX_EDGES 条，与选中窗口一致）
-    let mut edge_node_ids: HashSet<&str> = HashSet::new();
+    // 先收集跨语言桥端点 ID：避免大型合并图中桥接节点被 MAX_NODES 截断。
+    let mut bridge_endpoint_ids: HashSet<&str> = HashSet::new();
+    for e in edge_list {
+        let etype = edge_endpoint(e, &["type", "kind", "label"]);
+        if edge_kind(etype) == "bridges" {
+            bridge_endpoint_ids.insert(edge_endpoint(e, &["source", "sourceId", "from"]));
+            bridge_endpoint_ids.insert(edge_endpoint(e, &["target", "targetId", "to"]));
+        }
+    }
+
+    // 边上引用到的节点 id（优先涵盖全部桥接边，再扫前 MAX_EDGES 条普通边）
+    let mut edge_node_ids: HashSet<&str> = bridge_endpoint_ids.clone();
     for e in edge_list.iter().take(MAX_EDGES) {
         edge_node_ids.insert(edge_endpoint(e, &["source", "sourceId", "from"]));
         edge_node_ids.insert(edge_endpoint(e, &["target", "targetId", "to"]));
@@ -346,13 +356,42 @@ fn build_graph_section(nodes: &[Value], edge_list: &[Value]) -> Value {
         })
         .collect();
 
+    let node_is_bridge_ep = |n: &&Value| {
+        n.get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| bridge_endpoint_ids.contains(id))
+    };
+
     let pkg_limit = 10.min(MAX_NODES);
     let file_limit = 50.min(MAX_NODES.saturating_sub(pkg_limit));
     let symbol_limit = MAX_NODES.saturating_sub(pkg_limit + file_limit);
     let mut selected: Vec<&Value> = Vec::new();
     selected.extend(pkg_nodes.iter().take(pkg_limit).copied());
-    selected.extend(sf_nodes.iter().take(file_limit).copied());
-    selected.extend(sym_nodes.iter().take(symbol_limit).copied());
+    // 文件节点与符号节点均优先保留跨语言桥端点，再按原顺序补齐窗口。
+    let mut picked_files = 0usize;
+    for n in sf_nodes
+        .iter()
+        .filter(|n| node_is_bridge_ep(n))
+        .chain(sf_nodes.iter().filter(|n| !node_is_bridge_ep(n)))
+    {
+        if picked_files >= file_limit {
+            break;
+        }
+        selected.push(*n);
+        picked_files += 1;
+    }
+    let mut picked_syms = 0usize;
+    for n in sym_nodes
+        .iter()
+        .filter(|n| node_is_bridge_ep(n))
+        .chain(sym_nodes.iter().filter(|n| !node_is_bridge_ep(n)))
+    {
+        if picked_syms >= symbol_limit {
+            break;
+        }
+        selected.push(*n);
+        picked_syms += 1;
+    }
     selected.extend(edge_connected.iter().take(10).copied());
     selected.truncate(MAX_NODES);
 
@@ -438,8 +477,17 @@ fn build_graph_section(nodes: &[Value], edge_list: &[Value]) -> Value {
         graph_nodes.push(gn);
     }
 
+    // 优先输出跨语言桥边，确保不会在普通边达到 MAX_EDGES 后被丢弃。
     let mut graph_edges = Vec::new();
-    for e in edge_list {
+    for e in edge_list
+        .iter()
+        .filter(|e| edge_kind(edge_endpoint(e, &["type", "kind", "label"])) == "bridges")
+        .chain(
+            edge_list
+                .iter()
+                .filter(|e| edge_kind(edge_endpoint(e, &["type", "kind", "label"])) != "bridges"),
+        )
+    {
         let src = edge_endpoint(e, &["source", "sourceId", "from"]);
         let tgt = edge_endpoint(e, &["target", "targetId", "to"]);
         // 不允许 dangling edge：端点必须都落在选中节点集合内
@@ -463,6 +511,16 @@ fn build_graph_section(nodes: &[Value], edge_list: &[Value]) -> Value {
                 ge["reason"] = truncate_chars(reason, 100).into();
             }
         }
+        for k in [
+            "bridgeKind",
+            "sourceLanguage",
+            "targetLanguage",
+            "externalName",
+        ] {
+            if let Some(v) = prop_str(e, k) {
+                ge[k] = json!(v);
+            }
+        }
         graph_edges.push(ge);
         if graph_edges.len() >= MAX_EDGES {
             break;
@@ -472,6 +530,10 @@ fn build_graph_section(nodes: &[Value], edge_list: &[Value]) -> Value {
     let file_node_count = graph_nodes.iter().filter(|n| n["kind"] == "file").count();
     let symbol_node_count = graph_nodes.iter().filter(|n| n["kind"] == "symbol").count();
     let call_edge_count = graph_edges.iter().filter(|e| e["kind"] == "calls").count();
+    let bridge_edge_count = graph_edges
+        .iter()
+        .filter(|e| e["kind"] == "bridges")
+        .count();
     let has_nodes = !graph_nodes.is_empty();
 
     json!({
@@ -485,6 +547,7 @@ fn build_graph_section(nodes: &[Value], edge_list: &[Value]) -> Value {
             "fileNodeCount": file_node_count,
             "symbolNodeCount": symbol_node_count,
             "callEdgeCount": call_edge_count,
+            "bridgeEdgeCount": bridge_edge_count,
         },
         // 各类有独立配额，边也可能因端点落在窗口外被丢弃。
         "truncated": graph_nodes.len() < nodes.len() || graph_edges.len() < edge_list.len(),
@@ -534,6 +597,7 @@ fn edge_kind(etype: &str) -> &'static str {
     match etype {
         // 仓颉 Uses 含类型引用；只有显式调用边可显示为 calls。
         "CALLS" | "calls" => "calls",
+        "BRIDGES" | "bridges" | "CALLS_FFI" | "calls_ffi" => "bridges",
         "DEFINES" | "defines" => "defines",
         "IMPORTS" | "imports" => "imports",
         "ownsSource" | "containsPackage" | "OWNS_SOURCE" | "CONTAINS_PACKAGE" => "owns",
