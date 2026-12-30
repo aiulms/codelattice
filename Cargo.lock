@@ -550,6 +550,7 @@ dependencies = [
 name = "gitnexus-objc"
 version = "0.17.0-beta.3"
 dependencies = [
+ "rayon",
  "serde",
  "serde_json",
  "thiserror",

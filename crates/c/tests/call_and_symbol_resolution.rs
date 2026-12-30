@@ -240,4 +240,71 @@ int call_c(void) { return helper(); }
             "call_c must not bind to another file's static helper: {calls:?}"
         );
     }
+
+    #[test]
+    fn ambiguous_and_unresolved_calls_emit_call_evidence_and_reverse_index() {
+        let dir = temp_project("evidence");
+        std::fs::write(dir.join("Makefile"), "all:\n").unwrap();
+        std::fs::write(
+            dir.join("impl_a.c"),
+            "int compute(int x) { return x + 1; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("impl_b.c"),
+            "int compute(int x) { return x + 2; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("main.c"),
+            r#"int compute(int x);
+int external_hook(int x);
+int caller(int x) {
+    return compute(x) + external_hook(x);
+}
+"#,
+        )
+        .unwrap();
+
+        let graph = analyze_c(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_graph_integrity(&graph);
+
+        let caller = graph
+            .nodes
+            .iter()
+            .find(|n| n.label == "caller")
+            .expect("caller node must exist");
+        let sites = caller.properties["unresolvedCalls"]
+            .as_array()
+            .expect("caller should have unresolvedCalls");
+        let amb = sites
+            .iter()
+            .find(|s| s["expression"] == "compute")
+            .expect("ambiguous compute call must be recorded");
+        assert_eq!(amb["candidateCount"], 2);
+        assert_eq!(amb["candidateBasis"], "ambiguous_symbol_name");
+        assert!(
+            sites
+                .iter()
+                .any(|s| s["expression"] == "external_hook" && s["candidateCount"] == 0),
+            "unresolved external_hook must be recorded with 0 candidates: {sites:?}"
+        );
+
+        let compute_defs: Vec<_> = graph
+            .nodes
+            .iter()
+            .filter(|n| n.label == "compute" && n.properties["isDefinition"] == true)
+            .collect();
+        assert_eq!(compute_defs.len(), 2);
+        for def in compute_defs {
+            let possible = def.properties["possibleCallerIds"]
+                .as_array()
+                .expect("compute definition must list possibleCallerIds");
+            assert!(
+                possible.iter().any(|id| id.as_str() == Some(&caller.id)),
+                "possibleCallerIds must reference caller: {possible:?}"
+            );
+        }
+    }
 }

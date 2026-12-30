@@ -249,4 +249,107 @@ export struct Card {
             "expected Card.build -> pageHeader; got: {calls:?}"
         );
     }
+
+    #[test]
+    fn arkts_ambiguous_calls_emit_call_evidence_without_dangling_pruned_ids() {
+        let dir = temp_project("evidence");
+        std::fs::write(dir.join("oh-package.json5"), r#"{"name": "demo"}"#).unwrap();
+        std::fs::write(
+            dir.join("entry/src/main/ets/pages/One.ets"),
+            r#"export function handleEvent(): void {}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("entry/src/main/ets/pages/Two.ets"),
+            r#"export function handleEvent(): void {}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("entry/src/main/ets/pages/Host.ets"),
+            r#"@Component
+struct Host {
+  build() {
+    Column() {
+      Text("hi")
+      handleEvent()
+      unknownArkAction()
+    }
+  }
+}
+"#,
+        )
+        .unwrap();
+
+        let graph = analyze_arkts(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_graph_integrity(&graph);
+
+        let valid_ids: HashSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+        for node in &graph.nodes {
+            if let Some(sites) = node.properties["unresolvedCalls"].as_array() {
+                for site in sites {
+                    if let Some(cands) = site["candidateIds"].as_array() {
+                        for id in cands.iter().filter_map(|v| v.as_str()) {
+                            assert!(
+                                valid_ids.contains(id),
+                                "dangling candidateId {id} on {}",
+                                node.id
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(possible) = node.properties["possibleCallerIds"].as_array() {
+                for id in possible.iter().filter_map(|v| v.as_str()) {
+                    assert!(
+                        valid_ids.contains(id),
+                        "dangling possibleCallerId {id} on {}",
+                        node.id
+                    );
+                }
+            }
+        }
+
+        let host_build = graph
+            .nodes
+            .iter()
+            .find(|n| {
+                n.properties["arktsKind"] == "buildMethod" && n.properties["parentName"] == "Host"
+            })
+            .expect("Host.build must exist");
+        let sites = host_build.properties["unresolvedCalls"]
+            .as_array()
+            .expect("Host.build should have unresolvedCalls");
+        let amb = sites
+            .iter()
+            .find(|s| s["expression"] == "handleEvent")
+            .expect("ambiguous handleEvent must be recorded");
+        assert_eq!(amb["candidateCount"], 2);
+        assert!(
+            sites
+                .iter()
+                .any(|s| s["expression"] == "unknownArkAction" && s["candidateCount"] == 0),
+            "unresolved unknownArkAction must be recorded: {sites:?}"
+        );
+
+        let targets: Vec<_> = graph
+            .nodes
+            .iter()
+            .filter(|n| n.properties["name"] == "handleEvent")
+            .collect();
+        assert_eq!(targets.len(), 2);
+        for t in targets {
+            let possible = t.properties["possibleCallerIds"]
+                .as_array()
+                .expect("handleEvent target must have possibleCallerIds");
+            assert!(
+                possible
+                    .iter()
+                    .any(|id| id.as_str() == Some(&host_build.id)),
+                "possibleCallerIds must reference Host.build: {possible:?}"
+            );
+        }
+    }
 }

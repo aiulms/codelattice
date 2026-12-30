@@ -390,6 +390,7 @@ pub fn build_cpp_graph(
 
     // 6. 重载安全、头文件感知的函数级 CALLS 边
     append_cpp_call_edges(
+        &mut nodes,
         &file_ids,
         &file_rels,
         &sym_entries,

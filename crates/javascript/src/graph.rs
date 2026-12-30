@@ -180,6 +180,7 @@ pub fn build_js_graph(
         BTreeMap::new();
     let mut import_target_by_file_name: BTreeMap<(PathBuf, String), PathBuf> = BTreeMap::new();
     let mut resolved_calls: BTreeMap<(String, String), JsCallEdgeAgg> = BTreeMap::new();
+    let mut call_evidence = gitnexus_typescript::call_evidence::CallEvidenceCollector::default();
     let mut exported_symbols: Vec<serde_json::Value> = Vec::new();
 
     for file in &project.source_files {
@@ -515,18 +516,59 @@ pub fn build_js_graph(
                             agg.reason = reason;
                         }
                     }
-                    CallTargetResolution::Ambiguous { candidates } => {
+                    CallTargetResolution::Ambiguous { candidates, reason } => {
                         diagnostics.push(serde_json::json!({
                             "kind": "javascript-call-ambiguous",
                             "severity": "info",
                             "source": file_id,
                             "callee": reference.name,
                             "line": reference.line,
-                            "candidateCount": candidates,
-                            "reason": "multiple-symbols-match-callee",
+                            "candidateCount": candidates.len(),
+                            "reason": reason,
                         }));
+                        call_evidence.record(
+                            gitnexus_typescript::call_evidence::UnresolvedCallRecord {
+                                caller_id: source_id,
+                                line: reference.line,
+                                column: 0,
+                                expression: reference.name.clone(),
+                                reason,
+                                candidate_basis: Some("ambiguous_symbol_name"),
+                                candidate_ids: candidates,
+                                receiver:
+                                    gitnexus_typescript::call_evidence::receiver_from_dotted_callee(
+                                        &reference.name,
+                                    ),
+                            },
+                        );
                     }
-                    CallTargetResolution::Unresolved => {}
+                    CallTargetResolution::Unresolved => {
+                        // 过滤内置/原型噪音，仅上报真实未确认调用供五桶证据计量。
+                        let trimmed = reference.name.trim();
+                        if !trimmed.is_empty()
+                            && !trimmed.starts_with('.')
+                            && !is_js_builtin_or_stdlib_call(trimmed)
+                        {
+                            call_evidence
+                                .record(gitnexus_typescript::call_evidence::UnresolvedCallRecord {
+                                caller_id: source_id,
+                                line: reference.line,
+                                column: 0,
+                                expression: trimmed.to_string(),
+                                reason: if trimmed.contains('.') {
+                                    "receiver-call-unresolved"
+                                } else {
+                                    "call-target-unresolved"
+                                },
+                                candidate_basis: None,
+                                candidate_ids: Vec::new(),
+                                receiver:
+                                    gitnexus_typescript::call_evidence::receiver_from_dotted_callee(
+                                        trimmed,
+                                    ),
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -626,6 +668,9 @@ pub fn build_js_graph(
         "staticOnly": true,
     });
 
+    // 挂载 callEvidence.v1 未确认/歧义调用证据与反向候选索引。
+    call_evidence.attach_to_properties(&mut nodes, |n| n.id.as_str(), |n| &mut n.properties);
+
     JsGraphOutput {
         nodes,
         edges,
@@ -658,7 +703,8 @@ enum CallTargetResolution {
         reason: &'static str,
     },
     Ambiguous {
-        candidates: usize,
+        candidates: Vec<String>,
+        reason: &'static str,
     },
     Unresolved,
 }
@@ -864,7 +910,8 @@ fn resolve_call_target(
             }
             if !cands.is_empty() {
                 return CallTargetResolution::Ambiguous {
-                    candidates: cands.len(),
+                    candidates: cands.iter().map(|c| c.id.clone()).collect(),
+                    reason: "multiple-symbols-match-callee",
                 };
             }
         }
@@ -893,7 +940,8 @@ fn resolve_call_target(
             }
             if !cands.is_empty() {
                 return CallTargetResolution::Ambiguous {
-                    candidates: cands.len(),
+                    candidates: cands.iter().map(|c| c.id.clone()).collect(),
+                    reason: "multiple-symbols-match-callee",
                 };
             }
         }
@@ -910,7 +958,8 @@ fn resolve_call_target(
             }
             if !cands.is_empty() {
                 return CallTargetResolution::Ambiguous {
-                    candidates: cands.len(),
+                    candidates: cands.iter().map(|c| c.id.clone()).collect(),
+                    reason: "multiple-symbols-match-callee",
                 };
             }
         }

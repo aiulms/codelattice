@@ -3510,6 +3510,7 @@ fn run_arkts_analysis_with_trace(
     ),
     String,
 > {
+    use rayon::prelude::*;
     use std::collections::BTreeMap;
 
     let total_start = std::time::Instant::now();
@@ -3545,14 +3546,17 @@ fn run_arkts_analysis_with_trace(
         Vec<gitnexus_arkts::ArkTsDecoratedFn>,
     > = BTreeMap::new();
 
-    for file in &source_files {
-        let source = match std::fs::read_to_string(file) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
+    let extracted = source_files
+        .par_iter()
+        .filter_map(|file| {
+            let source = std::fs::read_to_string(file).ok()?;
+            let extraction = gitnexus_arkts::extract_arkts_file(&source);
+            Some((file.clone(), extraction))
+        })
+        .collect::<Vec<_>>();
 
-        let extraction = gitnexus_arkts::extract_arkts_file(&source);
-
+    // 并行提取后统一写入 BTreeMap，确保节点与边顺序完全确定。
+    for (file, extraction) in extracted {
         symbols_by_file.insert(file.clone(), extraction.base.symbols);
         imports_by_file.insert(file.clone(), extraction.base.imports);
         references_by_file.insert(file.clone(), extraction.base.references);
@@ -3561,7 +3565,7 @@ fn run_arkts_analysis_with_trace(
             components_by_file.insert(file.clone(), extraction.components);
         }
         if !extraction.decorated_fns.is_empty() {
-            decorated_fns_by_file.insert(file.clone(), extraction.decorated_fns);
+            decorated_fns_by_file.insert(file, extraction.decorated_fns);
         }
     }
     let extraction_ms = elapsed_ms(stage_start);
@@ -4172,6 +4176,7 @@ fn run_c_analysis_with_trace(
     ),
     String,
 > {
+    use rayon::prelude::*;
     use std::collections::BTreeMap;
 
     let total_start = std::time::Instant::now();
@@ -4202,14 +4207,17 @@ fn run_c_analysis_with_trace(
         BTreeMap::new();
     let mut calls_by_file: BTreeMap<std::path::PathBuf, Vec<gitnexus_c::CCall>> = BTreeMap::new();
 
-    for file in &all_files {
-        let source = match std::fs::read_to_string(file) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
+    let extracted = all_files
+        .par_iter()
+        .filter_map(|file| {
+            let source = std::fs::read_to_string(file).ok()?;
+            let extraction = gitnexus_c::extract_c_file(&source);
+            Some((file.clone(), extraction))
+        })
+        .collect::<Vec<_>>();
 
-        let extraction = gitnexus_c::extract_c_file(&source);
-
+    // 汇聚到 BTreeMap 保证并行提取结果有序且确定。
+    for (file, extraction) in extracted {
         if !extraction.symbols.is_empty() {
             symbols_by_file.insert(file.clone(), extraction.symbols);
         }
@@ -4217,7 +4225,7 @@ fn run_c_analysis_with_trace(
             includes_by_file.insert(file.clone(), extraction.includes);
         }
         if !extraction.calls.is_empty() {
-            calls_by_file.insert(file.clone(), extraction.calls);
+            calls_by_file.insert(file, extraction.calls);
         }
     }
     let extraction_ms = elapsed_ms(stage_start);
@@ -4552,6 +4560,7 @@ fn run_cpp_analysis_with_trace(
     ),
     String,
 > {
+    use rayon::prelude::*;
     use std::collections::BTreeMap;
 
     let total_start = std::time::Instant::now();
@@ -4581,32 +4590,38 @@ fn run_cpp_analysis_with_trace(
     let mut includes_by_file: BTreeMap<std::path::PathBuf, Vec<gitnexus_cpp::CppInclude>> =
         BTreeMap::new();
 
-    let mut parser = gitnexus_cpp::extractors::try_init_cpp_parser()
+    // 保留解析器可用性前置检查，避免错误语义因并行化发生改变。
+    let _parser_probe = gitnexus_cpp::extractors::try_init_cpp_parser()
         .ok_or_else(|| "C++ parser is unavailable".to_string())?;
     let mut parsed_files = Vec::new();
 
-    for file in &all_files {
-        let source = match std::fs::read_to_string(file) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
+    // 每个 rayon 工作线程复用独立的 tree-sitter Parser，避免锁竞争与重复初始化。
+    let extracted = all_files
+        .par_iter()
+        .map_init(
+            gitnexus_cpp::extractors::try_init_cpp_parser,
+            |parser_opt, file| {
+                let parser = parser_opt.as_mut()?;
+                let source = std::fs::read_to_string(file).ok()?;
+                let tree = gitnexus_cpp::extractors::parse_cpp_source(parser, &source).ok()?;
+                let root_node = tree.root_node();
 
-        let tree = match gitnexus_cpp::extractors::parse_cpp_source(&mut parser, &source) {
-            Ok(t) => t,
-            Err(_) => continue,
-        };
-        let root_node = tree.root_node();
+                let syms = gitnexus_cpp::extract_cpp_symbols_from_root(&root_node, &source);
+                let incs = gitnexus_cpp::extract_cpp_includes_from_root(&root_node, &source);
+                Some((file.clone(), source, tree, syms, incs))
+            },
+        )
+        .flatten()
+        .collect::<Vec<_>>();
 
-        let syms = gitnexus_cpp::extract_cpp_symbols_from_root(&root_node, &source);
-        let incs = gitnexus_cpp::extract_cpp_includes_from_root(&root_node, &source);
-
+    for (file, source, tree, syms, incs) in extracted {
         if !syms.is_empty() {
             symbols_by_file.insert(file.clone(), syms);
         }
         if !incs.is_empty() {
             includes_by_file.insert(file.clone(), incs);
         }
-        parsed_files.push((file.clone(), source, tree));
+        parsed_files.push((file, source, tree));
     }
     let extraction_ms = elapsed_ms(stage_start);
 
@@ -4634,19 +4649,29 @@ fn run_cpp_analysis_with_trace(
     let stage_start = std::time::Instant::now();
     let mut calls_by_file: BTreeMap<std::path::PathBuf, Vec<gitnexus_cpp::CppCall>> =
         BTreeMap::new();
-    for (file, source, tree) in &parsed_files {
-        let rel = file.strip_prefix(root).unwrap_or(file);
-        let rel_path = rel.to_string_lossy();
-        let root_node = tree.root_node();
-        let calls = gitnexus_cpp::extract_cpp_calls_from_root(
-            &root_node,
-            source,
-            &rel_path,
-            &project_fn_names,
-        );
-        if !calls.is_empty() {
-            calls_by_file.insert(file.clone(), calls);
-        }
+    // tree_sitter::Tree 为 Send（非 Sync），使用 into_par_iter 转移所有权并行提取调用。
+    let call_entries = parsed_files
+        .into_par_iter()
+        .filter_map(|(file, source, tree)| {
+            let rel = file.strip_prefix(root).unwrap_or(&file);
+            let rel_path = rel.to_string_lossy();
+            let root_node = tree.root_node();
+            let calls = gitnexus_cpp::extract_cpp_calls_from_root(
+                &root_node,
+                &source,
+                &rel_path,
+                &project_fn_names,
+            );
+            if calls.is_empty() {
+                None
+            } else {
+                Some((file, calls))
+            }
+        })
+        .collect::<Vec<_>>();
+
+    for (file, calls) in call_entries {
+        calls_by_file.insert(file, calls);
     }
     let call_extraction_ms = elapsed_ms(stage_start);
 
@@ -5031,6 +5056,7 @@ fn run_shell_analysis_with_trace(
     ),
     String,
 > {
+    use rayon::prelude::*;
     use std::collections::BTreeMap;
 
     let total_start = std::time::Instant::now();
@@ -5048,20 +5074,24 @@ fn run_shell_analysis_with_trace(
 
     let stage_start = std::time::Instant::now();
     let mut analyses_by_file = BTreeMap::new();
-    for file in &files {
-        let source = match std::fs::read_to_string(file) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-        let rel_path = file
-            .strip_prefix(&project.root)
-            .unwrap_or(file)
-            .to_string_lossy()
-            .replace('\\', "/");
-        analyses_by_file.insert(
-            file.clone(),
-            gitnexus_shell::extract_shell_file(&source, &rel_path),
-        );
+    let extracted = files
+        .par_iter()
+        .filter_map(|file| {
+            let source = std::fs::read_to_string(file).ok()?;
+            let rel_path = file
+                .strip_prefix(&project.root)
+                .unwrap_or(file)
+                .to_string_lossy()
+                .replace('\\', "/");
+            Some((
+                file.clone(),
+                gitnexus_shell::extract_shell_file(&source, &rel_path),
+            ))
+        })
+        .collect::<Vec<_>>();
+
+    for (file, analysis) in extracted {
+        analyses_by_file.insert(file, analysis);
     }
     let extraction_ms = elapsed_ms(stage_start);
 

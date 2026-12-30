@@ -117,4 +117,79 @@ export function caller(items) {
             "console.log / items.map must not bind to Noise methods: {call_edges:?}"
         );
     }
+
+    #[test]
+    fn js_ambiguous_calls_emit_call_evidence_and_reverse_index() {
+        let dir = temp_dir("evidence");
+        let a_file = dir.join("a.js");
+        let b_file = dir.join("b.js");
+        let main_file = dir.join("main.js");
+
+        let a_src = "export function ping() { return 1; }\n";
+        let b_src = "export function ping() { return 2; }\n";
+        let main_src = r#"export function caller() {
+  missingFn();
+  return ping();
+}
+"#;
+        std::fs::write(&a_file, a_src).unwrap();
+        std::fs::write(&b_file, b_src).unwrap();
+        std::fs::write(&main_file, main_src).unwrap();
+
+        let mut syms = BTreeMap::new();
+        let mut imps = BTreeMap::new();
+        let mut refs = BTreeMap::new();
+        for (file, src) in [(&a_file, a_src), (&b_file, b_src), (&main_file, main_src)] {
+            let ext = extract_js_file(src, JsLanguage::JavaScript);
+            syms.insert(file.clone(), ext.symbols);
+            imps.insert(file.clone(), ext.imports);
+            refs.insert(file.clone(), ext.references);
+        }
+
+        let project = JsProject {
+            root: dir.clone(),
+            kind: JsProjectKind::JavaScript,
+            manifest: None,
+            source_files: vec![a_file, b_file, main_file],
+        };
+        let resolver = JsModuleResolver::new(dir.clone());
+        let graph = build_js_graph(&project, &syms, &imps, &refs, Some(&resolver));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let caller = graph
+            .nodes
+            .iter()
+            .find(|n| n.properties["name"] == "caller")
+            .expect("caller node must exist");
+        let sites = caller.properties["unresolvedCalls"]
+            .as_array()
+            .expect("caller should have unresolvedCalls");
+        let ping_site = sites
+            .iter()
+            .find(|s| s["expression"] == "ping")
+            .expect("ambiguous ping site must be recorded");
+        assert_eq!(ping_site["candidateCount"], 2);
+        assert!(
+            sites
+                .iter()
+                .any(|s| s["expression"] == "missingFn" && s["candidateCount"] == 0),
+            "unresolved missingFn must be recorded: {sites:?}"
+        );
+
+        let pings: Vec<_> = graph
+            .nodes
+            .iter()
+            .filter(|n| n.properties["name"] == "ping")
+            .collect();
+        assert_eq!(pings.len(), 2);
+        for p in pings {
+            let possible = p.properties["possibleCallerIds"]
+                .as_array()
+                .expect("ping candidate must have possibleCallerIds");
+            assert!(
+                possible.iter().any(|id| id.as_str() == Some(&caller.id)),
+                "possibleCallerIds must reference caller: {possible:?}"
+            );
+        }
+    }
 }

@@ -300,5 +300,35 @@ void caller_b(int unknown_obj) {
             "expected cpp-call-ambiguous diagnostic for ping: {:?}",
             graph.diagnostics
         );
+
+        let caller_b = graph
+            .nodes
+            .iter()
+            .find(|n| n.label == "caller_b")
+            .expect("caller_b node must exist");
+        let sites = caller_b.properties["unresolvedCalls"]
+            .as_array()
+            .expect("caller_b should have unresolvedCalls");
+        let ping_site = sites
+            .iter()
+            .find(|s| s["receiver"]["member"] == "ping")
+            .expect("ambiguous ping site must be recorded with receiver.member");
+        assert_eq!(ping_site["candidateCount"], 2);
+        assert_eq!(ping_site["candidateBasis"], "ambiguous_symbol_name");
+
+        for qname in ["Alpha::ping", "Beta::ping"] {
+            let target = graph
+                .nodes
+                .iter()
+                .find(|n| n.properties.get("qualifiedName").and_then(|v| v.as_str()) == Some(qname))
+                .unwrap_or_else(|| panic!("missing node for {qname}"));
+            let possible = target.properties["possibleCallerIds"]
+                .as_array()
+                .expect("ambiguous target must have possibleCallerIds");
+            assert!(
+                possible.iter().any(|id| id.as_str() == Some(&caller_b.id)),
+                "{qname} possibleCallerIds must contain caller_b: {possible:?}"
+            );
+        }
     }
 }

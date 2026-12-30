@@ -420,4 +420,89 @@ def with_reassigned():
             "expected __init__.py relative import edge to shop/models.py"
         );
     }
+
+    #[test]
+    fn ambiguous_and_unresolved_calls_emit_call_evidence_and_reverse_index() {
+        let dir = temp_project("evidence");
+        std::fs::write(dir.join("pyproject.toml"), "[project]\nname = \"demo\"\n").unwrap();
+        std::fs::write(
+            dir.join("app.py"),
+            r#"class Alpha:
+    def dispatch(self):
+        return 1
+
+
+class Beta:
+    def dispatch(self):
+        return 2
+
+
+class Clean:
+    def noop(self):
+        return 0
+
+
+def caller(target):
+    external_magic()
+    return target.dispatch()
+"#,
+        )
+        .unwrap();
+
+        let graph = analyze_dir(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_graph_integrity(&graph);
+
+        let caller_node = graph
+            .nodes
+            .iter()
+            .find(|n| n.label == "caller")
+            .expect("caller node must exist");
+        let sites = caller_node.properties["unresolvedCalls"]
+            .as_array()
+            .expect("caller should have unresolvedCalls");
+        let dispatch_site = sites
+            .iter()
+            .find(|s| s["receiver"]["member"] == "dispatch")
+            .expect("dispatch ambiguous site must be recorded");
+        assert_eq!(dispatch_site["candidateCount"], 2);
+        assert_eq!(dispatch_site["candidateBasis"], "ambiguous_symbol_name");
+        assert!(
+            sites
+                .iter()
+                .any(|s| s["expression"] == "external_magic" && s["candidateCount"] == 0),
+            "non-builtin unresolved call should be recorded with 0 candidates: {sites:?}"
+        );
+
+        let alpha_dispatch = graph
+            .nodes
+            .iter()
+            .find(|n| n.properties["qualifiedName"] == "Alpha.dispatch")
+            .expect("Alpha.dispatch node must exist");
+        let beta_dispatch = graph
+            .nodes
+            .iter()
+            .find(|n| n.properties["qualifiedName"] == "Beta.dispatch")
+            .expect("Beta.dispatch node must exist");
+        for target in [alpha_dispatch, beta_dispatch] {
+            let possible = target.properties["possibleCallerIds"]
+                .as_array()
+                .expect("candidate target must have possibleCallerIds");
+            assert!(
+                possible
+                    .iter()
+                    .any(|id| id.as_str() == Some(&caller_node.id)),
+                "possibleCallerIds must reference caller: {possible:?}"
+            );
+        }
+
+        // 无未解析调用的干净节点不得挂载空 unresolvedCalls。
+        let clean_noop = graph
+            .nodes
+            .iter()
+            .find(|n| n.properties["qualifiedName"] == "Clean.noop")
+            .expect("Clean.noop node must exist");
+        assert!(clean_noop.properties.get("unresolvedCalls").is_none());
+        assert!(clean_noop.properties.get("possibleCallerIds").is_none());
+    }
 }

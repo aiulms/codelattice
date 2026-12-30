@@ -380,6 +380,7 @@ pub fn build_ts_graph(
     // 未解析的按 (file, name) 去重记诊断，避免大文件刷屏。
     let mut resolved_type_uses: BTreeMap<(String, String), TsTypeUseAgg> = BTreeMap::new();
     let mut unresolved_type_uses: BTreeMap<(PathBuf, String), (usize, usize)> = BTreeMap::new();
+    let mut call_evidence = crate::call_evidence::CallEvidenceCollector::default();
     for file in &project.source_files {
         let file_id = format!("file:{}", file.display());
         if let Some(refs) = references.get(file) {
@@ -420,18 +421,57 @@ pub fn build_ts_graph(
                                 agg.call_count += 1;
                                 agg.lines.push(rf.line);
                             }
-                            TsCallTargetResolution::Ambiguous { candidates } => {
+                            TsCallTargetResolution::Ambiguous { candidates, reason } => {
                                 diagnostics.push(serde_json::json!({
                                     "kind": "typescript-call-ambiguous",
                                     "severity": "info",
                                     "source": file_id,
                                     "callee": rf.name,
                                     "line": rf.line,
-                                    "candidateCount": candidates,
-                                    "reason": "multiple-symbols-match-callee",
+                                    "candidateCount": candidates.len(),
+                                    "reason": reason,
                                 }));
+                                call_evidence.record(crate::call_evidence::UnresolvedCallRecord {
+                                    caller_id: source_id,
+                                    line: rf.line,
+                                    column: 0,
+                                    expression: rf.name.clone(),
+                                    reason,
+                                    candidate_basis: Some("ambiguous_symbol_name"),
+                                    candidate_ids: candidates,
+                                    receiver: crate::call_evidence::receiver_from_dotted_callee(
+                                        &rf.name,
+                                    ),
+                                });
                             }
-                            TsCallTargetResolution::Unresolved => {}
+                            TsCallTargetResolution::Unresolved => {
+                                // 跳过内置/标准库与空/点前缀噪音，仅上报真实未确认调用供五桶证据计量。
+                                let trimmed = rf.name.trim();
+                                if !trimmed.is_empty()
+                                    && !trimmed.starts_with('.')
+                                    && !is_ts_builtin_or_stdlib_call(trimmed)
+                                {
+                                    call_evidence.record(
+                                        crate::call_evidence::UnresolvedCallRecord {
+                                            caller_id: source_id,
+                                            line: rf.line,
+                                            column: 0,
+                                            expression: trimmed.to_string(),
+                                            reason: if trimmed.contains('.') {
+                                                "receiver-call-unresolved"
+                                            } else {
+                                                "call-target-unresolved"
+                                            },
+                                            candidate_basis: None,
+                                            candidate_ids: Vec::new(),
+                                            receiver:
+                                                crate::call_evidence::receiver_from_dotted_callee(
+                                                    trimmed,
+                                                ),
+                                        },
+                                    );
+                                }
+                            }
                         }
                     }
                     TsReferenceKind::TypeUse => {
@@ -520,6 +560,9 @@ pub fn build_ts_graph(
         std::collections::HashSet::new();
     edges.retain(|e| seen_edges.insert((e.kind, e.source.clone(), e.target.clone())));
 
+    // 挂载 callEvidence.v1 未确认/歧义调用证据与反向候选索引。
+    call_evidence.attach_to_ts_nodes(&mut nodes);
+
     TsGraphOutput {
         nodes,
         edges,
@@ -541,7 +584,8 @@ enum TsCallTargetResolution {
         reason: &'static str,
     },
     Ambiguous {
-        candidates: usize,
+        candidates: Vec<String>,
+        reason: &'static str,
     },
     Unresolved,
 }
@@ -911,7 +955,8 @@ fn resolve_candidates(
     }
     if !candidates.is_empty() {
         return Some(TsCallTargetResolution::Ambiguous {
-            candidates: candidates.len(),
+            candidates: candidates.iter().map(|c| c.id.clone()).collect(),
+            reason: "multiple-symbols-match-callee",
         });
     }
     None

@@ -7,6 +7,9 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
+use gitnexus_typescript::call_evidence::{
+    receiver_from_dotted_callee, CallEvidenceCollector, UnresolvedCallRecord,
+};
 use gitnexus_typescript::graph::{TsEdgeKind, TsGraphEdge, TsGraphOutput};
 use gitnexus_typescript::{TsReference, TsReferenceKind};
 
@@ -41,6 +44,19 @@ struct CallAgg {
     callee: String,
     confidence: f64,
     reason: &'static str,
+}
+
+enum ArkTsCallResolution {
+    Resolved {
+        target_id: String,
+        confidence: f64,
+        reason: &'static str,
+    },
+    Ambiguous {
+        candidates: Vec<String>,
+        reason: &'static str,
+    },
+    Unresolved,
 }
 
 fn is_arkts_or_js_stdlib_prefix(callee: &str) -> bool {
@@ -259,6 +275,7 @@ pub(crate) fn append_arkts_call_edges(
     }
 
     let mut resolved_calls: BTreeMap<(String, String), CallAgg> = BTreeMap::new();
+    let mut call_evidence = CallEvidenceCollector::default();
 
     for (file, refs) in references_by_file {
         let file_id = format!("file:{}", file.display());
@@ -309,7 +326,7 @@ pub(crate) fn append_arkts_call_edges(
                 continue;
             }
 
-            let resolved = resolve_arkts_callee(
+            match resolve_arkts_callee(
                 &file_id,
                 caller.owner_component.as_deref(),
                 raw_name,
@@ -319,36 +336,72 @@ pub(crate) fn append_arkts_call_edges(
                 &by_file_owner_name,
                 &by_global_name,
                 &mut base.diagnostics,
-            );
-
-            if let Some((target_id, confidence, reason)) = resolved {
-                if existing_edge_triples.contains(&(
-                    TsEdgeKind::Calls,
-                    Some(caller.id.clone()),
-                    target_id.clone(),
-                )) {
-                    continue;
+            ) {
+                ArkTsCallResolution::Resolved {
+                    target_id,
+                    confidence,
+                    reason,
+                } => {
+                    if existing_edge_triples.contains(&(
+                        TsEdgeKind::Calls,
+                        Some(caller.id.clone()),
+                        target_id.clone(),
+                    )) {
+                        continue;
+                    }
+                    let agg = resolved_calls
+                        .entry((caller.id.clone(), target_id))
+                        .or_insert_with(|| CallAgg {
+                            first_line: rf.line,
+                            lines: Vec::new(),
+                            call_count: 0,
+                            callee: raw_name.to_string(),
+                            confidence,
+                            reason,
+                        });
+                    agg.call_count += 1;
+                    if rf.line < agg.first_line {
+                        agg.first_line = rf.line;
+                    }
+                    if !agg.lines.contains(&rf.line) {
+                        agg.lines.push(rf.line);
+                    }
+                    if confidence > agg.confidence {
+                        agg.confidence = confidence;
+                        agg.reason = reason;
+                    }
                 }
-                let agg = resolved_calls
-                    .entry((caller.id.clone(), target_id))
-                    .or_insert_with(|| CallAgg {
-                        first_line: rf.line,
-                        lines: Vec::new(),
-                        call_count: 0,
-                        callee: raw_name.to_string(),
-                        confidence,
+                ArkTsCallResolution::Ambiguous { candidates, reason } => {
+                    call_evidence.record(UnresolvedCallRecord {
+                        caller_id: caller.id.clone(),
+                        line: rf.line,
+                        column: 0,
+                        expression: raw_name.to_string(),
                         reason,
+                        candidate_basis: Some("ambiguous_symbol_name"),
+                        candidate_ids: candidates,
+                        receiver: receiver_from_dotted_callee(raw_name),
                     });
-                agg.call_count += 1;
-                if rf.line < agg.first_line {
-                    agg.first_line = rf.line;
                 }
-                if !agg.lines.contains(&rf.line) {
-                    agg.lines.push(rf.line);
-                }
-                if confidence > agg.confidence {
-                    agg.confidence = confidence;
-                    agg.reason = reason;
+                ArkTsCallResolution::Unresolved => {
+                    // 跳过通用原型/链式方法，仅记录真实未确认调用。
+                    let method_tail = raw_name.rsplit('.').next().unwrap_or(raw_name);
+                    if !is_common_chain_or_proto_method(method_tail) {
+                        call_evidence.record(UnresolvedCallRecord {
+                            caller_id: caller.id.clone(),
+                            line: rf.line,
+                            column: 0,
+                            expression: raw_name.to_string(),
+                            reason: if raw_name.contains('.') {
+                                "receiver-call-unresolved"
+                            } else {
+                                "call-target-unresolved"
+                            },
+                            candidate_basis: None,
+                            candidate_ids: Vec::new(),
+                            receiver: receiver_from_dotted_callee(raw_name),
+                        });
+                    }
                 }
             }
         }
@@ -370,6 +423,9 @@ pub(crate) fn append_arkts_call_edges(
             })),
         });
     }
+
+    // 与 build_ts_graph 阶段已有的 unresolvedCalls 安全合并并重建反向索引。
+    call_evidence.attach_to_ts_nodes(&mut base.nodes);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -383,7 +439,7 @@ fn resolve_arkts_callee(
     by_file_owner_name: &BTreeMap<(String, String, String), Vec<ArkTsTarget>>,
     by_global_name: &BTreeMap<String, Vec<ArkTsTarget>>,
     diagnostics: &mut Vec<serde_json::Value>,
-) -> Option<(String, f64, &'static str)> {
+) -> ArkTsCallResolution {
     // 1. this.<method>()：仅在当前 ArkTS 组件内匹配。
     if let Some(member) = raw_name.strip_prefix("this.") {
         let method = member.split('.').next().unwrap_or(member);
@@ -392,15 +448,21 @@ fn resolve_arkts_callee(
                 by_file_owner_name.get(&(file_id.to_string(), comp.to_string(), method.to_string()))
             {
                 if matches.len() == 1 {
-                    return Some((
-                        matches[0].id.clone(),
-                        CONFIDENCE_THIS_METHOD,
-                        "arkts-this-component-method-call",
-                    ));
+                    return ArkTsCallResolution::Resolved {
+                        target_id: matches[0].id.clone(),
+                        confidence: CONFIDENCE_THIS_METHOD,
+                        reason: "arkts-this-component-method-call",
+                    };
+                }
+                if matches.len() > 1 {
+                    return ArkTsCallResolution::Ambiguous {
+                        candidates: matches.iter().map(|m| m.id.clone()).collect(),
+                        reason: "multiple-component-methods-match",
+                    };
                 }
             }
         }
-        return None;
+        return ArkTsCallResolution::Unresolved;
     }
 
     // 2. 成员调用 Prefix.method（例如 Logger.info）。
@@ -415,22 +477,34 @@ fn resolve_arkts_callee(
                 method.to_string(),
             )) {
                 if owned.len() == 1 {
-                    return Some((
-                        owned[0].id.clone(),
-                        CONFIDENCE_IMPORTED_CALL,
-                        "arkts-imported-callee-call",
-                    ));
+                    return ArkTsCallResolution::Resolved {
+                        target_id: owned[0].id.clone(),
+                        confidence: CONFIDENCE_IMPORTED_CALL,
+                        reason: "arkts-imported-callee-call",
+                    };
+                }
+                if owned.len() > 1 {
+                    return ArkTsCallResolution::Ambiguous {
+                        candidates: owned.iter().map(|m| m.id.clone()).collect(),
+                        reason: "multiple-imported-members-match",
+                    };
                 }
             }
             if let Some(any_in_file) =
                 by_file_name.get(&(target_file_id.clone(), method.to_string()))
             {
                 if any_in_file.len() == 1 {
-                    return Some((
-                        any_in_file[0].id.clone(),
-                        CONFIDENCE_IMPORTED_CALL,
-                        "arkts-imported-callee-call",
-                    ));
+                    return ArkTsCallResolution::Resolved {
+                        target_id: any_in_file[0].id.clone(),
+                        confidence: CONFIDENCE_IMPORTED_CALL,
+                        reason: "arkts-imported-callee-call",
+                    };
+                }
+                if any_in_file.len() > 1 {
+                    return ArkTsCallResolution::Ambiguous {
+                        candidates: any_in_file.iter().map(|m| m.id.clone()).collect(),
+                        reason: "multiple-imported-members-match",
+                    };
                 }
             }
         }
@@ -438,17 +512,20 @@ fn resolve_arkts_callee(
             by_file_owner_name.get(&(file_id.to_string(), prefix.to_string(), method.to_string()))
         {
             if owned.len() == 1 {
-                return Some((
-                    owned[0].id.clone(),
-                    CONFIDENCE_SAME_FILE_MEMBER,
-                    "arkts-same-file-member-call",
-                ));
+                return ArkTsCallResolution::Resolved {
+                    target_id: owned[0].id.clone(),
+                    confidence: CONFIDENCE_SAME_FILE_MEMBER,
+                    reason: "arkts-same-file-member-call",
+                };
+            }
+            if owned.len() > 1 {
+                return ArkTsCallResolution::Ambiguous {
+                    candidates: owned.iter().map(|m| m.id.clone()).collect(),
+                    reason: "multiple-same-file-members-match",
+                };
             }
         }
-        if is_common_chain_or_proto_method(method) {
-            return None;
-        }
-        return None;
+        return ArkTsCallResolution::Unresolved;
     }
 
     // 3. 导入的裸调用（如 Second({...})、formatLog(...)、导入的 @Builder）。
@@ -465,7 +542,17 @@ fn resolve_arkts_callee(
                     }
                     _ => (CONFIDENCE_IMPORTED_CALL, "arkts-imported-callee-call"),
                 };
-                return Some((picked.id.clone(), conf, reason));
+                return ArkTsCallResolution::Resolved {
+                    target_id: picked.id.clone(),
+                    confidence: conf,
+                    reason,
+                };
+            }
+            if matches.len() > 1 {
+                return ArkTsCallResolution::Ambiguous {
+                    candidates: matches.iter().map(|m| m.id.clone()).collect(),
+                    reason: "multiple-imported-symbols-match",
+                };
             }
         }
     }
@@ -480,21 +567,31 @@ fn resolve_arkts_callee(
                 }
                 _ => (CONFIDENCE_SAME_FILE_CALL, "arkts-same-file-call"),
             };
-            return Some((picked.id.clone(), conf, reason));
+            return ArkTsCallResolution::Resolved {
+                target_id: picked.id.clone(),
+                confidence: conf,
+                reason,
+            };
+        }
+        if matches.len() > 1 {
+            return ArkTsCallResolution::Ambiguous {
+                candidates: matches.iter().map(|m| m.id.clone()).collect(),
+                reason: "multiple-same-file-symbols-match",
+            };
         }
     }
 
     // 5. 全仓唯一匹配兜底（忽略通用链式/原型方法）；多个候选则报歧义且不出边。
     if is_common_chain_or_proto_method(raw_name) {
-        return None;
+        return ArkTsCallResolution::Unresolved;
     }
     if let Some(matches) = by_global_name.get(raw_name) {
         if matches.len() == 1 {
-            return Some((
-                matches[0].id.clone(),
-                CONFIDENCE_UNIQUE_PROJECT,
-                "arkts-unique-project-callee",
-            ));
+            return ArkTsCallResolution::Resolved {
+                target_id: matches[0].id.clone(),
+                confidence: CONFIDENCE_UNIQUE_PROJECT,
+                reason: "arkts-unique-project-callee",
+            };
         }
         if matches.len() > 1 {
             diagnostics.push(serde_json::json!({
@@ -506,10 +603,14 @@ fn resolve_arkts_callee(
                 "candidateCount": matches.len(),
                 "reason": "multiple-symbols-match-callee",
             }));
+            return ArkTsCallResolution::Ambiguous {
+                candidates: matches.iter().map(|m| m.id.clone()).collect(),
+                reason: "multiple-symbols-match-callee",
+            };
         }
     }
 
-    None
+    ArkTsCallResolution::Unresolved
 }
 
 fn pick_preferred_target(matches: &[ArkTsTarget]) -> Option<&ArkTsTarget> {

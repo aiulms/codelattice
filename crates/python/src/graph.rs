@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use crate::extractors::call::{is_common_python_stdlib_method, is_python_builtin, PythonCall};
 use crate::extractors::import::PythonImport;
 use crate::extractors::symbol::{PythonSymbol, PythonSymbolKind};
+use crate::graph_evidence::{
+    PythonCallEvidenceCollector, PythonReceiverEvidence, PythonUnresolvedCallRecord,
+};
 use crate::module_resolution::PythonModuleIndex;
 use crate::project::PythonProject;
 
@@ -93,7 +96,7 @@ enum CallResolution {
         reason: &'static str,
     },
     Ambiguous {
-        count: usize,
+        candidates: Vec<String>,
         reason: &'static str,
     },
     Unresolved,
@@ -397,6 +400,7 @@ pub fn build_python_graph(
     // 5. CALLS edges（函数/方法 -> 函数/方法；严格遵守 no-edge 策略，绝不生成 py:call-target 假节点）
     let mut resolved_calls: BTreeMap<(String, String), CallEdgeAgg> = BTreeMap::new();
     let mut unresolved_calls: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
+    let mut call_evidence = PythonCallEvidenceCollector::default();
 
     for (file, calls) in calls_by_file {
         let Some(file_id) = file_id_map.get(file).cloned() else {
@@ -448,7 +452,7 @@ pub fn build_python_graph(
                         entry.reason = reason;
                     }
                 }
-                CallResolution::Ambiguous { count, reason } => {
+                CallResolution::Ambiguous { candidates, reason } => {
                     diagnostics.push(serde_json::json!({
                         "severity": "info",
                         "kind": "python-call-ambiguous",
@@ -457,9 +461,31 @@ pub fn build_python_graph(
                         "caller": source_id,
                         "callee": call.callee_name,
                         "line": call.line,
-                        "candidateCount": count,
+                        "candidateCount": candidates.len(),
                         "reason": reason,
                     }));
+                    let receiver = call.receiver.as_ref().map(|recv| {
+                        let is_this = matches!(recv.as_str(), "self" | "cls" | "super");
+                        PythonReceiverEvidence {
+                            kind: if is_this { "this" } else { "unknown" },
+                            member: call.callee_name.clone(),
+                            name: (!is_this).then(|| recv.clone()),
+                            type_hint: call.receiver_type_hint.clone(),
+                        }
+                    });
+                    call_evidence.record(PythonUnresolvedCallRecord {
+                        caller_id: source_id,
+                        line: call.line,
+                        column: 0,
+                        expression: call
+                            .callee_qualified
+                            .clone()
+                            .unwrap_or_else(|| call.callee_name.clone()),
+                        reason,
+                        candidate_basis: Some("ambiguous_symbol_name"),
+                        candidate_ids: candidates,
+                        receiver,
+                    });
                 }
                 CallResolution::Unresolved => {
                     // 跳过裸内置函数及常见标准库容器/IO 方法，避免产生低价值噪音诊断。
@@ -474,12 +500,36 @@ pub fn build_python_graph(
                             .clone()
                             .unwrap_or_else(|| call.callee_name.clone());
                         let entry = unresolved_calls
-                            .entry((file_rel.clone(), callee_display))
+                            .entry((file_rel.clone(), callee_display.clone()))
                             .or_insert((call.line, 0));
                         if call.line < entry.0 {
                             entry.0 = call.line;
                         }
                         entry.1 += 1;
+
+                        let receiver = call.receiver.as_ref().map(|recv| {
+                            let is_this = matches!(recv.as_str(), "self" | "cls" | "super");
+                            PythonReceiverEvidence {
+                                kind: if is_this { "this" } else { "unknown" },
+                                member: call.callee_name.clone(),
+                                name: (!is_this).then(|| recv.clone()),
+                                type_hint: call.receiver_type_hint.clone(),
+                            }
+                        });
+                        call_evidence.record(PythonUnresolvedCallRecord {
+                            caller_id: source_id,
+                            line: call.line,
+                            column: 0,
+                            expression: callee_display,
+                            reason: if call.receiver.is_some() {
+                                "receiver-call-unresolved"
+                            } else {
+                                "call-target-unresolved"
+                            },
+                            candidate_basis: None,
+                            candidate_ids: Vec::new(),
+                            receiver,
+                        });
                     }
                 }
             }
@@ -518,6 +568,9 @@ pub fn build_python_graph(
     // 边去重：保证图边集合语义下 (kind, source, target) 三元组唯一，确保 duplicate_edges == 0。
     let mut seen_edges: HashSet<(PythonEdgeKind, Option<String>, String)> = HashSet::new();
     edges.retain(|e| seen_edges.insert((e.kind, e.source.clone(), e.target.clone())));
+
+    // 挂载 callEvidence.v1 未确认/歧义调用证据与反向候选索引。
+    call_evidence.attach_to_nodes(&mut nodes);
 
     PythonGraphOutput {
         schema_version: "v0.2".to_string(),
@@ -697,7 +750,7 @@ fn find_method_on_class(
         .map(|s| s.id.clone())
 }
 
-fn resolve_method_in_bases(
+fn resolve_methods_in_bases(
     file: &Path,
     cls_qname: &str,
     method_name: &str,
@@ -705,12 +758,17 @@ fn resolve_method_in_bases(
     imported_symbols_by_file: &ImportedSymbolMap,
     imported_modules_by_file: &ImportedModuleMap,
     module_index: Option<&PythonModuleIndex>,
-) -> Option<String> {
-    let bases = symbols_by_file
-        .get(file)?
-        .iter()
-        .find(|s| s.kind == PythonSymbolKind::Class && s.qualified_name == cls_qname)
-        .map(|s| s.bases.clone())?;
+) -> Vec<String> {
+    let Some(bases) = symbols_by_file
+        .get(file)
+        .and_then(|syms| {
+            syms.iter()
+                .find(|s| s.kind == PythonSymbolKind::Class && s.qualified_name == cls_qname)
+        })
+        .map(|s| s.bases.clone())
+    else {
+        return Vec::new();
+    };
 
     let mut found: Vec<String> = Vec::new();
     for base in bases {
@@ -733,12 +791,8 @@ fn resolve_method_in_bases(
         }
     }
 
-    // 多重继承下仅在基类方法唯一命中时返回，避免猜错派发目标。
-    if found.len() == 1 {
-        found.pop()
-    } else {
-        None
-    }
+    // 返回全部去重基类候选：恰好 1 个时连边，多个时交由上层报 ambiguous 并入五桶候选证据。
+    found
 }
 
 fn follow_module_reexport(
@@ -777,7 +831,7 @@ fn resolve_call_target(
                         reason: "self-or-cls-same-class-method-call",
                     };
                 }
-                if let Some(mid) = resolve_method_in_bases(
+                let mut base_matches = resolve_methods_in_bases(
                     file,
                     cls_qname,
                     &call.callee_name,
@@ -785,20 +839,27 @@ fn resolve_call_target(
                     imported_symbols_by_file,
                     imported_modules_by_file,
                     module_index,
-                ) {
+                );
+                if base_matches.len() == 1 {
                     return CallResolution::Resolved {
-                        target_id: mid,
+                        target_id: base_matches.pop().expect("single base method"),
                         confidence: 0.82,
                         reason: "inherited-base-class-method-call",
+                    };
+                }
+                if base_matches.len() > 1 {
+                    return CallResolution::Ambiguous {
+                        candidates: base_matches,
+                        reason: "multiple-base-class-methods-match",
                     };
                 }
             }
         }
 
-        // 2. super().foo()：仅匹配显式基类唯一方法。
+        // 2. super().foo()：仅匹配显式基类唯一方法；多继承歧义时保留候选。
         if recv == "super" {
             if let Some(ref cls_qname) = call.caller_class {
-                if let Some(mid) = resolve_method_in_bases(
+                let mut base_matches = resolve_methods_in_bases(
                     file,
                     cls_qname,
                     &call.callee_name,
@@ -806,11 +867,18 @@ fn resolve_call_target(
                     imported_symbols_by_file,
                     imported_modules_by_file,
                     module_index,
-                ) {
+                );
+                if base_matches.len() == 1 {
                     return CallResolution::Resolved {
-                        target_id: mid,
+                        target_id: base_matches.pop().expect("single super base method"),
                         confidence: 0.85,
                         reason: "super-base-class-method-call",
+                    };
+                }
+                if base_matches.len() > 1 {
+                    return CallResolution::Ambiguous {
+                        candidates: base_matches,
+                        reason: "multiple-base-class-methods-match",
                     };
                 }
             }
@@ -912,7 +980,7 @@ fn resolve_call_target(
                 reason: "unique-project-method-name-heuristic",
             },
             n if n > 1 => CallResolution::Ambiguous {
-                count: n,
+                candidates: method_matches,
                 reason: "multiple-methods-match-receiver-call",
             },
             _ => CallResolution::Unresolved,
@@ -982,7 +1050,12 @@ fn resolve_call_target(
             }
         }
         n if n > 1 => CallResolution::Ambiguous {
-            count: n,
+            candidates: top_matches
+                .into_iter()
+                .map(|(target_file, sym)| {
+                    maybe_redirect_constructor(&target_file, sym, symbols_by_file).0
+                })
+                .collect(),
             reason: "multiple-top-level-symbols-match",
         },
         _ => CallResolution::Unresolved,

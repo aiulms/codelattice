@@ -314,6 +314,7 @@ pub fn build_c_graph_with_calls(
 
     // 5. 函数级 CALLS 边（依赖已解析 include 闭包做头文件消歧与 static 隔离）
     append_c_call_edges(
+        &mut nodes,
         &file_ids,
         &file_rels,
         &sym_entries,

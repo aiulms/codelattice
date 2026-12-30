@@ -13,6 +13,7 @@
 //!
 //! The tree-sitter parser is gated behind the `tree-sitter-typescript` feature.
 
+pub mod call_evidence;
 pub mod extractors;
 pub mod graph;
 pub mod manifest;

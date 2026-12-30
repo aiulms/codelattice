@@ -119,4 +119,81 @@ function useBuiltins(items: number[]): number[] {
             "items.map must not bind to Beta.map"
         );
     }
+
+    #[test]
+    fn ambiguous_and_unresolved_calls_emit_call_evidence_and_reverse_index() {
+        let dir = temp_dir("evidence");
+        let file = dir.join("amb.ts");
+        let src = r#"class ServiceA {
+  execute(): number {
+    return 1;
+  }
+}
+
+class ServiceB {
+  execute(): number {
+    return 2;
+  }
+}
+
+export function caller(svc: any): number {
+  externalCall();
+  return svc.execute();
+}
+"#;
+        std::fs::write(&file, src).unwrap();
+
+        let ext = extract_ts_file(src, TsLanguage::TypeScript);
+        let mut syms = BTreeMap::new();
+        let mut imps = BTreeMap::new();
+        let mut refs = BTreeMap::new();
+        syms.insert(file.clone(), ext.symbols);
+        imps.insert(file.clone(), ext.imports);
+        refs.insert(file.clone(), ext.references);
+
+        let project = TsProject {
+            root: dir.clone(),
+            kind: TsProjectKind::TypeScript,
+            manifest: None,
+            source_files: vec![file],
+        };
+        let graph = build_ts_graph(&project, &syms, &imps, &refs, None);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let caller = graph
+            .nodes
+            .iter()
+            .find(|n| n.properties["name"] == "caller")
+            .expect("caller node must exist");
+        let sites = caller.properties["unresolvedCalls"]
+            .as_array()
+            .expect("caller should have unresolvedCalls");
+        let exec_site = sites
+            .iter()
+            .find(|s| s["receiver"]["member"] == "execute")
+            .expect("ambiguous execute site must exist");
+        assert_eq!(exec_site["candidateCount"], 2);
+        assert!(
+            sites
+                .iter()
+                .any(|s| s["expression"] == "externalCall" && s["candidateCount"] == 0),
+            "unresolved externalCall must be recorded: {sites:?}"
+        );
+
+        let targets: Vec<_> = graph
+            .nodes
+            .iter()
+            .filter(|n| n.properties["name"] == "execute")
+            .collect();
+        assert_eq!(targets.len(), 2);
+        for t in targets {
+            let possible = t.properties["possibleCallerIds"]
+                .as_array()
+                .expect("execute target must have possibleCallerIds");
+            assert!(
+                possible.iter().any(|id| id.as_str() == Some(&caller.id)),
+                "possibleCallerIds must include caller: {possible:?}"
+            );
+        }
+    }
 }

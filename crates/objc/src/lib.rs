@@ -245,50 +245,78 @@ pub fn analyze_objc_project_model(
         return Err(ObjcAnalysisError::FeatureDisabled);
     }
 
-    // 1. 解析全部 `.m`（一次读取、一次解析、一次提取）。
+    use rayon::prelude::*;
+
+    // 1. 并行解析全部 `.m`（一次读取、一次解析、一次提取），再汇聚到 BTreeMap 保持顺序确定。
     let mut source_extractions: BTreeMap<PathBuf, ObjcFileExtraction> = BTreeMap::new();
     let mut file_extractions: Vec<FileExtraction> = Vec::new();
     let mut imports_by_source: BTreeMap<PathBuf, Vec<ObjcImport>> = BTreeMap::new();
 
-    for path in &project.source_files {
-        let relative = relative_path(&project.root, path);
-        match std::fs::read_to_string(path) {
-            Ok(source) => {
-                let extraction = extract_objc_file(&source, &relative);
-                imports_by_source.insert(path.clone(), extraction.includes.clone());
-                source_extractions.insert(path.clone(), extraction);
+    let source_results = project
+        .source_files
+        .par_iter()
+        .map(|path| {
+            let relative = relative_path(&project.root, path);
+            match std::fs::read_to_string(path) {
+                Ok(source) => Ok((path.clone(), extract_objc_file(&source, &relative))),
+                Err(error) => Err((relative, error.to_string())),
             }
-            Err(error) => {
-                file_extractions.push(FileExtraction {
+        })
+        .collect::<Vec<_>>();
+
+    let mut source_failures: Vec<FileExtraction> = Vec::new();
+    for result in source_results {
+        match result {
+            Ok((path, extraction)) => {
+                imports_by_source.insert(path.clone(), extraction.includes.clone());
+                source_extractions.insert(path, extraction);
+            }
+            Err((relative, reason)) => {
+                source_failures.push(FileExtraction {
                     file: relative,
-                    failure: Some(("read".to_string(), error.to_string())),
+                    failure: Some(("read".to_string(), reason)),
                     ..Default::default()
                 });
             }
         }
     }
+    source_failures.sort_by(|a, b| a.file.cmp(&b.file));
+    file_extractions.extend(source_failures);
 
     // 2. 头文件归属：只纳入被 `.m` 引号 import 且解析命中的项目 `.h`。
     let header_resolution = resolve_project_headers(project, &imports_by_source);
 
-    // 3. 解析项目相关头文件。
+    // 3. 并行解析项目相关头文件，失败记录按相对路径排序以保持确定性。
     let mut header_extractions: BTreeMap<PathBuf, ObjcFileExtraction> = BTreeMap::new();
-    for header in &header_resolution.headers {
-        let relative = header.relative_path.clone();
-        match std::fs::read_to_string(&header.path) {
-            Ok(source) => {
-                let extraction = extract_objc_file(&source, &relative);
-                header_extractions.insert(header.path.clone(), extraction);
+    let header_results = header_resolution
+        .headers
+        .par_iter()
+        .map(|header| {
+            let relative = header.relative_path.clone();
+            match std::fs::read_to_string(&header.path) {
+                Ok(source) => Ok((header.path.clone(), extract_objc_file(&source, &relative))),
+                Err(error) => Err((relative, error.to_string())),
             }
-            Err(error) => {
-                file_extractions.push(FileExtraction {
+        })
+        .collect::<Vec<_>>();
+
+    let mut header_failures: Vec<FileExtraction> = Vec::new();
+    for result in header_results {
+        match result {
+            Ok((path, extraction)) => {
+                header_extractions.insert(path, extraction);
+            }
+            Err((relative, reason)) => {
+                header_failures.push(FileExtraction {
                     file: relative,
-                    failure: Some(("read".to_string(), error.to_string())),
+                    failure: Some(("read".to_string(), reason)),
                     ..Default::default()
                 });
             }
         }
     }
+    header_failures.sort_by(|a, b| a.file.cmp(&b.file));
+    file_extractions.extend(header_failures);
 
     // 4. 符号配对（跨文件：.h 声明 + .m 实现）与头文件证据。
     let mut all_symbols: Vec<ObjcSymbol> = Vec::new();

@@ -112,6 +112,12 @@ pub fn augment_graph_with_arkts_full(
                     .map(|s| !pruned_ids.contains(s))
                     .unwrap_or(true)
         });
+        // 同步清理已裁剪伪节点在 candidateIds / possibleCallerIds 中的悬空引用。
+        gitnexus_typescript::call_evidence::prune_invalid_evidence_ids(
+            &mut base.nodes,
+            |n| n.id.as_str(),
+            |n| &mut n.properties,
+        );
     }
 
     // 1. 组件、状态属性、build() 与组件方法节点
