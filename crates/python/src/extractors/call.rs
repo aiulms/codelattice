@@ -253,7 +253,58 @@ pub fn is_common_python_stdlib_method(name: &str) -> bool {
             | "write_bytes"
             | "write_text"
             | "writelines"
+            | "assertEqual"
+            | "assertNotEqual"
+            | "assertTrue"
+            | "assertFalse"
+            | "assertIs"
+            | "assertIsNot"
+            | "assertIsNone"
+            | "assertIsNotNone"
+            | "assertIn"
+            | "assertNotIn"
+            | "assertIsInstance"
+            | "assertNotIsInstance"
+            | "assertRaises"
+            | "assertRaisesRegex"
+            | "assertAlmostEqual"
+            | "assertGreater"
+            | "assertLess"
+            | "assertGreaterEqual"
+            | "assertLessEqual"
+            | "assertCountEqual"
+            | "assertDictEqual"
+            | "assertListEqual"
+            | "assert_called"
+            | "assert_called_once"
+            | "assert_called_with"
+            | "assert_called_once_with"
+            | "assert_not_called"
+            | "assert_any_call"
+            | "assert_awaited"
+            | "assert_awaited_once"
+            | "assert_awaited_once_with"
     )
+}
+
+/// 常见 Python 测试/Mock/asyncio 外部调用；跳过盲配与未解析噪音诊断。
+pub fn is_common_python_test_or_framework_call(
+    callee_qualified: Option<&str>,
+    callee_name: &str,
+) -> bool {
+    if matches!(
+        callee_name,
+        "MagicMock" | "AsyncMock" | "Mock" | "patch" | "PropertyMock"
+    ) {
+        return true;
+    }
+    if let Some(q) = callee_qualified {
+        const PREFIXES: &[&str] = &["pytest.", "unittest.", "mock.", "patch.", "asyncio."];
+        if PREFIXES.iter().any(|p| q.starts_with(p)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Returns empty vec when tree-sitter-python feature is disabled.

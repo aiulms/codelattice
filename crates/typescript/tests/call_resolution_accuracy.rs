@@ -400,4 +400,97 @@ class Consumer {
             "must not bind to unrelated class: {calls:?}"
         );
     }
+
+    #[test]
+    fn ts_denoises_super_ctor_expect_node_and_nested_this_array_push() {
+        let dir = temp_dir("ts-denoise");
+        let file = dir.join("spec.ts");
+        let src = r#"class Base {
+  baseMethod(): void {}
+}
+
+class Child extends Base {
+  arr: string[] = [];
+
+  constructor() {
+    super();
+  }
+
+  run(): void {
+    super.baseMethod();
+    expect(1);
+    this.arr.push("a");
+    fs.readFileSync("x");
+    realMissingTsCall();
+  }
+}
+"#;
+        std::fs::write(&file, src).unwrap();
+        let ext = extract_ts_file(src, TsLanguage::TypeScript);
+        let mut syms = BTreeMap::new();
+        let mut imps = BTreeMap::new();
+        let mut refs = BTreeMap::new();
+        syms.insert(file.clone(), ext.symbols);
+        imps.insert(file.clone(), ext.imports);
+        refs.insert(file.clone(), ext.references);
+
+        let project = TsProject {
+            root: dir.clone(),
+            kind: TsProjectKind::TypeScript,
+            manifest: None,
+            source_files: vec![file],
+        };
+        let graph = build_ts_graph(&project, &syms, &imps, &refs, None);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let name_of = |id: &str| {
+            graph
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .map(|n| {
+                    let name = n.properties["name"].as_str().unwrap_or("");
+                    if let Some(owner) = n.properties["ownerName"].as_str() {
+                        format!("{owner}.{name}")
+                    } else {
+                        name.to_string()
+                    }
+                })
+                .unwrap_or_default()
+        };
+        let calls: HashSet<(String, String)> = graph
+            .edges
+            .iter()
+            .filter(|e| e.kind == TsEdgeKind::Calls)
+            .map(|e| {
+                (
+                    name_of(e.source.as_deref().unwrap_or("")),
+                    name_of(&e.target),
+                )
+            })
+            .collect();
+        assert!(
+            calls.contains(&("Child.run".to_string(), "Base.baseMethod".to_string())),
+            "super.baseMethod() must still resolve: {calls:?}"
+        );
+
+        let run_node = graph
+            .nodes
+            .iter()
+            .find(|n| n.properties["name"] == "run" && n.properties["ownerName"] == "Child")
+            .unwrap();
+        let sites = run_node.properties["unresolvedCalls"]
+            .as_array()
+            .expect("realMissingTsCall must remain recorded");
+        assert!(
+            sites.iter().any(|s| s["expression"] == "realMissingTsCall"),
+            "real unresolved call must stay: {sites:?}"
+        );
+        for noise in ["super", "expect", "this.arr.push", "fs.readFileSync"] {
+            assert!(
+                sites.iter().all(|s| s["expression"] != noise),
+                "noise {noise} should be filtered: {sites:?}"
+            );
+        }
+    }
 }

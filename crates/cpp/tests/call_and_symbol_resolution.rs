@@ -431,4 +431,45 @@ void Host::dispatch() {
             }
         }
     }
+
+    #[test]
+    fn cpp_denoises_stl_methods_and_gtest_log_macros() {
+        let dir = temp_project("denoise");
+        std::fs::write(dir.join("CMakeLists.txt"), "project(demo)\n").unwrap();
+        std::fs::write(
+            dir.join("main.cpp"),
+            r#"void check_noise(int vec, int s) {
+    EXPECT_EQ(1, 1);
+    LOG_ERROR("boom");
+    vec.push_back(1);
+    s.c_str();
+    real_missing_fn();
+}
+"#,
+        )
+        .unwrap();
+
+        let graph = analyze_cpp(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_graph_integrity(&graph);
+
+        let f = graph
+            .nodes
+            .iter()
+            .find(|n| n.properties["qualifiedName"] == "check_noise")
+            .unwrap();
+        let sites = f.properties["unresolvedCalls"]
+            .as_array()
+            .expect("real_missing_fn must remain recorded");
+        assert!(
+            sites.iter().any(|s| s["expression"] == "real_missing_fn"),
+            "real unresolved call must stay: {sites:?}"
+        );
+        for noise in ["EXPECT_EQ", "LOG_ERROR", "push_back", "c_str"] {
+            assert!(
+                sites.iter().all(|s| s["expression"] != noise),
+                "noise {noise} should be filtered: {sites:?}"
+            );
+        }
+    }
 }

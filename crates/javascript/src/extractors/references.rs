@@ -58,9 +58,10 @@ fn collect_refs(node: &tree_sitter::Node, source: &str, refs: &mut Vec<JsReferen
             .child_by_field_name("function")
             .or_else(|| node.child(0))
         {
+            // 跳过动态 import(...) 与裸 super(...) 构造调用，保留 `super.method(...)`。
             if callee.kind() != "import" {
                 let name = callee_name(&callee, source);
-                if !name.is_empty() && name != "import" {
+                if !name.is_empty() && name != "import" && name != "super" {
                     refs.push(JsReference {
                         name,
                         kind: JsReferenceKind::Call,

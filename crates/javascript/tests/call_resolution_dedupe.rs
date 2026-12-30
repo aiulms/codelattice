@@ -307,4 +307,55 @@ export async function renderView(svc) {
             "same-line declarations should both be preserved with unique IDs"
         );
     }
+
+    #[test]
+    fn js_denoises_super_expect_node_and_nested_this_push() {
+        let dir = temp_dir("js-denoise");
+        let file = dir.join("app.js");
+        let src = r#"class Child extends Base {
+  constructor() {
+    super();
+  }
+  run() {
+    expect(1);
+    this.items.push("x");
+    fs.readFileSync("a");
+    realMissingJs();
+  }
+}
+"#;
+        std::fs::write(&file, src).unwrap();
+        let ext = extract_js_file(src, JsLanguage::JavaScript);
+        let mut syms = BTreeMap::new();
+        let mut refs = BTreeMap::new();
+        syms.insert(file.clone(), ext.symbols);
+        refs.insert(file.clone(), ext.references);
+        let project = JsProject {
+            root: dir.clone(),
+            kind: JsProjectKind::JavaScript,
+            manifest: None,
+            source_files: vec![file],
+        };
+        let graph = build_js_graph(&project, &syms, &BTreeMap::new(), &refs, None);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let run_node = graph
+            .nodes
+            .iter()
+            .find(|n| n.properties["name"] == "run")
+            .unwrap();
+        let sites = run_node.properties["unresolvedCalls"]
+            .as_array()
+            .expect("realMissingJs must remain recorded");
+        assert!(
+            sites.iter().any(|s| s["expression"] == "realMissingJs"),
+            "real unresolved call must stay: {sites:?}"
+        );
+        for noise in ["super", "expect", "this.items.push", "fs.readFileSync"] {
+            assert!(
+                sites.iter().all(|s| s["expression"] != noise),
+                "noise {noise} should be filtered: {sites:?}"
+            );
+        }
+    }
 }

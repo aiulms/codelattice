@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::extractors::call::{is_common_python_stdlib_method, is_python_builtin, PythonCall};
+use crate::extractors::call::{
+    is_common_python_stdlib_method, is_common_python_test_or_framework_call, is_python_builtin,
+    PythonCall,
+};
 use crate::extractors::import::PythonImport;
 use crate::extractors::symbol::{PythonSymbol, PythonSymbolKind};
 use crate::graph_evidence::{
@@ -493,8 +496,11 @@ pub fn build_python_graph(
                     });
                 }
                 CallResolution::Unresolved => {
-                    // 跳过裸内置函数及常见标准库容器/IO 方法，避免产生低价值噪音诊断。
-                    let is_noise = if call.receiver.is_none() {
+                    // 跳过裸内置函数及常见标准库容器/IO/测试/Mock/asyncio 调用，避免产生低价值噪音诊断。
+                    let is_noise = is_common_python_test_or_framework_call(
+                        call.callee_qualified.as_deref(),
+                        &call.callee_name,
+                    ) || if call.receiver.is_none() {
                         is_python_builtin(&call.callee_name)
                     } else {
                         is_common_python_stdlib_method(&call.callee_name)
@@ -1028,8 +1034,13 @@ fn resolve_call_target(
             }
         }
 
-        // 6. 常见标准库容器/IO/Path/json/re 方法不做盲配兜底。
-        if is_common_python_stdlib_method(&call.callee_name) {
+        // 6. 常见标准库容器/IO/Path/json/re 及测试/Mock/asyncio 调用不做盲配兜底。
+        if is_common_python_stdlib_method(&call.callee_name)
+            || is_common_python_test_or_framework_call(
+                call.callee_qualified.as_deref(),
+                &call.callee_name,
+            )
+        {
             return CallResolution::Unresolved;
         }
 

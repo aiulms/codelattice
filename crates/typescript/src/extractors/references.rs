@@ -144,10 +144,11 @@ fn collect_references(
                 .child_by_field_name("function")
                 .or_else(|| node.child(0))
             {
-                // 跳过动态 import(...)，避免把模块加载语法误报为未解析函数调用。
+                // 跳过动态 import(...) 与裸构造函数关键字 super(...)，避免误报未解析调用；
+                // `super.method(...)` 仍保留用于继承解析。
                 if func.kind() != "import" {
                     let name = extract_call_name(&func, source);
-                    if !name.is_empty() && name != "import" {
+                    if !name.is_empty() && name != "import" && name != "super" {
                         let receiver_type_hint = scope.hint_for_call(&name);
                         refs.push(TsReference {
                             kind: TsReferenceKind::Call,

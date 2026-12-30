@@ -758,6 +758,24 @@ fn is_ts_builtin_or_stdlib_call(callee: &str) -> bool {
         "AppStorage.",
         "LocalStorage.",
         "PersistentStorage.",
+        "Response.",
+        "Request.",
+        "URL.",
+        "Intl.",
+        "crypto.",
+        "performance.",
+        "navigator.",
+        "location.",
+        "history.",
+        "localStorage.",
+        "sessionStorage.",
+        "fs.",
+        "path.",
+        "os.",
+        "http.",
+        "https.",
+        "util.",
+        "child_process.",
     ];
     if PREFIXES.iter().any(|p| callee.starts_with(p)) {
         return true;
@@ -828,10 +846,33 @@ fn is_ts_builtin_or_stdlib_call(callee: &str) -> bool {
             | "useTransition"
             | "useDeferredValue"
             | "useSyncExternalStore"
+            | "super"
+            | "expect"
+            | "describe"
+            | "it"
+            | "test"
+            | "beforeEach"
+            | "afterEach"
+            | "beforeAll"
+            | "afterAll"
+            | "getContext"
+            | "vp2px"
+            | "px2vp"
+            | "fp2px"
+            | "px2fp"
+            | "lpx2px"
+            | "px2lpx"
+            | "ArrayList"
+            | "HashMap"
+            | "HashSet"
+            | "LinkedList"
+            | "Deque"
+            | "Queue"
+            | "Stack"
     ) {
         return true;
     }
-    if callee.contains('.') && !callee.starts_with("this.") {
+    if callee.contains('.') && (!callee.starts_with("this.") || callee.matches('.').count() >= 2) {
         if let Some(method) = callee.rsplit('.').next() {
             return matches!(
                 method,
@@ -892,6 +933,33 @@ fn is_ts_builtin_or_stdlib_call(callee: &str) -> bool {
                     | "bind"
                     | "call"
                     | "apply"
+                    | "charCodeAt"
+                    | "codePointAt"
+                    | "fromCharCode"
+                    | "fromCodePoint"
+                    | "charAt"
+                    | "repeat"
+                    | "localeCompare"
+                    | "test"
+                    | "exec"
+                    | "toFixed"
+                    | "toPrecision"
+                    | "json"
+                    | "text"
+                    | "arrayBuffer"
+                    | "blob"
+                    | "clone"
+                    | "abort"
+                    | "emit"
+                    | "on"
+                    | "off"
+                    | "once"
+                    | "addEventListener"
+                    | "removeEventListener"
+                    | "preventDefault"
+                    | "stopPropagation"
+                    | "focus"
+                    | "blur"
             );
         }
     }

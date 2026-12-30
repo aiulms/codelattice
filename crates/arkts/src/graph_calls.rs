@@ -90,6 +90,19 @@ fn is_arkts_or_js_bare_builtin(name: &str) -> bool {
             | "clearInterval"
             | "encodeURIComponent"
             | "decodeURIComponent"
+            | "super"
+            | "getContext"
+            | "vp2px"
+            | "px2vp"
+            | "fp2px"
+            | "px2fp"
+            | "lpx2px"
+            | "px2lpx"
+            | "ArrayList"
+            | "HashMap"
+            | "HashSet"
+            | "LinkedList"
+            | "animateTo"
     )
 }
 
@@ -181,6 +194,14 @@ fn is_common_chain_or_proto_method(method: &str) -> bool {
             | "backgroundColor"
             | "borderRadius"
             | "layoutWeight"
+            | "tabBar"
+            | "onKeyEvent"
+            | "onAppear"
+            | "onDisappear"
+            | "onAreaChange"
+            | "onTouch"
+            | "onFocus"
+            | "onBlur"
     )
 }
 

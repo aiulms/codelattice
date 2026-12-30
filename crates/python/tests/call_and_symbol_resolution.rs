@@ -581,4 +581,61 @@ class CycleB(CycleA):
             "multilevel inheritance should resolve Leaf.run -> GrandBase.deep_action: {calls:?}"
         );
     }
+
+    #[test]
+    fn python_denoises_unittest_pytest_mock_and_asyncio_run() {
+        let dir = temp_project("py-denoise");
+        std::fs::write(dir.join("pyproject.toml"), "[project]\nname = \"demo\"\n").unwrap();
+        std::fs::write(
+            dir.join("app.py"),
+            r#"class Runner:
+    def run(self):
+        return 1
+
+
+class TestSuite:
+    def test_case(self):
+        self.assertEqual(1, 1)
+        m = MagicMock()
+        pytest.raises(ValueError)
+        asyncio.run(self.test_case)
+        real_missing_call()
+"#,
+        )
+        .unwrap();
+
+        let graph = analyze_dir(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_graph_integrity(&graph);
+
+        let calls = call_pairs(&graph);
+        assert!(
+            !calls.contains(&("TestSuite.test_case".to_string(), "Runner.run".to_string())),
+            "asyncio.run must not falsely collide with Runner.run: {calls:?}"
+        );
+
+        let test_node = graph
+            .nodes
+            .iter()
+            .find(|n| n.properties["qualifiedName"] == "TestSuite.test_case")
+            .unwrap();
+        let sites = test_node.properties["unresolvedCalls"]
+            .as_array()
+            .expect("real_missing_call must stay");
+        assert!(
+            sites.iter().any(|s| s["expression"] == "real_missing_call"),
+            "real unresolved call must stay: {sites:?}"
+        );
+        for noise in [
+            "self.assertEqual",
+            "MagicMock",
+            "pytest.raises",
+            "asyncio.run",
+        ] {
+            assert!(
+                sites.iter().all(|s| s["expression"] != noise),
+                "noise {noise} should be filtered: {sites:?}"
+            );
+        }
+    }
 }

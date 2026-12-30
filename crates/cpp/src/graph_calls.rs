@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use crate::extractors::call::{
-    is_cpp_smart_ptr_or_container_method, is_cpp_stdlib_or_builtin, CppCall,
+    is_cpp_common_stl_method, is_cpp_smart_ptr_or_container_method, is_cpp_stdlib_or_builtin,
+    is_cpp_test_or_log_macro, CppCall,
 };
 use crate::extractors::symbol::CppSymbolKind;
 use crate::graph::{CppEdgeKind, CppGraphEdge, CppGraphNode};
@@ -441,7 +442,11 @@ pub(crate) fn append_cpp_call_edges(
                         .callee_qualified
                         .as_deref()
                         .is_some_and(|q| q.starts_with("std::"));
-                    if !is_std && !is_cpp_stdlib_or_builtin(&call.callee_name) {
+                    let is_noise = is_std
+                        || is_cpp_stdlib_or_builtin(&call.callee_name)
+                        || is_cpp_test_or_log_macro(&call.callee_name)
+                        || (call.receiver.is_some() && is_cpp_common_stl_method(&call.callee_name));
+                    if !is_noise {
                         let callee_display = call
                             .callee_qualified
                             .clone()
@@ -889,7 +894,9 @@ fn resolve_cpp_callee(
             }
         }
 
-        if is_cpp_smart_ptr_or_container_method(&call.callee_name) {
+        if is_cpp_smart_ptr_or_container_method(&call.callee_name)
+            || is_cpp_common_stl_method(&call.callee_name)
+        {
             return CppCallResolution::Unresolved;
         }
 

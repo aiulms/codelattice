@@ -118,6 +118,92 @@ pub fn is_cpp_stdlib_or_builtin(name: &str) -> bool {
     )
 }
 
+/// 常见 C++ STL 容器 / 字符串 / 智能指针成员方法；
+/// 缺乏接收者类型信息时禁止盲配，也不计入未解析调用噪音。
+pub fn is_cpp_common_stl_method(name: &str) -> bool {
+    matches!(
+        name,
+        "size"
+            | "empty"
+            | "length"
+            | "push_back"
+            | "emplace_back"
+            | "pop_back"
+            | "push_front"
+            | "pop_front"
+            | "begin"
+            | "end"
+            | "cbegin"
+            | "cend"
+            | "rbegin"
+            | "rend"
+            | "c_str"
+            | "data"
+            | "clear"
+            | "reserve"
+            | "resize"
+            | "shrink_to_fit"
+            | "find"
+            | "rfind"
+            | "erase"
+            | "insert"
+            | "emplace"
+            | "front"
+            | "back"
+            | "substr"
+            | "append"
+            | "at"
+            | "swap"
+            | "count"
+            | "contains"
+            | "get"
+            | "reset"
+            | "release"
+            | "capacity"
+            | "assign"
+            | "compare"
+            | "starts_with"
+            | "ends_with"
+            | "top"
+            | "push"
+            | "pop"
+            | "value"
+            | "has_value"
+            | "value_or"
+            | "lock"
+            | "expired"
+            | "use_count"
+    )
+}
+
+/// 常见 GoogleTest / 断言 / 日志宏名，不展开宏且不计入项目未解析调用。
+pub fn is_cpp_test_or_log_macro(name: &str) -> bool {
+    matches!(
+        name,
+        "CHECK"
+            | "DCHECK"
+            | "LOG"
+            | "DLOG"
+            | "VLOG"
+            | "TEST"
+            | "TEST_F"
+            | "TEST_P"
+            | "TYPED_TEST"
+            | "STATIC_ASSERT"
+            | "static_assert"
+    ) || name.starts_with("EXPECT_")
+        || name.starts_with("ASSERT_")
+        || name.starts_with("CHECK_")
+        || name.starts_with("DCHECK_")
+        || name.starts_with("LOG_")
+        || name.starts_with("DLOG_")
+        || name.starts_with("VLOG_")
+        || name.starts_with("TAG_LOG")
+        || name.starts_with("HILOG_")
+        || name.starts_with("OH_LOG_")
+        || name.starts_with("MOCK_METHOD")
+}
+
 /// Returns empty vec when tree-sitter-cpp feature is disabled.
 #[cfg(not(feature = "tree-sitter-cpp"))]
 pub fn extract_cpp_calls(

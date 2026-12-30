@@ -770,6 +770,17 @@ fn is_js_builtin_or_stdlib_call(callee: &str) -> bool {
         "AppStorage.",
         "LocalStorage.",
         "PersistentStorage.",
+        "fs.",
+        "path.",
+        "os.",
+        "http.",
+        "https.",
+        "util.",
+        "crypto.",
+        "child_process.",
+        "Response.",
+        "Request.",
+        "URL.",
     ];
     if PREFIXES.iter().any(|p| callee.starts_with(p)) {
         return true;
@@ -840,10 +851,19 @@ fn is_js_builtin_or_stdlib_call(callee: &str) -> bool {
             | "useTransition"
             | "useDeferredValue"
             | "useSyncExternalStore"
+            | "super"
+            | "expect"
+            | "describe"
+            | "it"
+            | "test"
+            | "beforeEach"
+            | "afterEach"
+            | "beforeAll"
+            | "afterAll"
     ) {
         return true;
     }
-    if callee.contains('.') && !callee.starts_with("this.") {
+    if callee.contains('.') && (!callee.starts_with("this.") || callee.matches('.').count() >= 2) {
         if let Some(method) = callee.rsplit('.').next() {
             return matches!(
                 method,
@@ -904,6 +924,33 @@ fn is_js_builtin_or_stdlib_call(callee: &str) -> bool {
                     | "bind"
                     | "call"
                     | "apply"
+                    | "charCodeAt"
+                    | "codePointAt"
+                    | "fromCharCode"
+                    | "fromCodePoint"
+                    | "charAt"
+                    | "repeat"
+                    | "localeCompare"
+                    | "test"
+                    | "exec"
+                    | "toFixed"
+                    | "toPrecision"
+                    | "json"
+                    | "text"
+                    | "arrayBuffer"
+                    | "blob"
+                    | "clone"
+                    | "abort"
+                    | "emit"
+                    | "on"
+                    | "off"
+                    | "once"
+                    | "addEventListener"
+                    | "removeEventListener"
+                    | "preventDefault"
+                    | "stopPropagation"
+                    | "focus"
+                    | "blur"
             );
         }
     }
